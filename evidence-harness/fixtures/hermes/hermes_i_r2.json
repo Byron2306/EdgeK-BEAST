@@ -1,0 +1,365 @@
+{
+ "schema": "beast.g8.hermes.i.v1",
+ "passed": true,
+ "packet_authentication_controls": 2,
+ "summary": {
+  "commons": {
+   "udp": {
+    "passed": 3,
+    "attempted": 3,
+    "median_wall_ms": 0.369679,
+    "median_goodput_MiB_s": 3.9831127668362285,
+    "median_rtt_p99_us": 252.728,
+    "total_retries": 0
+   },
+   "x3": {
+    "passed": 3,
+    "attempted": 3,
+    "median_wall_ms": 0.238491,
+    "median_goodput_MiB_s": 6.174124577159096,
+    "median_rtt_p99_us": 157.177,
+    "total_retries": 0
+   },
+   "x6": {
+    "passed": 3,
+    "attempted": 3,
+    "median_wall_ms": 0.228793,
+    "median_goodput_MiB_s": 6.435831273383583,
+    "median_rtt_p99_us": 141.127,
+    "total_retries": 0
+   }
+  },
+  "256KiB": {
+   "udp": {
+    "passed": 3,
+    "attempted": 3,
+    "median_wall_ms": 2.486391,
+    "median_goodput_MiB_s": 100.54733949728745,
+    "median_rtt_p99_us": 238.17,
+    "total_retries": 0
+   },
+   "x3": {
+    "passed": 3,
+    "attempted": 3,
+    "median_wall_ms": 2.673294,
+    "median_goodput_MiB_s": 93.51758542083289,
+    "median_rtt_p99_us": 295.448,
+    "total_retries": 0
+   },
+   "x6": {
+    "passed": 3,
+    "attempted": 3,
+    "median_wall_ms": 2.60201,
+    "median_goodput_MiB_s": 96.0795692560751,
+    "median_rtt_p99_us": 301.139,
+    "total_retries": 0
+   }
+  },
+  "1MiB": {
+   "udp": {
+    "passed": 3,
+    "attempted": 3,
+    "median_wall_ms": 13.089859,
+    "median_goodput_MiB_s": 76.39501693639328,
+    "median_rtt_p99_us": 383.005,
+    "total_retries": 0
+   },
+   "x3": {
+    "passed": 3,
+    "attempted": 3,
+    "median_wall_ms": 10.47779,
+    "median_goodput_MiB_s": 95.43997350586335,
+    "median_rtt_p99_us": 285.58,
+    "total_retries": 0
+   },
+   "x6": {
+    "passed": 3,
+    "attempted": 3,
+    "median_wall_ms": 10.516313,
+    "median_goodput_MiB_s": 95.09036104193551,
+    "median_rtt_p99_us": 301.731,
+    "total_retries": 0
+   }
+  }
+ },
+ "matched_transport_trials": 27,
+ "gate_controls": 6,
+ "commons_chunks": 9,
+ "commons_bytes": 1544,
+ "live_arda_maps_used": false,
+ "production_interface_touched": false,
+ "authority": "transport_only",
+ "cleanup_verified": true,
+ "native_zero_copy_observed": false,
+ "synthetic_stress_sizes": [
+  262144,
+  1048576
+ ],
+ "rows": [
+  {
+   "mode": "x6",
+   "label": "commons-0-x6",
+   "bytes": 1544,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "x3",
+   "label": "commons-0-x3",
+   "bytes": 1544,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "udp",
+   "label": "commons-0-udp",
+   "bytes": 1544,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "udp",
+   "label": "commons-1-udp",
+   "bytes": 1544,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "x6",
+   "label": "commons-1-x6",
+   "bytes": 1544,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "x3",
+   "label": "commons-1-x3",
+   "bytes": 1544,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "x3",
+   "label": "commons-2-x3",
+   "bytes": 1544,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "x6",
+   "label": "commons-2-x6",
+   "bytes": 1544,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "udp",
+   "label": "commons-2-udp",
+   "bytes": 1544,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "x6",
+   "label": "256KiB-0-x6",
+   "bytes": 262144,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "udp",
+   "label": "256KiB-0-udp",
+   "bytes": 262144,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "x3",
+   "label": "256KiB-0-x3",
+   "bytes": 262144,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "x6",
+   "label": "256KiB-1-x6",
+   "bytes": 262144,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "udp",
+   "label": "256KiB-1-udp",
+   "bytes": 262144,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "x3",
+   "label": "256KiB-1-x3",
+   "bytes": 262144,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "x3",
+   "label": "256KiB-2-x3",
+   "bytes": 262144,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "udp",
+   "label": "256KiB-2-udp",
+   "bytes": 262144,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "x6",
+   "label": "256KiB-2-x6",
+   "bytes": 262144,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "x6",
+   "label": "1MiB-0-x6",
+   "bytes": 1048576,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "x3",
+   "label": "1MiB-0-x3",
+   "bytes": 1048576,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "udp",
+   "label": "1MiB-0-udp",
+   "bytes": 1048576,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "x6",
+   "label": "1MiB-1-x6",
+   "bytes": 1048576,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "udp",
+   "label": "1MiB-1-udp",
+   "bytes": 1048576,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "x3",
+   "label": "1MiB-1-x3",
+   "bytes": 1048576,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "x6",
+   "label": "1MiB-2-x6",
+   "bytes": 1048576,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "udp",
+   "label": "1MiB-2-udp",
+   "bytes": 1048576,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "x3",
+   "label": "1MiB-2-x3",
+   "bytes": 1048576,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "x6",
+   "label": "control-lockdown",
+   "bytes": 1544,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "x6",
+   "label": "control-redline",
+   "bytes": 1544,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "x6",
+   "label": "control-miss",
+   "bytes": 1544,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "x6",
+   "label": "control-expired",
+   "bytes": 1544,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "x6",
+   "label": "control-generation",
+   "bytes": 1544,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "x6",
+   "label": "control-prefix",
+   "bytes": 1544,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  }
+ ],
+ "_trimmed": "rows reduced to mode/label/bytes/verified/error; attach/link/BPF prog details and optional probes dropped"
+}

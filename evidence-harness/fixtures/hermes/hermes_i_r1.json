@@ -1,0 +1,365 @@
+{
+ "schema": "beast.g8.hermes.i.v1",
+ "passed": false,
+ "packet_authentication_controls": 2,
+ "summary": {
+  "commons": {
+   "udp": {
+    "passed": 3,
+    "attempted": 3,
+    "median_wall_ms": 0.307061,
+    "median_goodput_MiB_s": 4.795376633734828,
+    "median_rtt_p99_us": 217.501,
+    "total_retries": 0
+   },
+   "x3": {
+    "passed": 3,
+    "attempted": 3,
+    "median_wall_ms": 0.243611,
+    "median_goodput_MiB_s": 6.0443623010917,
+    "median_rtt_p99_us": 149.593,
+    "total_retries": 0
+   },
+   "x6": {
+    "passed": 0,
+    "attempted": 3,
+    "median_wall_ms": null,
+    "median_goodput_MiB_s": null,
+    "median_rtt_p99_us": null,
+    "total_retries": 0
+   }
+  },
+  "256KiB": {
+   "udp": {
+    "passed": 3,
+    "attempted": 3,
+    "median_wall_ms": 2.963062,
+    "median_goodput_MiB_s": 84.37217985988819,
+    "median_rtt_p99_us": 376.732,
+    "total_retries": 0
+   },
+   "x3": {
+    "passed": 3,
+    "attempted": 3,
+    "median_wall_ms": 3.239506,
+    "median_goodput_MiB_s": 77.1722602149834,
+    "median_rtt_p99_us": 342.889,
+    "total_retries": 0
+   },
+   "x6": {
+    "passed": 0,
+    "attempted": 3,
+    "median_wall_ms": null,
+    "median_goodput_MiB_s": null,
+    "median_rtt_p99_us": null,
+    "total_retries": 0
+   }
+  },
+  "1MiB": {
+   "udp": {
+    "passed": 3,
+    "attempted": 3,
+    "median_wall_ms": 11.67298,
+    "median_goodput_MiB_s": 85.66792712743445,
+    "median_rtt_p99_us": 340.845,
+    "total_retries": 0
+   },
+   "x3": {
+    "passed": 3,
+    "attempted": 3,
+    "median_wall_ms": 11.115678,
+    "median_goodput_MiB_s": 89.9630233981229,
+    "median_rtt_p99_us": 341.335,
+    "total_retries": 0
+   },
+   "x6": {
+    "passed": 0,
+    "attempted": 3,
+    "median_wall_ms": null,
+    "median_goodput_MiB_s": null,
+    "median_rtt_p99_us": null,
+    "total_retries": 0
+   }
+  }
+ },
+ "matched_transport_trials": 27,
+ "gate_controls": 6,
+ "commons_chunks": 9,
+ "commons_bytes": 1544,
+ "live_arda_maps_used": false,
+ "production_interface_touched": false,
+ "authority": "transport_only",
+ "cleanup_verified": true,
+ "native_zero_copy_observed": false,
+ "synthetic_stress_sizes": [
+  262144,
+  1048576
+ ],
+ "rows": [
+  {
+   "mode": "x6",
+   "label": "commons-0-x6",
+   "bytes": 1544,
+   "verified": false,
+   "error": "RuntimeError('receiver exited: libbpf: failed to mkdir /sys/fs/bpf/beast-hermes-d0cebec905519b35/arda_lockdown_map: No such file or directory\\nAF_XDP worker setup failed: No such file or directory (-2)\\n')",
+   "cleanup_verified": true
+  },
+  {
+   "mode": "x3",
+   "label": "commons-0-x3",
+   "bytes": 1544,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "udp",
+   "label": "commons-0-udp",
+   "bytes": 1544,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "udp",
+   "label": "commons-1-udp",
+   "bytes": 1544,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "x6",
+   "label": "commons-1-x6",
+   "bytes": 1544,
+   "verified": false,
+   "error": "RuntimeError('receiver exited: libbpf: failed to mkdir /sys/fs/bpf/beast-hermes-84a5f2d01481f4d4/arda_lockdown_map: No such file or directory\\nAF_XDP worker setup failed: No such file or directory (-2)\\n')",
+   "cleanup_verified": true
+  },
+  {
+   "mode": "x3",
+   "label": "commons-1-x3",
+   "bytes": 1544,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "x3",
+   "label": "commons-2-x3",
+   "bytes": 1544,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "x6",
+   "label": "commons-2-x6",
+   "bytes": 1544,
+   "verified": false,
+   "error": "RuntimeError('receiver exited: libbpf: failed to mkdir /sys/fs/bpf/beast-hermes-db3623c7760b07e7/arda_lockdown_map: No such file or directory\\nAF_XDP worker setup failed: No such file or directory (-2)\\n')",
+   "cleanup_verified": true
+  },
+  {
+   "mode": "udp",
+   "label": "commons-2-udp",
+   "bytes": 1544,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "x6",
+   "label": "256KiB-0-x6",
+   "bytes": 262144,
+   "verified": false,
+   "error": "RuntimeError('receiver exited: libbpf: failed to mkdir /sys/fs/bpf/beast-hermes-784164cf4386cbc4/arda_lockdown_map: No such file or directory\\nAF_XDP worker setup failed: No such file or directory (-2)\\n')",
+   "cleanup_verified": true
+  },
+  {
+   "mode": "udp",
+   "label": "256KiB-0-udp",
+   "bytes": 262144,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "x3",
+   "label": "256KiB-0-x3",
+   "bytes": 262144,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "x6",
+   "label": "256KiB-1-x6",
+   "bytes": 262144,
+   "verified": false,
+   "error": "RuntimeError('receiver exited: libbpf: failed to mkdir /sys/fs/bpf/beast-hermes-e882d4f67f9f1854/arda_lockdown_map: No such file or directory\\nAF_XDP worker setup failed: No such file or directory (-2)\\n')",
+   "cleanup_verified": true
+  },
+  {
+   "mode": "udp",
+   "label": "256KiB-1-udp",
+   "bytes": 262144,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "x3",
+   "label": "256KiB-1-x3",
+   "bytes": 262144,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "x3",
+   "label": "256KiB-2-x3",
+   "bytes": 262144,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "udp",
+   "label": "256KiB-2-udp",
+   "bytes": 262144,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "x6",
+   "label": "256KiB-2-x6",
+   "bytes": 262144,
+   "verified": false,
+   "error": "RuntimeError('receiver exited: libbpf: failed to mkdir /sys/fs/bpf/beast-hermes-4ac83444f417907f/arda_lockdown_map: No such file or directory\\nAF_XDP worker setup failed: No such file or directory (-2)\\n')",
+   "cleanup_verified": true
+  },
+  {
+   "mode": "x6",
+   "label": "1MiB-0-x6",
+   "bytes": 1048576,
+   "verified": false,
+   "error": "RuntimeError('receiver exited: libbpf: failed to mkdir /sys/fs/bpf/beast-hermes-cf573445bcb1b719/arda_lockdown_map: No such file or directory\\nAF_XDP worker setup failed: No such file or directory (-2)\\n')",
+   "cleanup_verified": true
+  },
+  {
+   "mode": "x3",
+   "label": "1MiB-0-x3",
+   "bytes": 1048576,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "udp",
+   "label": "1MiB-0-udp",
+   "bytes": 1048576,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "x6",
+   "label": "1MiB-1-x6",
+   "bytes": 1048576,
+   "verified": false,
+   "error": "RuntimeError('receiver exited: libbpf: failed to mkdir /sys/fs/bpf/beast-hermes-23db4960cd36c00c/arda_lockdown_map: No such file or directory\\nAF_XDP worker setup failed: No such file or directory (-2)\\n')",
+   "cleanup_verified": true
+  },
+  {
+   "mode": "udp",
+   "label": "1MiB-1-udp",
+   "bytes": 1048576,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "x3",
+   "label": "1MiB-1-x3",
+   "bytes": 1048576,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "x6",
+   "label": "1MiB-2-x6",
+   "bytes": 1048576,
+   "verified": false,
+   "error": "RuntimeError('receiver exited: libbpf: failed to mkdir /sys/fs/bpf/beast-hermes-e53d408b46aa8fe4/arda_lockdown_map: No such file or directory\\nAF_XDP worker setup failed: No such file or directory (-2)\\n')",
+   "cleanup_verified": true
+  },
+  {
+   "mode": "udp",
+   "label": "1MiB-2-udp",
+   "bytes": 1048576,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "x3",
+   "label": "1MiB-2-x3",
+   "bytes": 1048576,
+   "verified": true,
+   "error": null,
+   "cleanup_verified": true
+  },
+  {
+   "mode": "x6",
+   "label": "control-lockdown",
+   "bytes": 1544,
+   "verified": false,
+   "error": "RuntimeError('receiver exited: libbpf: failed to mkdir /sys/fs/bpf/beast-hermes-37a75f6460d3dc5e/arda_lockdown_map: No such file or directory\\nAF_XDP worker setup failed: No such file or directory (-2)\\n')",
+   "cleanup_verified": true
+  },
+  {
+   "mode": "x6",
+   "label": "control-redline",
+   "bytes": 1544,
+   "verified": false,
+   "error": "RuntimeError('receiver exited: libbpf: failed to mkdir /sys/fs/bpf/beast-hermes-c7a00057960fb3aa/arda_lockdown_map: No such file or directory\\nAF_XDP worker setup failed: No such file or directory (-2)\\n')",
+   "cleanup_verified": true
+  },
+  {
+   "mode": "x6",
+   "label": "control-miss",
+   "bytes": 1544,
+   "verified": false,
+   "error": "RuntimeError('receiver exited: libbpf: failed to mkdir /sys/fs/bpf/beast-hermes-0f7224dbea6936b7/arda_lockdown_map: No such file or directory\\nAF_XDP worker setup failed: No such file or directory (-2)\\n')",
+   "cleanup_verified": true
+  },
+  {
+   "mode": "x6",
+   "label": "control-expired",
+   "bytes": 1544,
+   "verified": false,
+   "error": "RuntimeError('receiver exited: libbpf: failed to mkdir /sys/fs/bpf/beast-hermes-766fce57aad2e397/arda_lockdown_map: No such file or directory\\nAF_XDP worker setup failed: No such file or directory (-2)\\n')",
+   "cleanup_verified": true
+  },
+  {
+   "mode": "x6",
+   "label": "control-generation",
+   "bytes": 1544,
+   "verified": false,
+   "error": "RuntimeError('receiver exited: libbpf: failed to mkdir /sys/fs/bpf/beast-hermes-63b1686cee26b0fa/arda_lockdown_map: No such file or directory\\nAF_XDP worker setup failed: No such file or directory (-2)\\n')",
+   "cleanup_verified": true
+  },
+  {
+   "mode": "x6",
+   "label": "control-prefix",
+   "bytes": 1544,
+   "verified": false,
+   "error": "RuntimeError('receiver exited: libbpf: failed to mkdir /sys/fs/bpf/beast-hermes-6b39f475691d9b1f/arda_lockdown_map: No such file or directory\\nAF_XDP worker setup failed: No such file or directory (-2)\\n')",
+   "cleanup_verified": true
+  }
+ ],
+ "_trimmed": "rows reduced to mode/label/bytes/verified/error; attach/link/BPF prog details and optional probes dropped"
+}
