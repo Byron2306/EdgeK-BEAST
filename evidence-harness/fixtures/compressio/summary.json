@@ -1,0 +1,36 @@
+{
+  "trials": 324,
+  "verified": 324,
+  "lanes": {
+    "c1": {
+      "bytes": 6447168,
+      "encode_ns": 367908212,
+      "decode_verify_ns": 436574573
+    },
+    "c2_cold": {
+      "bytes": 103545306,
+      "encode_ns": 1101165266,
+      "decode_verify_ns": 934086620
+    },
+    "c2_delta": {
+      "bytes": 2345298,
+      "encode_ns": 783666829,
+      "decode_verify_ns": 745302452
+    },
+    "c2_delta_zlib": {
+      "bytes": 2394024,
+      "encode_ns": 1052118980,
+      "decode_verify_ns": 837306248
+    },
+    "json": {
+      "bytes": 11052288,
+      "encode_ns": 186082209,
+      "decode_verify_ns": 260998604
+    },
+    "zlib": {
+      "bytes": 7654577,
+      "encode_ns": 518787255,
+      "decode_verify_ns": 372042593
+    }
+  }
+}
