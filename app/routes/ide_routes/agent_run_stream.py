@@ -23,6 +23,7 @@ from fastapi.responses import StreamingResponse
 from app.cli.api import ActionResult, BeastApiClient
 from app.kernel.compute.action_ir import ACTION_IR_KIND, ActionIR
 from app.kernel.agents.run_engine import AgentRunCancelled, AgentRunEngine
+from app.kernel.agents.coder_integrations import CoderIntegrationCoordinator
 from app.kernel.agents.run_state import AgentRunState, normalize_state
 from app.kernel.compute.action_resolver import build_file_references, resolve_action_ir
 from app.kernel.adapters.provider_handoff import build_provider_handoff, render_provider_handoff_prompt
@@ -42,6 +43,7 @@ from app.kernel.data_processing.tool_laziness import ToolLazinessLearner
 from app.kernel.data_processing.tool_laziness_plugin import ToolLazinessPlugin
 from app.kernel.capability.skill_tree import SkillTree
 from app.kernel.data_processing.insight_compiler import InsightCompiler
+from app.kernel.data_processing.quality_cascade import QualityCascade
 from app.routes.ide_support.common import bounded_workspace_files as _bounded_workspace_files, extract_json_object as _extract_json_object, hash_text as _hash_text, is_compact_local_coder as _is_compact_local_coder, is_ignored_workspace_directory as _is_ignored_workspace_directory, pair_programmer_limits as _pair_programmer_limits, raw_hash_text as _raw_hash_text, safe_relative as _safe_relative
 from app.routes.ide_context import IdeRouteContext
 
@@ -731,6 +733,7 @@ def register_agent_run_stream_routes(router: APIRouter, ctx: IdeRouteContext) ->
             direct_handoff: dict[str, Any] = {}
             direct_handoff_hash = ""
             preflight_intelligence: dict[str, Any] = {}
+            integration_advisory_context: list[dict[str, Any]] = []
             try:
                 if simulate:
                     yield _event("agent_run_stage", {"session_id": session_id, "text": "desktop simulation"})
@@ -746,6 +749,53 @@ def register_agent_run_stream_routes(router: APIRouter, ctx: IdeRouteContext) ->
                     provider_prompt = run_prompt
                     if not is_chat_session:
                         yield _event("agent_run_stage", {"session_id": session_id, "text": "implementation planning"})
+                        source_files = {
+                            str(record.get("path") or ""): str(record.get("preview") or "")
+                            for record in context_records
+                            if record.get("ok") and str(record.get("path") or "")
+                        }
+                        source_context = "\n\n".join(source_files.values())
+                        diagnostic_context = json.dumps(
+                            agent_observation,
+                            sort_keys=True,
+                            separators=(",", ":"),
+                            default=str,
+                        )[:16000]
+                        coordinator = CoderIntegrationCoordinator(root)
+                        integration_result = await asyncio.to_thread(
+                            coordinator.prepare,
+                            objective=run_prompt,
+                            source_context=source_context,
+                            diagnostic_context=diagnostic_context,
+                            source_files=source_files,
+                            task_metadata={
+                                "provider": run_provider,
+                                "model": run_model,
+                                "context_files": context_file_list,
+                                "run_id": durable_run_id,
+                            },
+                        )
+                        compression_overrides = {
+                            str(path): str(content)
+                            for path, content in (integration_result.get("source_files") or {}).items()
+                            if str(path) in source_files
+                        }
+                        provider_diagnostics = str(
+                            integration_result.get("diagnostic_context") or diagnostic_context
+                        )[:16000]
+                        repo_map_context = str(integration_result.get("repo_map") or "")[:6000]
+                        integration_advisory_context = list(coordinator.advisory_context)[:8]
+                        for integration in integration_result.get("events") or []:
+                            payload = integration.get("payload") if isinstance(integration, dict) else None
+                            if not isinstance(payload, dict):
+                                continue
+                            durable_payload = {**payload, "session_id": session_id, "run_id": durable_run_id}
+                            store.update(session_id, evidence=[{
+                                "beast_object_type": "beast_agent_integration_event",
+                                **durable_payload,
+                                "timestamp": time.time(),
+                            }])
+                            yield _event("agent_run_integration", durable_payload)
                         # This packet is the exact model input.  It is no
                         # longer merely a parallel preparation artifact, and
                         # its hash is enforced when the returned Action IR is
@@ -758,6 +808,7 @@ def register_agent_run_stream_routes(router: APIRouter, ctx: IdeRouteContext) ->
                             task_name="ide_pair_programmer",
                             verification="python -m pytest tests -q",
                             include_scout=False,
+                            context_overrides=compression_overrides,
                         )
                         direct_handoff_hash = str(
                             (direct_handoff.get("trace") or {}).get("provider_handoff_hash") or ""
@@ -772,6 +823,11 @@ def register_agent_run_stream_routes(router: APIRouter, ctx: IdeRouteContext) ->
                             preflight_builder = TaskEnvelopeBuilder(data_dir=str(intelligence_dir))
                             route_card = preflight_builder.generic_quality_route_card(
                                 "live_coding", envelope, persist=False
+                            )
+                            # Run Quality Cascade as part of preflight
+                            quality_cascade = QualityCascade(policies=os.environ)
+                            quality_report = await asyncio.to_thread(
+                                quality_cascade.run, envelope, route_card, str(root)
                             )
                             laziness = ToolLazinessPlugin(
                                 ToolLazinessLearner(str(intelligence_dir / "tool_laziness.db"))
@@ -798,6 +854,7 @@ def register_agent_run_stream_routes(router: APIRouter, ctx: IdeRouteContext) ->
                                 "tool_laziness": laziness,
                                 "skill_recipes": recipes,
                                 "insight_packet": insight_packet,
+                                "quality_cascade": quality_report,
                                 "boundary": {
                                     "selected_files_only": True,
                                     "recipe_authority": "advisory_only",
@@ -820,10 +877,41 @@ def register_agent_run_stream_routes(router: APIRouter, ctx: IdeRouteContext) ->
                                     "tools_to_call": [item.get("name") for item in (laziness.get("tools_to_call") or [])],
                                     "tools_not_to_call": [item.get("name") for item in (laziness.get("tools_not_to_call") or [])],
                                 },
+                                "quality_cascade": quality_report,
                                 "authority": "advisory only; selected_files and task.allowed_paths remain binding",
                             }
+                            direct_handoff["input"]["preflight"]["integration_context"] = integration_advisory_context
+                            if repo_map_context:
+                                direct_handoff["input"]["preflight"]["repo_map"] = {
+                                    "content": repo_map_context,
+                                    "content_hash": _hash_text(repo_map_context),
+                                    "authority": "advisory only; not edit authority",
+                                    "implementation": "beast_native_reporelay_style",
+                                }
                             preflight_digest = _hash_text(json.dumps(direct_handoff["input"]["preflight"], sort_keys=True, default=str))
                             direct_handoff.setdefault("trace", {})["preflight_hash"] = preflight_digest
+                            # Emit quality cascade as integration event
+                            if quality_report:
+                                yield _event("agent_run_integration", {
+                                    "session_id": session_id,
+                                    "payload": {
+                                        "capability": "quality_cascade",
+                                        "status": "fired",
+                                        "stage": "preflight",
+                                        "operation": "quality_verification",
+                                        "mode": "local_checks",
+                                        "reason": "quality_cascade_passed" if quality_report.get("verification_accepted") else "quality_cascade_not_passed",
+                                        "metrics": {
+                                            "check_count": quality_report.get("summary", {}).get("check_count", 0),
+                                            "passed": quality_report.get("summary", {}).get("passed", 0),
+                                            "failed": quality_report.get("summary", {}).get("failed", 0),
+                                            "warnings": quality_report.get("summary", {}).get("warnings", 0),
+                                            "verification_accepted": quality_report.get("verification_accepted", False),
+                                        },
+                                        "artifacts": {"route_id": route_card.get("route_id")},
+                                        "authority": "advisory_or_existing_gate_only",
+                                    },
+                                })
                             yield _event("agent_run_preflight", {
                                 "session_id": session_id,
                                 "route_id": route_card.get("route_id"),
@@ -870,12 +958,16 @@ def register_agent_run_stream_routes(router: APIRouter, ctx: IdeRouteContext) ->
                         # doubled context, inflated latency, and encouraged
                         # the model to emit sprawling multi-operation plans.
                         anchor_hints = _action_ir_anchor_hints(root, context_file_list)
-                        observation_text = json.dumps(agent_observation, separators=(",", ":"), default=str)[:6000]
+                        observation_text = provider_diagnostics[:6000]
+                        integration_text = json.dumps(integration_advisory_context, separators=(",", ":"), default=str)[:6000]
                         provider_prompt = (
                             "You are BEAST's implementation planner. Use the supplied read-only Code Cortex observations "
                             "and the exact selected source context to produce one reviewable source edit plan. "
                             "Return ONE JSON object only, with this contract:\n"
-                            f'{{"kind":"{ACTION_IR_KIND}","objective":"...","actions":[{{"id":"a1","type":"replace_exact","target":{{"path":"selected/file.py","anchor_ref":"A1"}},"old":"exact current source (optional only when anchor_ref is supplied)","new":"complete replacement source","intent":"..."}},{{"id":"v1","type":"run_verifier","intent":"run focused checks","parameters":{{"command":"python -m pytest path/to/test.py -q"}}}}],"verify":["python -m pytest path/to/test.py -q"]}}\n'
+                            f'{{"kind":"{ACTION_IR_KIND}","objective":"...","actions":[{{"id":"a1","type":"replace_exact","target":{{"path":"selected/file.py","anchor_ref":"A1","anchor_line":12}},"old":"only the exact lines being changed","new":"the replacement for those lines","intent":"..."}},{{"id":"v1","type":"run_verifier","intent":"run focused checks","parameters":{{"command":"python -m pytest path/to/test.py -q"}}}}],"verify":["python -m pytest path/to/test.py -q"]}}\n'
+                            "Prefer line-anchored, minimal-span edits: `old`/`new` must be the smallest unique snippet, "
+                            "and `target.anchor_line` (1-based) or a supplied `anchor_ref` should disambiguate repeats. "
+                            "Do not emit a whole-file `new` unless the change is essentially a rewrite. "
                             "Every source-edit action MUST include a non-empty `new`; it must include non-empty `old` unless "
                             "it uses one of the supplied anchor_ref values. Never emit an intent-only action. Use at most one "
                             "source edit per file. You MAY include non-mutating `run_verifier` or `ask_for_context` actions when "
@@ -883,6 +975,8 @@ def register_agent_run_stream_routes(router: APIRouter, ctx: IdeRouteContext) ->
                             "Do not emit markdown, prose, a diff, placeholders, or multiple sequential edits.\n\n"
                             f"Objective: {run_prompt[:2400]}\n\n"
                             f"Read-only Code Cortex observations (not edit authority):\n{observation_text}\n\n"
+                            + (f"Advisory Vector RAG / sealed Memory Hull recall (never edit authority):\n{integration_text}\n\n" if integration_advisory_context else "")
+                            + (f"Bounded repository map from RepoRelay (advisory navigation only; never edit authority):\n{repo_map_context}\n\n" if repo_map_context else "")
                             + (f"Resolvable anchors for selected files (use these exact IDs when useful):\n{anchor_hints}\n\n" if anchor_hints else "")
                             + "Selected source context follows in the system attachment."
                         )
@@ -909,10 +1003,12 @@ def register_agent_run_stream_routes(router: APIRouter, ctx: IdeRouteContext) ->
                         "context_files": context_file_list,
                         "max_tokens": run_max_tokens,
                         "context_max_chars_each": context_char_limit,
-                        "max_continuations": 1 if is_chat_session else 0,
+                        "max_continuations": 1 if is_chat_session else 3,
                         "governance_level": "ide_agent_session",
                         "action_ir_required": not is_chat_session,
                     }
+                    if compression_overrides:
+                        stream_options["context_overrides"] = compression_overrides
                     if "allow_fallback" in inspect.signature(client.stream_live_turn).parameters:
                         # A coding run needs intact Action IR.  Never append a
                         # conversational fallback to a partial edit contract.
@@ -930,6 +1026,15 @@ def register_agent_run_stream_routes(router: APIRouter, ctx: IdeRouteContext) ->
                                 "session_id": session_id,
                                 "context": event.get("context") if isinstance(event.get("context"), dict) else {},
                             })
+                        elif event_type == "integration":
+                            integration = event.get("event") if isinstance(event.get("event"), dict) else {}
+                            payload = integration.get("payload") if isinstance(integration.get("payload"), dict) else {}
+                            if payload:
+                                yield _event("agent_run_integration", {
+                                    **payload,
+                                    "session_id": session_id,
+                                    "run_id": durable_run_id,
+                                })
                         elif event_type == "tool":
                             tool_text = str(event.get("text") or "")
                             tool_events.append(tool_text)
@@ -954,6 +1059,21 @@ def register_agent_run_stream_routes(router: APIRouter, ctx: IdeRouteContext) ->
                             transport_receipt = event.get("transport_receipt")
                             if not isinstance(transport_receipt, dict):
                                 transport_receipt = {}
+                            if not (transport_receipt.get("http_status") or transport_receipt.get("content_type") or transport_receipt.get("requested_url")):
+                                transport_receipt = {}
+                            governed_error = event.get("governed_error")
+                            if not isinstance(governed_error, dict):
+                                governed_error = None
+                                raw = event.get("error")
+                                if isinstance(raw, dict) and (raw.get("type") == "governed_execution_error" or raw.get("code")):
+                                    governed_error = raw
+                                elif isinstance(raw, str) and "governed_execution_error" in raw:
+                                    try:
+                                        parsed = json.loads(raw)
+                                    except (TypeError, ValueError):
+                                        parsed = {}
+                                    if isinstance(parsed, dict):
+                                        governed_error = parsed.get("error") if isinstance(parsed.get("error"), dict) else parsed
                             # Preserve a partial coding response long enough
                             # for the bounded Action-IR repair pass below. A
                             # chat response, or an empty coding response, is a
@@ -983,12 +1103,20 @@ def register_agent_run_stream_routes(router: APIRouter, ctx: IdeRouteContext) ->
                                     "timestamp": time.time(),
                                 }],
                             )
-                            yield _event("agent_run_error", {
+                            error_event = {
                                 "session_id": session_id,
                                 "ok": False,
                                 "error": failure,
-                                "provider_transport": transport_receipt,
-                            })
+                            }
+                            if event.get("code") or (governed_error or {}).get("code"):
+                                error_event["code"] = event.get("code") or (governed_error or {}).get("code")
+                            if event.get("error_type") or (governed_error or {}).get("type"):
+                                error_event["error_type"] = event.get("error_type") or (governed_error or {}).get("type")
+                            if governed_error:
+                                error_event["governed_error"] = governed_error
+                            if transport_receipt:
+                                error_event["provider_transport"] = transport_receipt
+                            yield _event("agent_run_error", error_event)
                             yield _event("agent_run_done", {
                                 "ok": False,
                                 "session_id": session_id,
@@ -1103,7 +1231,7 @@ def register_agent_run_stream_routes(router: APIRouter, ctx: IdeRouteContext) ->
                                 max_context_chars=min(context_char_limit, 60000),
                                 diagnostics=(
                                     "The previous replacement failed Python syntax preflight. "
-                                    "Return a smaller complete replacement; preserve the exact "
+                                    "Return a smaller line-anchored span (old/new + anchor_line), not a whole file; preserve the exact "
                                     "old anchor and do not rewrite surrounding code.\n"
                                     + str(compile_result.get("error") or "")
                                 ),
@@ -1330,6 +1458,7 @@ def register_agent_run_stream_routes(router: APIRouter, ctx: IdeRouteContext) ->
                         # SourcePlan apply/rollback receipts can become the
                         # next turn's grounded tool evidence.
                         plan["agent_session_id"] = session_id
+                        plan["agent_run_id"] = durable_run_id
                         for request_item in (plan.get("non_mutating_requests") or [])[:8]:
                             if not isinstance(request_item, dict):
                                 continue

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -31,6 +32,9 @@ from app.kernel.approvals import (
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
+from app.kernel.agents.agent_effect import AgentCommandType
+from app.kernel.agents.coder_integrations import CoderIntegrationCoordinator
+from app.kernel.governance.runtime import runtime_governor
 from app.kernel.agents.run_engine import AgentRunEngine
 from app.kernel.commons.route_damping import RouteFlapDampener
 from app.kernel.operations_console import (AgentOperationsConsoleViewModel, DurableConsoleEventProjection, WorkbenchModeEngine, ObjectivePlanWorkspace, ContextManifestStore, ContextManifestConsole, LiveRunTimelineConsole, WorktreeChangesDiffConsole, VerificationConsole)
@@ -38,11 +42,14 @@ from app.kernel.operations_console.context_console import ContextManifestConsole
 from app.kernel.agents.ollama_planner_provider import OllamaPlannerProvider
 from app.kernel.agents.nim_planner_provider import NIMPlannerProvider
 from app.kernel.compute.crystal_reuse_gateway import CrystalReuseGateway
+from app.kernel.compute.nim_picker import HOSTED_NEMOTRON_BASE_URL, HOSTED_NEMOTRON_MODEL, canonical_nim_model
 from app.kernel.local.ollama_kv_manager import OllamaKVManager
 from app.kernel.agents.planner_provider import CallbackPlannerProvider, CapabilityScoredPlannerProvider, FallbackPlannerProvider, HeuristicPlannerProvider, ScriptedPlannerProvider
 from app.kernel.agents.provider_quality import ProviderQualityLedger
 from app.kernel.agents.planner_resilience import build_resilient_nim_provider, build_resilient_ollama_provider
 from app.kernel.agents.planner_runtime import AgentPlannerRuntime
+from app.kernel.agents.direct_coder_runtime import DirectCoderRuntime
+from app.kernel.compute.coding_crystal_runtime import planner_runtime_extras
 from app.kernel.agents.promotion_engine import PromotionEngine
 from app.kernel.evidence.evidence_builder import EvidenceBuilder
 from app.kernel.evidence.evidence_store import EvidenceStore
@@ -59,10 +66,12 @@ from app.kernel.evidence.post_apply_gate import PostApplyVerificationPromotionGa
 from app.kernel.evidence.promotion_closure import PromotionExecutionRollbackClosure
 from app.kernel.evidence.phase3_closure import Phase3EndToEndProofClosure
 from app.kernel.agents.run_state import TERMINAL_STATES, normalize_state
-from app.kernel.agents.run_worker import AGENT_RUN_WORKERS
+from app.kernel.agents.run_worker import AGENT_RUN_WORKERS, TURN_RUNTIMES
 from app.kernel.workspaces.agent_session_store import AgentSessionStore
 from app.cli.api import BeastApiClient
 from app.routes.ide_context import IdeRouteContext
+
+from app.routes.ide_routes.zero_desktop_review import AUDIT, register_zero_review
 
 
 def _legacy_execution_params(run: dict[str, Any]) -> list[tuple[str, str]]:
@@ -146,7 +155,22 @@ def _launch(app: Any, root: Path, run_id: str) -> dict[str, Any]:
     }
 
 
+def _is_nim_model(run: dict[str, Any]) -> bool:
+    """Detect NIM-hosted models so they route to the NIM planner, not Ollama."""
+    model = str(run.get("model") or "").strip()
+    request = run.get("request") if isinstance(run.get("request"), dict) else {}
+    nim_model = str(request.get("nim_model") or "").strip()
+    candidate = model or nim_model
+    if not candidate:
+        return False
+    low = candidate.lower()
+    return low.startswith("nvidia/") or "nemotron" in low
+
+
 def _prefer_direct_ollama_planner(run: dict[str, Any]) -> bool:
+    # Never route a NIM model to Ollama — Ollama cannot serve nvidia/nemotron models.
+    if _is_nim_model(run):
+        return False
     provider = str(run.get("provider") or "").strip().lower()
     mode = str(run.get("mode") or "").strip().lower()
     request = run.get("request") if isinstance(run.get("request"), dict) else {}
@@ -161,6 +185,10 @@ def _prefer_direct_ollama_planner(run: dict[str, Any]) -> bool:
 
 def _prefer_direct_planner(run: dict[str, Any]) -> bool:
     provider = str(run.get("provider") or "").strip().lower()
+    request = run.get("request") if isinstance(run.get("request"), dict) else {}
+    strategy = str(request.get("launch_strategy") or request.get("execution_adapter") or "").strip().lower()
+    if strategy in {"planner", "typed_planner"}:
+        return True
     return _prefer_direct_ollama_planner(run) or provider in {"nvidia_nim", "nim", "local_nim"}
 
 
@@ -203,6 +231,9 @@ def _normalized_execution_request(payload: dict[str, Any], request_payload: dict
         or session.get("execution_target")
         or "local"
     ).strip() or "local"
+    execution_target = execution_target.lower()
+    if execution_target not in {"local", "ssh", "container"}:
+        raise HTTPException(status_code=400, detail="unsupported AgentRun execution target")
     request["execution_target"] = execution_target
     target_payload = (
         payload.get("execution_target_payload")
@@ -213,8 +244,19 @@ def _normalized_execution_request(payload: dict[str, Any], request_payload: dict
         if isinstance(session.get("execution_target_payload"), dict)
         else {}
     )
-    if target_payload:
+    if execution_target != "local":
+        if not target_payload or str(target_payload.get("kind") or "").lower() != execution_target:
+            raise HTTPException(status_code=400, detail="remote AgentRun requires matching destination identity")
+        # Ensure all remote actions have a concrete destination; '~' is not a
+        # stable workspace root when quoted and must not become local fallback.
+        remote_root = str(target_payload.get("remoteRoot") or target_payload.get("workspaceFolder") or "")
+        if not remote_root.startswith("/") or ".." in remote_root.split("/"):
+            raise HTTPException(status_code=400, detail="remote AgentRun requires absolute workspace root")
         request["execution_target_payload"] = dict(target_payload)
+    elif target_payload and str(target_payload.get("kind") or "local").lower() != "local":
+        raise HTTPException(status_code=400, detail="local AgentRun cannot carry a remote destination")
+    else:
+        request.pop("execution_target_payload", None)
     return request
 
 
@@ -263,12 +305,24 @@ async def _execute_planner_run(
     execution_gateway: Any = None,
     compute_governor: Any = None,
     pressure_controller: Any = None,
+    turn_based: bool = True,
 ) -> None:
     engine = AgentRunEngine(root)
     run = engine.store.get_run(run_id)
     if not run:
         return
-    if scripted_decisions is not None:
+    run_request = run.get("request") if isinstance(run.get("request"), dict) else {}
+    if run_request.get("zero_review_contract") == AUDIT:
+        # This phone lane must not use desktop's configurable provider cascade
+        # or accept a scripted/tool decision instead of a grounded review.
+        provider = OllamaPlannerProvider(
+            model=str(run["model"]),
+            base_url="http://127.0.0.1:11434",
+            engine="ollama",
+            on_token=lambda text: engine.emit(run_id, "agent.model.delta", {"text": str(text)}),
+            timeout_seconds=float(os.environ.get("BEAST_OLLAMA_PLANNER_TIMEOUT", "30")),
+        )
+    elif scripted_decisions is not None:
         provider = ScriptedPlannerProvider(scripted_decisions)
     elif _prefer_direct_ollama_planner(run):
         approvals = engine.store.list_approvals(run_id)
@@ -285,7 +339,11 @@ async def _execute_planner_run(
             execution_gateway=execution_gateway,
             compute_governor=compute_governor,
             pressure_controller=pressure_controller,
-            forge_kv_manager=OllamaKVManager(ollama_url=base_url or "http://127.0.0.1:11434"),
+            forge_kv_manager=(
+                None
+                if str(run.get("mode") or "").lower() in {"ask", "chat", "analysis"}
+                else OllamaKVManager(ollama_url=base_url or "http://127.0.0.1:11434")
+            ),
             route_dampener=route_dampener,
             route_id=f"ollama:{str(run.get('model') or '').strip() or 'default'}",
             on_token=lambda text: engine.emit(run_id, "agent.model.delta", {"text": str(text)}),
@@ -341,12 +399,28 @@ async def _execute_planner_run(
             )
         else:
             provider = local_route
-    elif str(run.get("provider") or "").strip().lower() in {"nvidia_nim", "nim", "local_nim"}:
+    elif (
+        run.get("provider") == "nvidia_nim"
+        and run.get("model") == HOSTED_NEMOTRON_MODEL
+        and run_request.get("read_only_file_review") is True
+        and run.get("mode") == "analysis"
+    ):
+        # Keep the explicitly selected hosted review on the same endpoint as
+        # the picker probe. No provider substitution or request URL override.
+        provider = NIMPlannerProvider(
+            model=HOSTED_NEMOTRON_MODEL,
+            base_url=HOSTED_NEMOTRON_BASE_URL,
+            runtime_governor=runtime_governor,
+            api_key=str(os.environ.get("NVIDIA_API_KEY") or ""),
+            on_token=lambda text: engine.emit(run_id, "agent.model.delta", {"text": str(text)}),
+        )
+    elif str(run.get("provider") or "").strip().lower() in {"nvidia_nim", "nim", "local_nim"} or _is_nim_model(run):
         request = run.get("request") if isinstance(run.get("request"), dict) else {}
         route_dampener = _nim_route_dampener(root)
         primary = NIMPlannerProvider(
             model=str(run.get("model") or request.get("nim_model") or ""),
             base_url=str(request.get("nim_base_url") or os.environ.get("NVIDIA_NIM_BASE_URL") or ""),
+            api_key=str(os.environ.get("NVIDIA_API_KEY") or ""),
             route_dampener=route_dampener,
             route_id=f"nim:{str(run.get('model') or request.get('nim_model') or '').strip() or 'default'}",
             on_token=lambda text: engine.emit(run_id, "agent.model.delta", {"text": str(text)}),
@@ -388,7 +462,13 @@ async def _execute_planner_run(
         context_packet_builder=context_packet_builder,
         execution_gateway=execution_gateway,
         compute_governor=compute_governor,
+        integration_coordinator=CoderIntegrationCoordinator(root, runtime_governor=runtime_governor),
+        # Reviewed coding crystals: empty unless BEAST_CODING_CRYSTALS=1 and the ARDA runtime key is sound.
+        **planner_runtime_extras(root),
     )
+    if turn_based:
+        TURN_RUNTIMES[run_id] = runtime
+        return
     try:
         await runtime.run(run_id)
     except asyncio.CancelledError:
@@ -414,12 +494,19 @@ def _launch_planner(
     execution_gateway: Any = None,
     compute_governor: Any = None,
     pressure_controller: Any = None,
+    turn_based: bool = True,
 ) -> dict[str, Any]:
     existing = AGENT_RUN_WORKERS.get(run_id)
     handle = AGENT_RUN_WORKERS.launch(
         run_id,
         lambda: _execute_planner_run(
-            root, run_id, base_url=base_url, scripted_decisions=scripted_decisions, max_turns=max_turns, crystal_gateway=crystal_gateway, context_packet_builder=context_packet_builder, execution_gateway=execution_gateway, compute_governor=compute_governor, pressure_controller=pressure_controller
+            root, run_id, base_url=base_url, scripted_decisions=scripted_decisions,
+            max_turns=max_turns, crystal_gateway=crystal_gateway,
+            context_packet_builder=context_packet_builder,
+            execution_gateway=execution_gateway,
+            compute_governor=compute_governor,
+            pressure_controller=pressure_controller,
+            turn_based=turn_based,
         ),
     )
     return {
@@ -447,6 +534,46 @@ def _launch_for_run(
 ) -> dict[str, Any]:
     run_id = str(run.get("run_id") or "")
     request_payload = run.get("request") if isinstance(run.get("request"), dict) else {}
+    if str(request_payload.get("launch_strategy") or "").strip().lower() == "direct_coder":
+        # The coding model owns governed tool calls. No AgentPlannerRuntime,
+        # heuristic fallback, or implicit planning subagent is instantiated.
+        engine = AgentRunEngine(root)
+        provider_name = str(run.get("provider") or "").strip().lower()
+        model = str(run.get("model") or "").strip()
+        if provider_name in {"nvidia_nim", "nim", "local_nim"} or _is_nim_model(run):
+            provider = NIMPlannerProvider(
+                model=canonical_nim_model(model),
+                base_url=str(request_payload.get("nim_base_url")
+                             or os.environ.get("NVIDIA_NIM_BASE_URL") or ""),
+                api_key=str(os.environ.get("NVIDIA_API_KEY") or ""),
+                timeout_seconds=float(os.environ.get("BEAST_DIRECT_CODER_TIMEOUT", "90")),
+                max_retries=0,
+                stream=os.environ.get("BEAST_DIRECT_CODER_STREAM", "1").lower() in {"1", "true", "yes"},
+                enable_thinking=os.environ.get("BEAST_DIRECT_CODER_THINKING", "1").lower() in {"1", "true", "yes"},
+                allow_reasoning_as_action=False,
+                on_reasoning=lambda token: engine.emit(
+                    run_id, "agent.model.reasoning", {"text": str(token), "delta": True}
+                ),
+                on_token=lambda token: engine.emit(
+                    run_id, "agent.model.delta", {"text": str(token)}
+                ),
+            )
+        elif provider_name in {"ollama", "local_ollama"}:
+            provider = OllamaPlannerProvider(
+                model=model,
+                base_url=_ollama_base_url(run),
+                timeout_seconds=float(os.environ.get("BEAST_DIRECT_CODER_TIMEOUT", "90")),
+                on_token=lambda token: engine.emit(
+                    run_id, "agent.model.delta", {"text": str(token)}
+                ),
+            )
+        else:
+            raise ValueError(f"direct coder does not support provider {provider_name!r}")
+        TURN_RUNTIMES[run_id] = DirectCoderRuntime(
+            engine, provider,
+            max_turns=max_turns if max_turns is not None else 32,
+        )
+        return {"active": True, "reused": False, "engine": "direct_coder_v1"}
     if _prefer_direct_planner(run):
         planner_turns = max_turns if max_turns is not None else _planner_max_turns(run, request_payload)
         return _launch_planner(
@@ -467,6 +594,25 @@ def _launch_for_run(
 def register_agent_runs_routes(router: APIRouter, ctx: IdeRouteContext) -> dict[str, Any] | None:
     _root = ctx._root
     _request_base_url = ctx._request_base_url
+
+    def _supports_zero_review() -> bool:
+        if not (callable(getattr(AgentPlannerRuntime, "_finish_file_review", None))
+                and getattr(OllamaPlannerProvider, "supports_native_file_review", False) is True):
+            return False
+        try:
+            from app.kernel.agents.file_review import review_paths
+        except ImportError:
+            return False
+        probe = {"mode": "analysis", "request": {
+            "read_only_file_review": True, "context_files": ["example.py"],
+        }}
+        return review_paths(probe) == ("example.py",)
+
+    register_zero_review(
+        router, AgentRunEngine, AgentSessionStore,
+        lambda app, root, run: _launch_for_run(app, root, run, ctx=ctx),
+        supported=_supports_zero_review,
+    )
 
     def _root_candidates(*values: Any) -> list[Path]:
         candidates: list[Path] = []
@@ -543,12 +689,16 @@ def register_agent_runs_routes(router: APIRouter, ctx: IdeRouteContext) -> dict[
             request_payload["prompt"] = prompt
         if not str(request_payload.get("workspace_root") or "").strip():
             request_payload["workspace_root"] = str(root)
+        provider_name = str(payload.get("provider") or session.get("provider") or "")
+        model_id = str(payload.get("model") or session.get("model") or "")
+        if provider_name.strip().lower() in {"nvidia_nim", "nim", "local_nim"}:
+            model_id = canonical_nim_model(model_id)
         run = AgentRunEngine(root).create_run(
             session_id=session_id,
             objective=prompt,
             mode=str(payload.get("mode") or session.get("mode") or "agent"),
-            provider=str(payload.get("provider") or session.get("provider") or ""),
-            model=str(payload.get("model") or session.get("model") or ""),
+            provider=provider_name,
+            model=model_id,
             request=request_payload,
             budget=payload.get("budget") if isinstance(payload.get("budget"), dict) else session.get("budget") if isinstance(session.get("budget"), dict) else {},
             run_id=str(payload.get("run_id") or ""),
@@ -585,6 +735,111 @@ def register_agent_runs_routes(router: APIRouter, ctx: IdeRouteContext) -> dict[
         run, execution = _maybe_auto_recover(request.app, engine, run, auto_recover=auto_recover)
         run["execution"] = execution
         return {"ok": True, "run": run}
+
+    @router.post("/edgek/agent-runs/{run_id}/turn")
+    async def edgek_agent_run_turn(run_id: str, request: Request, root_path: str = None):
+        """Execute exactly one planner turn (decide → execute → observe) and return.
+
+        OpenCode-style turn-based execution: each call advances the run by one
+        turn. The operator inspects the result, then calls this endpoint again
+        for the next turn until the run reaches a terminal state.
+        """
+        engine, run = _resolve_run_engine(run_id, root_path)
+        if not run:
+            raise HTTPException(status_code=404, detail=f"unknown agent run: {run_id}")
+
+        runtime = TURN_RUNTIMES.get(run_id)
+        if runtime is None:
+            # The durable ledger can outlive the in-process planner (gateway
+            # restart, worker cleanup, or a resumed TUI). Rehydrate it from the
+            # stored run configuration instead of stranding the operator on a
+            # stale run id.
+            state = normalize_state(str(run.get("state") or "created"))
+            if state not in TERMINAL_STATES:
+                root = Path(
+                    str(run.get("root_path") or engine.workspace_root)
+                ).expanduser().resolve()
+                _launch_for_run(request.app, root, run, ctx=ctx)
+            import asyncio as _asyncio
+            for _ in range(20):
+                await _asyncio.sleep(0.1)
+                runtime = TURN_RUNTIMES.get(run_id)
+                if runtime is not None:
+                    break
+        if runtime is None:
+            raise HTTPException(
+                status_code=409,
+                detail=f"No active planner runtime for run {run_id}. Launch the run first with launch=true.",
+            )
+
+        try:
+            payload = await request.json()
+        except ValueError:
+            payload = {}
+        turn_id = payload.get("turn_request_id") if isinstance(payload, dict) else None
+        tracked = isinstance(turn_id, str) and re.fullmatch(r"[0-9a-f]{32}", turn_id)
+        try:
+            result = await runtime.run_one_turn(run_id)
+            state = str(result.get("state") or "")
+            if tracked:
+                result = engine.merge_checkpoint(run_id, {"coder_turn_reply": {"id": turn_id, "state": state}})
+            if state in {s.value for s in TERMINAL_STATES}:
+                TURN_RUNTIMES.pop(run_id, None)
+            return {"ok": True, "run": result, "turn_complete": state not in {s.value for s in TERMINAL_STATES}}
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            final = engine.store.get_run(run_id) or {}
+            if normalize_state(str(final.get("state") or "created")) not in TERMINAL_STATES:
+                engine.fail(run_id, str(exc))
+            if tracked:
+                failed = engine.store.get_run(run_id) or final
+                engine.merge_checkpoint(run_id, {"coder_turn_reply": {"id": turn_id, "state": failed.get("state")}})
+
+            raise HTTPException(status_code=500, detail=str(exc))
+
+    @router.get("/edgek/agent-runs/{run_id}/memory-evidence")
+    async def edgek_agent_run_memory_evidence(run_id: str, root_path: str = None):
+        """Read-only, provenance-checked L4 reassessment projection; never an approval."""
+        import sqlite3
+
+        engine, run = _resolve_run_engine(run_id, root_path)
+        chain = engine.store.verify_chain(run_id)
+        if not chain.get("ok") or not chain.get("head_matches"):
+            raise HTTPException(status_code=409, detail="AgentRun source chain invalid")
+        result = {"ok": True, "run_id": run_id, "historical_state": str(run.get("state") or ""),
+                  "authority": "advisory_only_no_promotion", "memory": None}
+        db = Path(__file__).resolve().parents[2] / "data" / "forensic_l4.db"
+        if not db.is_file():
+            return result
+        source_prefix = f"agentrun://{run_id}/events/"
+        try:
+            with sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=3) as conn:
+                rows = conn.execute(
+                    "SELECT event_id,event_kind,layer,source_uri,status,redaction_status "
+                    "FROM forensic_events WHERE source_uri LIKE ? AND event_kind = ? "
+                    "ORDER BY sequence_id DESC LIMIT 20",
+                    (source_prefix + "%", "agentrun_reassessment_review_candidate"),
+                ).fetchall()
+        except sqlite3.Error:
+            raise HTTPException(status_code=503, detail="L4 memory unavailable")
+        for event_id, kind, layer, uri, status, redaction in rows:
+            suffix = str(uri)[len(source_prefix):] if str(uri).startswith(source_prefix) else ""
+            if not suffix.isdecimal() or layer != "L4" or redaction != "metadata_only" or status != "verified_review_candidate_not_promoted":
+                continue
+            sequence = int(suffix)
+            events = engine.store.events(run_id, after=sequence-1, limit=1)
+            if len(events) != 1 or int(events[0].get("sequence", -1)) != sequence:
+                continue
+            source = events[0]
+            if source.get("event_type") != "agent.reassessment.review_candidate_verified":
+                continue
+            result["memory"] = {"event_id": event_id, "event_kind": kind,
+                "source_uri": uri, "source_event_hash": source.get("event_hash"),
+                "source_sequence": sequence, "status": status,
+                "redaction_status": redaction, "retrieval": "L4_sqlite_read_only"}
+            break
+        return result
 
     @router.get("/edgek/agent-runs/{run_id}/console")
     async def edgek_agent_run_console(run_id: str, request: Request, root_path: str = None, auto_recover: bool = Query(default=False)):
@@ -928,7 +1183,13 @@ def register_agent_runs_routes(router: APIRouter, ctx: IdeRouteContext) -> dict[
         max_turns = max(1, min(int(payload.get("max_turns") or 8), 64))
         base_url = _ollama_base_url(run)
         execution = _launch_planner(
-            root, run_id, base_url=base_url, scripted_decisions=scripted, max_turns=max_turns, crystal_gateway=ctx.crystal_gateway, context_packet_builder=ctx.context_packet_builder, execution_gateway=ctx.execution_gateway, compute_governor=ctx.compute_governor, pressure_controller=ctx.pressure_controller
+            root, run_id, base_url=base_url, scripted_decisions=scripted,
+            max_turns=max_turns, crystal_gateway=ctx.crystal_gateway,
+            context_packet_builder=ctx.context_packet_builder,
+            execution_gateway=ctx.execution_gateway,
+            compute_governor=ctx.compute_governor,
+            pressure_controller=ctx.pressure_controller,
+            turn_based=False,
         )
         return {"ok": True, "run": engine.store.get_run(run_id), "execution": execution}
 
@@ -1277,14 +1538,24 @@ def register_agent_runs_routes(router: APIRouter, ctx: IdeRouteContext) -> dict[
         engine = AgentRunEngine(_root(payload.get("root_path")))
         if not engine.store.get_run(run_id):
             raise HTTPException(status_code=404, detail=f"unknown agent run: {run_id}")
-        return await engine.cancel(run_id, str(payload.get("reason") or "operator_cancelled"))
+        runtime = engine.effect_agent(run_id)
+        await runtime.execute_command(
+            runtime.command(AgentCommandType.CANCEL, reason=str(payload.get("reason") or "operator_cancelled"))
+        )
+        return {
+            "ok": True,
+            "run": engine.store.get_run(run_id),
+            "execution": AGENT_RUN_WORKERS.status(run_id),
+        }
 
     @router.post("/edgek/agent-runs/{run_id}/resume")
     async def edgek_agent_run_resume(request: Request, run_id: str, payload: dict[str, Any] = None):
         payload = payload or {}
         engine, _ = _resolve_run_engine(run_id, payload.get("root_path"), payload.get("workspace_root"))
+        runtime = engine.effect_agent(run_id)
         try:
-            run = engine.resume(run_id)
+            await runtime.execute_command(runtime.command(AgentCommandType.RESUME))
+            run = engine.store.get_run(run_id) or {}
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:

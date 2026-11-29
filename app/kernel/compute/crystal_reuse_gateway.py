@@ -77,7 +77,7 @@ class CrystalReuseRequest:
 @dataclass(frozen=True)
 class CrystalReuseDecision:
     decision_id: str
-    action: str  # "reuse_answer" | "reuse_semantic_credit" | "reuse_kv_prefill" | "execute_local_cpu" | "execute_litellm_cloud" | "deny_or_require_approval"
+    action: str  # "reuse_answer" | "reuse_semantic_credit" | "reuse_kv_prefill" | "reuse_family_crystal" | "execute_local_cpu" | "execute_litellm_cloud" | "deny_or_require_approval"
     source: str
     confidence: float
     reason: str
@@ -122,6 +122,7 @@ class CrystalReuseGateway:
         trace_ledger: Optional[LocalTraceLedger] = None,
         eval_gate: Optional[LocalEvalGate] = None,
         route_optimizer: Optional[LocalRouteOptimizer] = None,
+        semantic_verifier: Optional[Callable[[CrystalReuseRequest, RuntimeReplayResult], bool]] = None,
     ) -> None:
         self.storage = storage or DurableInferenceStorage()
         self.kv_transport = kv_transport or CrossEngineKVCacheTransport()
@@ -147,6 +148,15 @@ class CrystalReuseGateway:
         self.trace_ledger = trace_ledger
         self.eval_gate = eval_gate or LocalEvalGate()
         self.route_optimizer = route_optimizer
+        self.eval_gate = eval_gate or LocalEvalGate()
+        # D9 (IEI v0.9 §7.12.1, Table 15): a semantic hit only nominates. It may be served solely when it is in the
+        # exact band (>= 0.95) *and* an injected verifier passes; otherwise it is recorded as a proposal.
+        # Default semantic_verifier: runs LocalEvalGate against the cached response with basic safety rules.
+        # Can be overridden by injecting a custom semantic_verifier.
+        if semantic_verifier is None:
+            self.semantic_verifier = self._default_semantic_verifier
+        else:
+            self.semantic_verifier = semantic_verifier
 
     def decide(self, request: CrystalReuseRequest, *, seal_decision: bool = True) -> CrystalReuseDecision:
         started = time.perf_counter()
@@ -164,8 +174,11 @@ class CrystalReuseGateway:
             return self._decision_from_replay(request, replay, started, seal_decision=seal_decision)
 
         semantic = self._semantic_lookup(request)
+        proposal = None
         if semantic is not None and semantic.confidence >= self.reuse_threshold:
-            return self._decision_from_replay(request, semantic, started, source="semantic_cache", seal_decision=seal_decision)
+            if self._semantic_verified(request, semantic):
+                return self._decision_from_replay(request, semantic, started, source="semantic_cache", seal_decision=seal_decision)
+            proposal = semantic
 
         kv_block = self._lookup_kv_block(request)
         if kv_block is not None:
@@ -180,7 +193,11 @@ class CrystalReuseGateway:
             )
             return self._decision_from_replay(request, replay, started, source="kv_transport", seal_decision=seal_decision)
 
-        return self._execute_local_cpu_decision(request, started, seal_decision=seal_decision)
+        family_hit = self._lookup_family_crystal(request)
+        if family_hit is not None:
+            return self._decision_from_family_crystal(request, family_hit, started, seal_decision=seal_decision)
+
+        return self._execute_local_cpu_decision(request, started, seal_decision=seal_decision, proposal=proposal)
 
     def record_execution_response(
         self,
@@ -470,6 +487,7 @@ class CrystalReuseGateway:
             "version": CRYSTAL_GATEWAY_VERSION,
             "reuse_threshold": self.reuse_threshold,
             "storage": self.storage.get_metrics(),
+            "credits": self.storage.list_credit_summaries(limit=40),
             "kv_transport": self.kv_transport.get_stats(),
             "integration_health": self.integration_health(probe=probe_integrations, timeout_seconds=probe_timeout_seconds),
             "local_capability_health": self.local_capability_health(),
@@ -485,6 +503,45 @@ class CrystalReuseGateway:
                 "governed_cloud_escalation",
             ],
         }
+
+    def _semantic_verified(self, request: CrystalReuseRequest, replay: RuntimeReplayResult) -> bool:
+        from app.kernel.compute.adaptive_router import classify_band
+
+        if classify_band(replay.confidence) != "exact":
+            return False
+        try:
+            return self.semantic_verifier(request, replay) is True
+        except Exception:
+            return False  # fail closed: a crashing verifier never authorizes reuse
+
+    def _default_semantic_verifier(self, request: CrystalReuseRequest, replay: RuntimeReplayResult) -> bool:
+        """Default semantic verifier: runs LocalEvalGate on the cached response with basic safety rules.
+
+        This is the default implementation when no custom semantic_verifier is provided.
+        It checks that the cached response is not empty, contains no secret patterns,
+        and (if JSON was expected) is valid JSON.
+        """
+        payload = replay.payload or {}
+        # The cached response is typically in payload["answer"] or payload["response"]
+        response_text = str(
+            payload.get("answer") or payload.get("response") or payload.get("text") or ""
+        )
+        if not response_text.strip():
+            return False
+
+        # Basic safety rules for any reused response
+        rules = [
+            {"type": "no_secret_patterns"},
+            {"type": "max_length", "value": 100000},  # reasonable upper bound
+        ]
+
+        # If the original request expected JSON, validate the cached response is valid JSON
+        request_format = str((request.metadata or {}).get("response_format", {}).get("type") if isinstance(request.metadata, dict) else "")
+        if request_format in {"json", "json_object"}:
+            rules.insert(0, {"type": "regex", "pattern": r"^\s*[\{\[].*[\}\]]\s*$"})
+
+        eval_result = self.eval_gate.evaluate(request=request, response=response_text, rules=rules)
+        return bool(eval_result.get("passed"))
 
     def _semantic_lookup(self, request: CrystalReuseRequest) -> Optional[RuntimeReplayResult]:
         if self.semantic_matcher is None:
@@ -516,6 +573,58 @@ class CrystalReuseGateway:
         if block is None or not self.kv_transport.has_reusable_payload(block.block_id):
             return None
         return block
+
+
+    def _lookup_family_crystal(self, request: CrystalReuseRequest) -> Optional[Dict[str, Any]]:
+        """Read-only promoted family-crystal hit for rename / family tasks. Never writes."""
+        try:
+            from app.kernel.compute.family_crystals import infer_task_family, lookup_promoted_family_crystal
+        except Exception:
+            return None
+        family = infer_task_family(request.prompt, request.metadata, request.task_class)
+        if not family:
+            return None
+        try:
+            return lookup_promoted_family_crystal(family)
+        except Exception:
+            return None
+
+    def _decision_from_family_crystal(
+        self,
+        request: CrystalReuseRequest,
+        hit: Dict[str, Any],
+        started: float,
+        *,
+        seal_decision: bool,
+    ) -> CrystalReuseDecision:
+        # Informational preflight hit: bind the promoted crystal and its tool, but do not
+        # serve a cached natural-language answer from another workspace.
+        action = "reuse_family_crystal"
+        source = "family_crystal_registry"
+        payload = {
+            "request": request.to_dict(),
+            "reuse": None,
+            "family_crystal": {
+                "crystal_id": hit.get("crystal_id"),
+                "task_family": hit.get("task_family"),
+                "status": hit.get("status"),
+                "tool": hit.get("tool"),
+                "storage_path": hit.get("storage_path"),
+            },
+        }
+        decision = CrystalReuseDecision(
+            decision_id=self._decision_id(action, request, payload),
+            action=action,
+            source=source,
+            confidence=0.9,
+            reason="promoted_family_crystal_hit",
+            payload=payload,
+            avoided_tokens_estimate=0,
+            telemetry=self._telemetry(action, source, started),
+        )
+        final = self._seal_decision(decision) if seal_decision else decision
+        self._record_trace(final.decision_id, "crystal_reuse_decision", final.to_dict())
+        return final
 
     def _decision_from_replay(
         self,
@@ -549,14 +658,24 @@ class CrystalReuseGateway:
         self._record_trace(final.decision_id, "crystal_reuse_decision", final.to_dict())
         return final
 
-    def _execute_local_cpu_decision(self, request: CrystalReuseRequest, started: float, *, seal_decision: bool) -> CrystalReuseDecision:
-        payload = {"request": request.to_dict(), "reuse": None}
+    def _execute_local_cpu_decision(self, request: CrystalReuseRequest, started: float, *, seal_decision: bool,
+                                    proposal: Optional[RuntimeReplayResult] = None) -> CrystalReuseDecision:
+        payload: Dict[str, Any] = {"request": request.to_dict(), "reuse": None}
+        reason = "no_reusable_crystal_found"
+        if proposal is not None:
+            from app.kernel.compute.adaptive_router import AdaptiveRouter
+
+            route = AdaptiveRouter().route(similarity=proposal.confidence,
+                                           reasons=("semantic hit is a nomination; verifier did not pass",))
+            payload["semantic_proposal"] = {k: v for k, v in proposal.to_dict().items() if k != "payload"}
+            payload["route_decision"] = route.to_dict()
+            reason = "semantic_hit_requires_verifier_pass"
         decision = CrystalReuseDecision(
             decision_id=self._decision_id("execute_local_cpu", request, payload),
             action="execute_local_cpu",
             source="local_execution_gateway",
             confidence=0.0,
-            reason="no_reusable_crystal_found",
+            reason=reason,
             payload=payload,
             telemetry=self._telemetry("execute_local_cpu", "local_execution_gateway", started),
         )

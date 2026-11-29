@@ -1,0 +1,20 @@
+{
+  "configurations": 128,
+  "policy_trials": 4992,
+  "oracle_trials": 3072,
+  "verified_roots": 7936336,
+  "controls": [
+    "ALL_EIGHT_EVALUATORS_EXACT",
+    "ALL_64_COLD_TRANSITIONS_EXACT",
+    "MUTATION_INVALIDATES_REUSE",
+    "ACTUAL_CACHE_CORRUPTION_REFUSED",
+    "NEGATIVE_MEMORY_REVERSIBLE",
+    "PROBE_ACTIVATION_THRESHOLD",
+    "64_MIGRATION_TRANSITIONS_EXACT",
+    "INCOMPATIBLE_MIGRATION_REFUSED",
+    "MIGRATION_CORRUPTION_REFUSED"
+  ],
+  "quarantined_encounters": 0,
+  "native": false,
+  "economic_claims": false
+}

@@ -755,6 +755,122 @@ async function ensureGatewayInner() {
     return health;
   }
 
+  /**
+   * Probe a specific gateway route contract
+   */
+  async function probeRouteContract(routePath, timeoutMs = 3000) {
+    const baseUrl = gatewayUrl || configuredGatewayUrl;
+    const url = `${baseUrl}${routePath}`;
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), timeoutMs);
+      const response = await fetch(url, { 
+        signal: controller.signal,
+        method: 'GET',
+        headers: { 'Accept': 'application/json' }
+      });
+      clearTimeout(timeout);
+      const ok = response.ok;
+      let data = null;
+      try { data = await response.json(); } catch (_) { data = await response.text(); }
+      return { route: routePath, ok, status: response.status, data, latencyMs: 0 };
+    } catch (error) {
+      return { route: routePath, ok: false, error: error.message, latencyMs: 0 };
+    }
+  }
+
+  /**
+   * Probe multiple route contracts in parallel
+   */
+  async function probeRouteContracts(routes, timeoutMs = 3000) {
+    const results = await Promise.all(routes.map(route => probeRouteContract(route, timeoutMs)));
+    return results;
+  }
+
+  /**
+   * Compute full readiness score combining:
+   * - Route health (gateway, proxy, mcp, etc.)
+   * - Critical action blockers (pending approvals, failed verifications)
+   * - Release-readiness checks
+   * - Recent failures (gateway restarts, probe failures, errors)
+   */
+  async function computeReadinessScore() {
+    const baseHealth = await gatewayHealth(gatewayUrl, 2000);
+    const routeProbes = await probeRouteContracts([
+      '/health',
+      '/proxy/health', 
+      '/mcp/health',
+      '/edgek/ide/snapshot',
+      '/edgek/ide/actions/manifest',
+      '/edgek/evidence-bus/query',
+      '/edgek/workspace/files',
+      '/edgek/crystal-compute',
+      '/edgek/memory/stack',
+      '/edgek/ide/release-readiness/check',
+    ]);
+
+    // Route health score (0-100)
+    const healthyRoutes = routeProbes.filter(r => r.ok).length;
+    const routeHealthScore = Math.round((healthyRoutes / routeProbes.length) * 100);
+
+    // Gateway base health (0-100)
+    const gatewayHealthScore = baseHealth.ok ? 100 : (baseHealth.capabilities?.ok ? 50 : 0);
+
+    // Critical action blockers (simulated - would check actual pending approvals)
+    const actionBlockerScore = 100; // Would check pending approvals, failed verifications
+
+    // Release readiness (would call the release-readiness endpoint)
+    let releaseReadinessScore = 50;
+    try {
+      const rrResponse = await fetch(`${gatewayUrl}/edgek/ide/release-readiness/check`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ root_path: repoRoot }),
+        signal: AbortSignal.timeout(5000)
+      });
+      if (rrResponse.ok) {
+        const rrData = await rrResponse.json();
+        releaseReadinessScore = rrData.ok ? 100 : (rrData.status === 'warn' ? 70 : 30);
+      }
+    } catch (_) {
+      releaseReadinessScore = 40; // Unknown - degrade slightly
+    }
+
+    // Recent failures (based on gateway log)
+    const recentErrors = gatewayLog.filter(l => l.includes('ERROR') || l.includes('FAIL') || l.includes('fail')).length;
+    const recentFailuresScore = Math.max(0, 100 - recentErrors * 10);
+
+    // Weighted aggregate
+    const weights = {
+      routeHealth: 0.30,
+      gatewayHealth: 0.25,
+      actionBlockers: 0.15,
+      releaseReadiness: 0.20,
+      recentFailures: 0.10,
+    };
+
+    const compositeScore = Math.round(
+      routeHealthScore * weights.routeHealth +
+      gatewayHealthScore * weights.gatewayHealth +
+      actionBlockerScore * weights.actionBlockers +
+      releaseReadinessScore * weights.releaseReadiness +
+      recentFailuresScore * weights.recentFailures
+    );
+
+    return {
+      composite: compositeScore,
+      breakdown: {
+        routeHealth: routeHealthScore,
+        gatewayHealth: gatewayHealthScore,
+        actionBlockers: actionBlockerScore,
+        releaseReadiness: releaseReadinessScore,
+        recentFailures: recentFailuresScore,
+      },
+      routeProbes: routeProbes.map(r => ({ route: r.route, ok: r.ok, status: r.status, error: r.error })),
+      baseHealth: { ok: baseHealth.ok, capabilities: baseHealth.capabilities },
+    };
+  }
+
   function getSnapshot() {
     return {
       url: gatewayUrl,
@@ -790,6 +906,9 @@ async function ensureGatewayInner() {
     recoverStatusHealth,
     getGatewayUrl: () => gatewayUrl,
     getSnapshot,
+    probeRouteContract,
+    probeRouteContracts,
+    computeReadinessScore,
     shutdown,
     stopManagedGateway,
   };

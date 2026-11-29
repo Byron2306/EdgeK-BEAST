@@ -194,6 +194,25 @@ class ProviderRegistry:
             "litellm_model_prefix": "novita/",
             "openai_compatible": True,
         },
+        "fireworks": {
+            "backend": "openai_compatible",
+            "env": ["FIREWORKS_API_KEY"],
+            "proxy_path": "/proxy/fireworks",
+            "litellm_model_prefix": "fireworks_ai/",
+            "base_url": "https://api.fireworks.ai/inference/v1",
+            "default_model": "accounts/fireworks/models/glm-5p3-flash",
+            "openai_compatible": True,
+            "metadata": {"coding_model": True},
+        },
+        "sambanova": {
+            "backend": "openai_compatible",
+            "env": ["SAMBANOVA_API_KEY"],
+            "proxy_path": "/proxy/sambanova",
+            "litellm_model_prefix": "sambanova/",
+            "base_url": "https://api.sambanova.ai/v1",
+            "default_model": "gpt-oss-120b",
+            "openai_compatible": True,
+        },
         "xai": {
             "backend": "openai_compatible",
             "env": ["XAI_API_KEY"],
@@ -221,7 +240,7 @@ class ProviderRegistry:
             "proxy_path": "/proxy/nvidia-nim",
             "litellm_model_prefix": "openai/",
             "base_url": "https://integrate.api.nvidia.com/v1",
-            "default_model": "nvidia/nemotron-3-super-120b-a12b",
+            "default_model": "nvidia/nemotron-3.5-lightning-30b-a3b",
             "openai_compatible": True,
         },
         "local_nim": {
@@ -246,7 +265,7 @@ class ProviderRegistry:
             # Native Ollama endpoints live under /api/*; /v1 is only its
             # optional OpenAI-compatibility facade.
             "base_url": "http://127.0.0.1:11434",
-            "default_model": "qwen2.5-coder:1.5b",
+            "default_model": "qwen3:4b",
             "risk_level": "local",
             "requires_approval": False,
         },

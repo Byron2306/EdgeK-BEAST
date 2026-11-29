@@ -1,0 +1,21 @@
+{
+  "schema": "lock.genesis.preflight.v1",
+  "physical": {
+    "status": "PASS",
+    "checks": {
+      "same_inode": true,
+      "same_offset": true,
+      "digest": true,
+      "seals": true,
+      "event_counter": true
+    },
+    "elapsed_ns": 51251903
+  },
+  "races_passed": 100,
+  "races_total": 100,
+  "scope": "isolated synthetic terminal arbitration; worker-created memfd/eventfd acquisition; no native XDP or complete state restore",
+  "xdp": "NOT_RUN",
+  "production_mutation": false,
+  "student_training_authorized": false,
+  "paid_calls": 0
+}

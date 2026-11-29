@@ -3,9 +3,14 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import difflib
 import hashlib
+import importlib.util
+import itertools
+import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -18,6 +23,16 @@ from app.kernel.workspaces.worktree_forge import WorktreeForge
 
 def _is_remote_target(context: ToolExecutionContext) -> bool:
     return str(context.execution_target or "local").strip().lower() not in {"", "local"}
+
+
+def _remote_mutation_path(value: Any) -> str:
+    raw = str(value or "").replace("\\", "/")
+    if not raw or raw.startswith("/"):
+        raise ValueError("remote mutation requires a relative file path")
+    relative = _safe_remote_relative(raw)
+    if relative == "." or any(part in {".git", ".beast"} for part in relative.split("/")):
+        raise PermissionError("remote mutation cannot modify Git or BEAST governance metadata")
+    return relative
 
 
 def _remote_worktree_root(context: ToolExecutionContext) -> str:
@@ -148,8 +163,100 @@ def _worktree_root(context: ToolExecutionContext) -> Path:
     return root
 
 
+SEED_MAX_FILES = 500
+SEED_MAX_FILE_BYTES = 8 * 1024 * 1024
+SEED_MAX_TOTAL_BYTES = 64 * 1024 * 1024
+
+
+def _worktree_prefix(context: ToolExecutionContext) -> str:
+    """Workspace subdirectory inside the bound worktree ("" when the workspace is the repo root).
+
+    The TLI workspace can be a folder inside the repository (e.g. ``tester``)
+    while the isolated worktree is a checkout of the whole repository, so the
+    model's workspace-relative ``beast`` lives at ``tester/beast`` there.
+    """
+    engine = context.engine
+    if engine is None or not context.run_id:
+        return ""
+    try:
+        run = engine.store.get_run(context.run_id) or {}
+    except Exception:
+        return ""
+    prefix = str((run.get("checkpoint") or {}).get("worktree_prefix") or "").strip("/")
+    if not prefix or ".." in prefix.split("/"):
+        return ""
+    return prefix
+
+
+def _with_prefix(context: ToolExecutionContext, relative: str) -> str:
+    raw = str(relative or "").replace("\\", "/").strip()
+    prefix = _worktree_prefix(context)
+    if not prefix:
+        return raw
+    if raw in {"", "."}:
+        return prefix
+    if raw == prefix or raw.startswith(prefix + "/"):
+        return raw
+    return f"{prefix}/{raw}"
+
+
+def _seed_workspace_into_worktree(workspace_root: str | Path, primary_root: Path,
+                                  worktree_root: Path) -> dict[str, Any]:
+    """Copy untracked (not ignored) workspace files into a fresh worktree.
+
+    ``git worktree add`` only checks out tracked files, so an untracked file the
+    operator asked to edit (``tester/beast`` in run agent-a615d0b5-f6328f73c9be)
+    was "not found" in the worktree. Seeded files are staged in the throwaway
+    worktree's index so ``git diff`` shows only the agent's own edits.
+    """
+    requested = Path(workspace_root).expanduser().resolve()
+    try:
+        prefix = requested.relative_to(primary_root.resolve()).as_posix()
+    except ValueError:
+        return {"prefix": "", "seeded": []}
+    if prefix in {"", "."}:
+        return {"prefix": "", "seeded": []}
+    listing = subprocess.run(
+        ["git", "-C", str(requested), "ls-files", "--others", "--exclude-standard", "-z", "--", "."],
+        capture_output=True, timeout=15,
+    )
+    seeded: list[str] = []
+    total = 0
+    if listing.returncode == 0:
+        for item in listing.stdout.decode("utf-8", errors="replace").split("\0"):
+            if not item or len(seeded) >= SEED_MAX_FILES:
+                continue
+            parts = Path(item).parts
+            if any(part in {".git", ".beast"} or part.startswith(".beast-") for part in parts):
+                continue
+            source = (requested / item)
+            if source.is_symlink() or not source.is_file():
+                continue
+            size = source.stat().st_size
+            if size > SEED_MAX_FILE_BYTES or total + size > SEED_MAX_TOTAL_BYTES:
+                continue
+            target = (worktree_root / prefix / item).resolve()
+            try:
+                target.relative_to(worktree_root.resolve())
+            except ValueError:
+                continue
+            if target.exists():
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            import shutil as _shutil
+            _shutil.copy2(source, target)
+            total += size
+            seeded.append(f"{prefix}/{item}")
+    (worktree_root / prefix).mkdir(parents=True, exist_ok=True)
+    if seeded:
+        subprocess.run(["git", "-C", str(worktree_root), "add", "--", *seeded],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+    return {"prefix": prefix, "seeded": seeded}
+
+
 def _safe_worktree_path(context: ToolExecutionContext, relative: str) -> Path:
     root = _worktree_root(context)
+    relative = _with_prefix(context, relative)
     candidate = (root / str(relative or "")).resolve()
     try:
         candidate.relative_to(root)
@@ -193,13 +300,16 @@ async def _worktree_bind(arguments: dict[str, Any], context: ToolExecutionContex
             raise ValueError("remote worktree base_ref is outside safe syntax")
         branch = f"beast-agent-{safe_run}"
         worktree_root = f"{descriptor['base'].rstrip('/')}/.beast/agent-worktrees/{safe_run}"
+        if not descriptor["base"].startswith("/"):
+            raise ValueError("remote coding requires an absolute workspace root")
         script = (
             f"cd {_shell_quote(descriptor['base'])} && "
+            "git rev-parse --is-inside-work-tree >/dev/null && "
             "mkdir -p .beast/agent-worktrees && "
             f"git rev-parse --verify {_shell_quote(base_ref)} >/dev/null && "
-            f"git worktree remove --force {_shell_quote(worktree_root)} >/dev/null 2>&1 || true; "
-            f"git branch -D {_shell_quote(branch)} >/dev/null 2>&1 || true; "
-            f"git worktree add -B {_shell_quote(branch)} {_shell_quote(worktree_root)} {_shell_quote(base_ref)} >/tmp/beast-worktree-add.out 2>&1 && "
+            f"test ! -e {_shell_quote(worktree_root)} && "
+            f"! git show-ref --verify --quiet {_shell_quote('refs/heads/' + branch)} && "
+            f"git worktree add -b {_shell_quote(branch)} {_shell_quote(worktree_root)} {_shell_quote(base_ref)} >/dev/null && "
             f"cd {_shell_quote(worktree_root)} && printf 'BEAST_WORKTREE\\n' && pwd && git rev-parse HEAD && git branch --show-current"
         )
         result = await _run_target_shell(context, script, timeout=45.0, output_limit=128000)
@@ -207,7 +317,9 @@ async def _worktree_bind(arguments: dict[str, Any], context: ToolExecutionContex
             raise RuntimeError(result["stderr"] or result["stdout"] or f"remote worktree bind failed with exit {result['returncode']}")
         lines = [line for line in result["stdout"].splitlines() if line]
         marker = lines.index("BEAST_WORKTREE") if "BEAST_WORKTREE" in lines else -1
-        resolved_root = lines[marker + 1] if marker >= 0 and len(lines) > marker + 1 else worktree_root
+        if marker < 0 or len(lines) < marker + 4:
+            raise RuntimeError("remote worktree bind returned incomplete identity evidence")
+        resolved_root = lines[marker + 1]
         base_commit = lines[marker + 2] if marker >= 0 and len(lines) > marker + 2 else ""
         resolved_branch = lines[marker + 3] if marker >= 0 and len(lines) > marker + 3 else branch
         if context.engine is not None:
@@ -244,12 +356,17 @@ async def _worktree_bind(arguments: dict[str, Any], context: ToolExecutionContex
         raise RuntimeError(str((result.get("task") or {}).get("error") or "worktree creation failed"))
     task = result.get("task") if isinstance(result.get("task"), dict) else {}
     root = str(task.get("worktree_path") or "")
+    try:
+        seed = _seed_workspace_into_worktree(context.workspace_root, forge.workspace_root, Path(root))
+    except (OSError, subprocess.SubprocessError, ValueError):
+        seed = {"prefix": "", "seeded": []}
     if context.engine is not None:
         context.engine.merge_checkpoint(context.run_id, {
             "worktree_task_id": str(task.get("task_id") or ""),
             "worktree_root": root,
             "worktree_branch": str(task.get("branch") or ""),
             "worktree_base_commit": str(task.get("base_commit") or ""),
+            "worktree_prefix": seed["prefix"],
         })
     return {
         "task_id": task.get("task_id"),
@@ -257,6 +374,56 @@ async def _worktree_bind(arguments: dict[str, Any], context: ToolExecutionContex
         "branch": task.get("branch"),
         "base_commit": task.get("base_commit"),
         "status": task.get("status"),
+        **({"workspace_prefix": seed["prefix"],
+            "note": f"Workspace paths map to {seed['prefix']}/ in this worktree; keep using workspace-relative paths."}
+           if seed["prefix"] else {}),
+        **({"seeded_untracked_files": seed["seeded"][:50]} if seed["seeded"] else {}),
+    }
+
+
+def _count_patch_lines(patch: str) -> tuple[int, int]:
+    added = removed = 0
+    for line in patch.splitlines():
+        if line.startswith(("+++", "---")):
+            continue
+        if line.startswith("+"):
+            added += 1
+        elif line.startswith("-"):
+            removed += 1
+    return added, removed
+
+
+def _worktree_patch(context: ToolExecutionContext, relative: str = "", limit: int = 40000) -> dict[str, Any]:
+    """Return a bounded unified diff for one file (or the whole worktree)."""
+    if context.worktree_root is None:
+        return {}
+    try:
+        root = _worktree_root(context)
+    except (PermissionError, FileNotFoundError):
+        return {}
+    if relative:
+        # New files are untracked until staged with --intent-to-add; that only
+        # touches the index inside the throwaway worktree.
+        subprocess.run(
+            ["git", "-C", str(root), "add", "-N", "--", relative],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10,
+        )
+    command = ["git", "-C", str(root), "diff", "--no-color", "--no-ext-diff"]
+    if relative:
+        command.extend(["--", relative])
+    try:
+        result = subprocess.run(command, capture_output=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    if result.returncode != 0:
+        return {}
+    patch = result.stdout.decode("utf-8", errors="replace")
+    added, removed = _count_patch_lines(patch)
+    return {
+        "diff": patch[:limit],
+        "diff_added": added,
+        "diff_removed": removed,
+        "diff_truncated": len(patch) > limit,
     }
 
 
@@ -264,19 +431,32 @@ async def _worktree_write_file(arguments: dict[str, Any], context: ToolExecution
     if _is_remote_target(context):
         descriptor = _remote_target_descriptor(context)
         root = _remote_worktree_root(context)
-        relative = _safe_remote_relative(arguments.get("path") or "")
+        relative = _remote_mutation_path(arguments.get("path") or "")
         content = str(arguments.get("content") or "")
         if len(content.encode("utf-8")) > 2 * 1024 * 1024:
             raise ValueError("write exceeds 2 MiB mutation boundary")
         encoded = base64.b64encode(content.encode("utf-8")).decode("ascii")
-        remote_file = f"{root.rstrip('/')}/{relative}"
-        source_file = f"{descriptor['base'].rstrip('/')}/{relative}"
         script = (
-            f"test ! -e {_shell_quote(source_file)} && "
-            f"test ! -e {_shell_quote(remote_file)} && "
-            f"cd {_shell_quote(root)} && mkdir -p {_shell_quote(str(Path(relative).parent))} && "
-            f"printf %s {_shell_quote(encoded)} | base64 -d > {_shell_quote(relative)} && "
-            f"sha256sum -- {_shell_quote(relative)} | awk '{{print $1}}'"
+            f"cd {_shell_quote(root)} && "
+            "python3 - <<'PY'\n"
+            "import base64, hashlib, pathlib\n"
+            "root = pathlib.Path.cwd().resolve()\n"
+            f"source_root = pathlib.Path({json.dumps(descriptor['base'])}).resolve()\n"
+            f"relative = pathlib.Path({json.dumps(relative)})\n"
+            "source_file = (source_root / relative).resolve()\n"
+            "source_file.relative_to(source_root)\n"
+            "if source_file.exists() or source_file.is_symlink():\n"
+            "    raise SystemExit('existing source files require replace_exact')\n"
+            "destination = root / relative\n"
+            "destination.parent.mkdir(parents=True, exist_ok=True)\n"
+            "resolved_parent = destination.parent.resolve()\n"
+            "resolved_parent.relative_to(root)\n"
+            "resolved_destination = resolved_parent / destination.name\n"
+            f"content = base64.b64decode({json.dumps(encoded)})\n"
+            "with resolved_destination.open('xb') as handle:\n"
+            "    handle.write(content)\n"
+            "print(hashlib.sha256(content).hexdigest())\n"
+            "PY"
         )
         result = await _run_target_shell(context, script, timeout=20.0, output_limit=64000)
         if not result["ok"]:
@@ -319,6 +499,8 @@ async def _worktree_write_file(arguments: dict[str, Any], context: ToolExecution
         "before_sha256": hashlib.sha256(before).hexdigest() if existed else "",
         "after_sha256": hashlib.sha256(content.encode("utf-8")).hexdigest(),
         "bytes_written": len(content.encode("utf-8")),
+        "action_diff": _action_patch(relative, "", content),
+        **_worktree_patch(context, relative),
     }
 
 
@@ -326,7 +508,7 @@ async def _worktree_replace_exact(arguments: dict[str, Any], context: ToolExecut
     if _is_remote_target(context):
         descriptor = _remote_target_descriptor(context)
         root = _remote_worktree_root(context)
-        relative = _safe_remote_relative(arguments.get("path") or "")
+        relative = _remote_mutation_path(arguments.get("path") or "")
         old_text = str(arguments.get("old_text") or "")
         new_text = str(arguments.get("new_text") or "")
         expected = max(1, min(int(arguments.get("expected_occurrences") or 1), 100))
@@ -335,12 +517,15 @@ async def _worktree_replace_exact(arguments: dict[str, Any], context: ToolExecut
         payload = base64.b64encode(f"{old_text}\0{new_text}".encode("utf-8")).decode("ascii")
         script = (
             f"cd {_shell_quote(root)} && "
-            f"test -f {_shell_quote(relative)} && "
-            f"test $(wc -c < {_shell_quote(relative)}) -le 4194304 && "
             "python3 - <<'PY'\n"
             "import base64, hashlib, pathlib\n"
-            f"path = pathlib.Path({_shell_quote(relative)})\n"
-            f"old, new = base64.b64decode({_shell_quote(payload)}).decode('utf-8').split('\\0', 1)\n"
+            "root = pathlib.Path.cwd().resolve()\n"
+            f"relative = pathlib.Path({json.dumps(relative)})\n"
+            "path = (root / relative).resolve(strict=True)\n"
+            "path.relative_to(root)\n"
+            "if not path.is_file() or path.stat().st_size > 4194304:\n"
+            "    raise SystemExit('replace_exact requires a regular file <= 4MiB')\n"
+            f"old, new = base64.b64decode({json.dumps(payload)}).decode('utf-8').split('\\0', 1)\n"
             f"expected = {expected}\n"
             "text = path.read_text(encoding='utf-8')\n"
             "found = text.count(old)\n"
@@ -387,6 +572,46 @@ async def _worktree_replace_exact(arguments: dict[str, Any], context: ToolExecut
         "replacements": expected,
         "before_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
         "after_sha256": hashlib.sha256(updated.encode("utf-8")).hexdigest(),
+        "action_diff": _action_patch(relative, text, updated),
+        **_worktree_patch(context, relative),
+    }
+
+
+def _action_patch(path: str, before: str, after: str) -> str:
+    # The canonical Git diff remains available even if the inline view is too large.
+    if len(before) + len(after) > 512_000:
+        return ""
+    lines = difflib.unified_diff(
+        before.splitlines(), after.splitlines(), f"a/{path}", f"b/{path}", lineterm="",
+    )
+    return "\n".join(itertools.islice(lines, 80))[:8000]
+
+
+def _local_worktree_command(argv: list[str]) -> list[str]:
+    command = list(argv)
+    if command[0] in {"pytest", "py.test"}:
+        command = [sys.executable, "-m", "pytest", *command[1:]]
+    elif command[0] in {"python", "python3"}:
+        command[0] = sys.executable
+    if command[:3] == [sys.executable, "-m", "pytest"]:
+        explicit_async_plugin = any(
+            arg.removeprefix("-p") in {"asyncio", "pytest_asyncio", "pytest_asyncio.plugin",
+                                       "no:asyncio", "no:pytest_asyncio", "no:pytest_asyncio.plugin"}
+            for arg in command[3:]
+        )
+        if not explicit_async_plugin and importlib.util.find_spec("pytest_asyncio") is not None:
+            command[3:3] = ["-p", "pytest_asyncio.plugin"]
+    return command
+
+
+def _local_worktree_env() -> dict[str, str]:
+    # Use the gateway environment without copying a virtualenv into the worktree.
+    return {
+        **os.environ,
+        "PATH": os.pathsep.join((str(Path(sys.executable).parent), os.environ.get("PATH", ""))),
+        "GIT_OPTIONAL_LOCKS": "0",
+        "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+        "PYTHONDONTWRITEBYTECODE": "1",
     }
 
 
@@ -461,21 +686,14 @@ async def _worktree_run_verification(arguments: dict[str, Any], context: ToolExe
     if len(command) > 32:
         raise ValueError("verification command exceeds 32 arguments")
     requested_command = list(command)
-    command = list(requested_command)
-    if command[0] in {"python", "python3"}:
-        command[0] = sys.executable
+    command = _local_worktree_command(requested_command)
     timeout = max(1.0, min(float(arguments.get("timeout_seconds") or 120), 600.0))
     process = await asyncio.create_subprocess_exec(
         *command,
-        cwd=str(root),
+        cwd=str(_safe_worktree_path(context, ".")),  # workspace folder inside the worktree
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
-        env={
-            **os.environ,
-            "GIT_OPTIONAL_LOCKS": "0",
-            "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
-            "PYTHONDONTWRITEBYTECODE": "1",
-        },
+        env=_local_worktree_env(),
     )
     try:
         stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
@@ -608,13 +826,20 @@ async def _worktree_sourceplan(arguments: dict[str, Any], context: ToolExecution
             max_chars=max_chars,
         )
     else:
+        observations = (checkpoint.get("planner") or {}).get("observations") or []
+        observed_new_paths = tuple(
+            str((obs.get("result") or {}).get("path") or "")
+            for obs in observations if isinstance(obs, dict)
+            and obs.get("tool_id") == "worktree.write_file" and obs.get("status") == "completed"
+        )
         result = WorktreeForge(context.workspace_root).sourceplan_draft_from_diff(
-            task_id,
-            max_chars,
+            task_id, max_chars, require_diff=True, observed_new_paths=observed_new_paths,
         )
     if not result.get("ok"):
         raise RuntimeError(str(result.get("error") or "SourcePlan synthesis failed"))
     plan = result.get("plan") if isinstance(result.get("plan"), dict) else {}
+    if not plan.get("files"):
+        raise ValueError("SourcePlan requires a non-empty worktree diff")
     if context.engine is not None:
         event_payload = {
             "plan_id": plan.get("plan_id"),
@@ -653,35 +878,271 @@ async def _worktree_sourceplan(arguments: dict[str, Any], context: ToolExecution
     return result
 
 
+_WORKTREE_EXCLUDED_DIRS = frozenset({
+    ".git", ".beast", ".beast-python-tools", ".venv", "venv", "node_modules",
+    "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox",
+    "dist", "build", ".next", ".nuxt", "target", "coverage", ".idea", ".vscode",
+})
+
+
+def _worktree_relative(context: ToolExecutionContext, value: Any) -> str:
+    raw = str(value or "").replace("\\", "/").strip()
+    if raw.startswith("/"):
+        raise ValueError("worktree tools require a path relative to the worktree root")
+    return _with_prefix(context, raw) or "."
+
+
+def _worktree_iter_files(root: Path, start: Path):
+    """Yield files under ``start`` without entering heavy or generated trees."""
+    if start.is_file():
+        yield start
+        return
+    for candidate in start.rglob("*"):
+        try:
+            relative_parts = candidate.relative_to(root).parts
+        except ValueError:
+            continue
+        if any(part in _WORKTREE_EXCLUDED_DIRS or part.startswith(".beast-") for part in relative_parts):
+            continue
+        if candidate.is_file() and not candidate.is_symlink():
+            yield candidate
+
+
+def _worktree_result(context: ToolExecutionContext) -> dict[str, Any]:
+    return {
+        "execution_target": str(context.execution_target or "local"),
+        "execution_target_payload": dict(context.execution_target_payload or {}),
+        "target_execution": "isolated_worktree",
+        "worktree_root": str(context.worktree_root or ""),
+    }
+
+
+READ_DEFAULT_LINES = 2000
+READ_MAX_BYTES = 50_000
+
+
+async def _worktree_read_file(arguments: dict[str, Any], context: ToolExecutionContext) -> dict[str, Any]:
+    """Read a bounded range from the isolated worktree (never the live workspace)."""
+    if _is_remote_target(context):
+        raise NotImplementedError("worktree.read_file currently requires a local worktree")
+    relative = _worktree_relative(context, arguments.get("path"))
+    target = _safe_worktree_path(context, relative)
+    if not target.is_file():
+        raise FileNotFoundError(f"worktree file not found: {relative}")
+    if target.stat().st_size > 8 * 1024 * 1024:
+        raise ValueError("worktree.read_file refuses files larger than 8 MiB")
+    text = target.read_text(encoding="utf-8", errors="replace")
+    lines = text.splitlines()
+    start = max(1, int(arguments.get("start_line") or 1))
+    # OpenCode-style big reads: one call returns up to 2000 lines / ~50KB with a next offset.
+    count = max(1, min(int(arguments.get("line_count") or READ_DEFAULT_LINES), READ_DEFAULT_LINES))
+    selected: list[str] = []
+    size = 0
+    for line in lines[start - 1 : start - 1 + count]:
+        size += len(line) + 1
+        if selected and size > READ_MAX_BYTES:
+            break
+        selected.append(line)
+    end = start + len(selected) - 1 if selected else start
+    return {
+        **({"next_start_line": end + 1} if end < len(lines) else {}),
+        "path": relative,
+        "start_line": start,
+        "end_line": end,
+        "total_lines": len(lines),
+        "content": "\n".join(selected),
+        "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        "truncated": end < len(lines),
+        **_worktree_result(context),
+    }
+
+
+async def _worktree_list(arguments: dict[str, Any], context: ToolExecutionContext) -> dict[str, Any]:
+    """List one directory inside the isolated worktree."""
+    if _is_remote_target(context):
+        raise NotImplementedError("worktree.list currently requires a local worktree")
+    root = _worktree_root(context)
+    relative = _worktree_relative(context, arguments.get("path"))
+    target = _safe_worktree_path(context, relative)
+    if not target.is_dir():
+        raise FileNotFoundError(f"worktree directory not found: {relative}")
+    limit = max(1, min(int(arguments.get("limit") or 200), 1000))
+    entries: list[dict[str, Any]] = []
+    for child in sorted(target.iterdir(), key=lambda item: (not item.is_dir(), item.name.lower())):
+        if child.name in _WORKTREE_EXCLUDED_DIRS or child.name.startswith(".beast-"):
+            continue
+        entries.append({
+            "name": child.name,
+            "path": child.relative_to(root).as_posix(),
+            "kind": "directory" if child.is_dir() else "file",
+            "size": child.stat().st_size if child.is_file() else None,
+        })
+        if len(entries) >= limit:
+            break
+    return {
+        "path": relative,
+        "entries": entries,
+        "count": len(entries),
+        **_worktree_result(context),
+    }
+
+
+async def _worktree_search_text(arguments: dict[str, Any], context: ToolExecutionContext) -> dict[str, Any]:
+    """Search the isolated worktree so the model sees its own edits, not the base tree."""
+    if _is_remote_target(context):
+        raise NotImplementedError("worktree.search_text currently requires a local worktree")
+    root = _worktree_root(context)
+    query = str(arguments.get("query") or "")
+    if not query:
+        raise ValueError("query is required")
+    relative = _worktree_relative(context, arguments.get("path"))
+    start = _safe_worktree_path(context, relative)
+    if not start.exists():
+        raise FileNotFoundError(f"worktree path not found: {relative}")
+    limit = max(1, min(int(arguments.get("limit") or 100), 500))
+    case_sensitive = bool(arguments.get("case_sensitive"))
+    needle = query if case_sensitive else query.lower()
+    matches: list[dict[str, Any]] = []
+    for candidate in _worktree_iter_files(root, start):
+        try:
+            if candidate.stat().st_size > 2 * 1024 * 1024:
+                continue
+            text = candidate.read_text(encoding="utf-8", errors="replace")
+        except (OSError, UnicodeError):
+            continue
+        for line_no, line in enumerate(text.splitlines(), start=1):
+            haystack = line if case_sensitive else line.lower()
+            if needle in haystack:
+                matches.append({
+                    "path": candidate.relative_to(root).as_posix(),
+                    "line": line_no,
+                    "preview": line[:500],
+                })
+                if len(matches) >= limit:
+                    return {
+                        "query": query,
+                        "matches": matches,
+                        "count": len(matches),
+                        "truncated": True,
+                        **_worktree_result(context),
+                    }
+    return {
+        "query": query,
+        "matches": matches,
+        "count": len(matches),
+        "truncated": False,
+        **_worktree_result(context),
+    }
+
+
+async def _worktree_run(arguments: dict[str, Any], context: ToolExecutionContext) -> dict[str, Any]:
+    """Run an argv command inside the worktree.
+
+    This is the agent's shell: tests, linters, builds, ``git diff`` and small
+    probes. It never touches the operator's workspace and never grants
+    promotion authority; only ``worktree.verify`` is the completion gate.
+    """
+    if _is_remote_target(context):
+        raise NotImplementedError("worktree.run currently requires a local worktree")
+    root = _worktree_root(context)
+    command = arguments.get("command")
+    if not isinstance(command, list) or not command or not all(isinstance(item, str) and item for item in command):
+        raise ValueError("command must be a non-empty string array")
+    if len(command) > 64:
+        raise ValueError("command exceeds 64 arguments")
+    requested = list(command)
+    resolved = _local_worktree_command(requested)
+    timeout = max(1.0, min(float(arguments.get("timeout_seconds") or 120), 600.0))
+    process = await asyncio.create_subprocess_exec(
+        *resolved,
+        cwd=str(_safe_worktree_path(context, ".")),  # workspace folder inside the worktree
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        env=_local_worktree_env(),
+    )
+    timed_out = False
+    try:
+        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
+    except asyncio.TimeoutError:
+        timed_out = True
+        process.kill()
+        stdout, stderr = await process.communicate()
+    out = stdout.decode("utf-8", errors="replace")
+    err = stderr.decode("utf-8", errors="replace")
+    return {
+        "command": requested,
+        "resolved_command": resolved,
+        "returncode": process.returncode,
+        "ok": process.returncode == 0 and not timed_out,
+        "timed_out": timed_out,
+        "stdout": out[-20000:],
+        "stderr": err[-12000:],
+        **_worktree_result(context),
+    }
+
+
 def register_worktree_tools(registry: AgentToolRegistry) -> AgentToolRegistry:
-    mutation_approval = True
+    # All worktree tools operate exclusively inside an isolated worktree — they
+    # never touch the operator's workspace. Autopilot owns these; no per-call
+    # approval prompts. The only governance gate is worktree→workspace apply,
+    # which requires explicit operator consent (/apply or autopilot apply_on_completion).
     registry.register(ToolSpec(
         tool_id="worktree.bind", version="1", title="Create isolated worktree",
         description="Create and bind an isolated Git worktree to this AgentRun.", category="worktree",
         risk=ToolRisk.HIGH, effect=ToolEffect.ISOLATED_MUTATION,
         input_schema={"type":"object","properties":{"objective":{"type":"string"},"risk":{"type":"string"},"provider":{"type":"string"},"base_ref":{"type":"string"},"task_id":{"type":"string"}},"additionalProperties":False},
-        timeout_seconds=45, requires_approval=mutation_approval, idempotent=False, targets=("local","ssh","container"), handler=_worktree_bind,
+        timeout_seconds=45, requires_approval=False, idempotent=False, targets=("local","ssh","container"), handler=_worktree_bind,
     ))
     registry.register(ToolSpec(
         tool_id="worktree.write_file", version="1", title="Write isolated file",
         description="Create or replace a UTF-8 file only inside the bound worktree.", category="worktree",
         risk=ToolRisk.HIGH, effect=ToolEffect.ISOLATED_MUTATION,
         input_schema={"type":"object","required":["path","content"],"properties":{"path":{"type":"string"},"content":{"type":"string"}},"additionalProperties":False},
-        timeout_seconds=10, requires_approval=mutation_approval, requires_worktree=True, idempotent=False, targets=("local","ssh","container"), handler=_worktree_write_file,
+        timeout_seconds=10, requires_approval=False, requires_worktree=True, idempotent=False, targets=("local","ssh","container"), handler=_worktree_write_file,
     ))
     registry.register(ToolSpec(
         tool_id="worktree.replace_exact", version="1", title="Replace exact text in worktree",
         description="Perform a bounded exact replacement only inside the bound worktree.", category="worktree",
         risk=ToolRisk.HIGH, effect=ToolEffect.ISOLATED_MUTATION,
         input_schema={"type":"object","required":["path","old_text","new_text"],"properties":{"path":{"type":"string"},"old_text":{"type":"string"},"new_text":{"type":"string"},"expected_occurrences":{"type":"integer"}},"additionalProperties":False},
-        timeout_seconds=10, requires_approval=mutation_approval, requires_worktree=True, idempotent=False, targets=("local","ssh","container"), handler=_worktree_replace_exact,
+        timeout_seconds=10, requires_approval=False, requires_worktree=True, idempotent=False, targets=("local","ssh","container"), handler=_worktree_replace_exact,
+    ))
+    registry.register(ToolSpec(
+        tool_id="worktree.read_file", version="1", title="Read isolated file",
+        description=("Read up to 2000 lines (~50KB) of a worktree file in ONE call (default: from start_line, "
+                     "all of it). Prefer one big read or worktree.search_text over many small reads; when "
+                     "next_start_line is returned, continue from there."), category="inspection",
+        risk=ToolRisk.LOW, effect=ToolEffect.READ,
+        input_schema={"type":"object","required":["path"],"properties":{"path":{"type":"string"},"start_line":{"type":"integer"},"line_count":{"type":"integer"}},"additionalProperties":False},
+        timeout_seconds=15, requires_worktree=True, targets=("local",), handler=_worktree_read_file,
+    ))
+    registry.register(ToolSpec(
+        tool_id="worktree.list", version="1", title="List isolated directory",
+        description="List one directory inside the bound worktree, skipping generated and VCS trees.", category="inspection",
+        risk=ToolRisk.LOW, effect=ToolEffect.READ,
+        input_schema={"type":"object","properties":{"path":{"type":"string"},"limit":{"type":"integer"}},"additionalProperties":False},
+        timeout_seconds=15, requires_worktree=True, targets=("local",), handler=_worktree_list,
+    ))
+    registry.register(ToolSpec(
+        tool_id="worktree.search_text", version="1", title="Search isolated worktree",
+        description="Search file contents inside the bound worktree for a substring.", category="inspection",
+        risk=ToolRisk.LOW, effect=ToolEffect.READ,
+        input_schema={"type":"object","required":["query"],"properties":{"query":{"type":"string"},"path":{"type":"string"},"limit":{"type":"integer"},"case_sensitive":{"type":"boolean"}},"additionalProperties":False},
+        timeout_seconds=25, requires_worktree=True, targets=("local",), handler=_worktree_search_text,
     ))
     registry.register(ToolSpec(
         tool_id="worktree.verify", version="1", title="Run worktree verification",
         description="Run an explicit argv verification command inside the bound worktree without a shell.", category="verification",
         risk=ToolRisk.HIGH, effect=ToolEffect.EXECUTION,
-        input_schema={"type":"object","required":["command"],"properties":{"command":{"type":"array"},"timeout_seconds":{"type":"number"}},"additionalProperties":False},
-        timeout_seconds=610, requires_approval=True, requires_worktree=True, idempotent=False, targets=("local","ssh","container"), handler=_worktree_run_verification,
+        input_schema={"type":"object","required":["command"],"properties":{"command":{"type":"array","items":{"type":"string"}},"timeout_seconds":{"type":"number"}},"additionalProperties":False},
+        timeout_seconds=610, requires_approval=False, requires_worktree=True, idempotent=False, targets=("local","ssh","container"), handler=_worktree_run_verification,
+    ))
+    registry.register(ToolSpec(
+        tool_id="worktree.run", version="1", title="Run isolated command",
+        description="Run an argv command (tests, linters, builds, git) inside the bound worktree. Never touches the workspace.", category="execution",
+        risk=ToolRisk.HIGH, effect=ToolEffect.EXECUTION,
+        input_schema={"type":"object","required":["command"],"properties":{"command":{"type":"array","items":{"type":"string"}},"timeout_seconds":{"type":"number"}},"additionalProperties":False},
+        timeout_seconds=610, requires_approval=False, requires_worktree=True, idempotent=False, targets=("local",), handler=_worktree_run,
     ))
     registry.register(ToolSpec(
         tool_id="worktree.diff", version="1", title="Inspect worktree diff",

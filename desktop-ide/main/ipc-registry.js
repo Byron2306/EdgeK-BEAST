@@ -29,6 +29,7 @@ function registerIpcHandlers({
   ideCompatibilityHost,
   beastExtensionHost,
   workspaceTrustHost,
+  cdpHost,
 }) {
   const { workspaceFileCandidates, enumerateWorkspaceTree, readWorkspaceFile, textWorkspaceSearch, workspaceReplacePreview, mutateWorkspaceFile, undoWorkspaceFile, startWatch, stopWatch } = workspaceFileHost;
   const { workspaceGitStatus, workspaceGitDiff, workspaceGitHunks, workspaceGitHunkAction, workspaceGitConflict, workspaceGitResolve, workspaceGitAction, workspaceGitCommit, workspaceGitBranch, workspaceGitHistory, workspaceGitRemotes, workspaceGitOperation } = gitHost;
@@ -52,12 +53,30 @@ function registerIpcHandlers({
     return listener(event, ...args);
   });
 
+  // Read-only loopback inventory. No inference, model pulls or mutation.
+  handle('beast:ollama-models', async () => {
+    const http = require('node:http');
+    return await new Promise(resolve => {
+      const req = http.get({hostname:'127.0.0.1',port:11434,path:'/api/tags',timeout:4000}, res => {
+        if (res.statusCode !== 200) { res.resume(); resolve({ok:false,error:`Ollama HTTP ${res.statusCode}`}); return; }
+        let body='';
+        res.setEncoding('utf8');
+        res.on('data', chunk => { body += chunk; if (body.length > 1048576) req.destroy(new Error('Ollama inventory too large')); });
+        res.on('end', () => { try { const data=JSON.parse(body); resolve({ok:Array.isArray(data.models),models:Array.isArray(data.models)?data.models:[],error:Array.isArray(data.models)?'':'Invalid Ollama inventory'}); } catch (_) { resolve({ok:false,error:'Invalid Ollama JSON'}); } });
+      });
+      req.on('timeout', () => req.destroy(new Error('Ollama inventory timeout')));
+      req.on('error', error => resolve({ok:false,error:String(error.message || error)}));
+    });
+  });
   handle('beast:workspace-trust-get', async (_event, payload) => workspaceTrustHost.snapshot(payload?.workspaceRoot));
   handle('beast:workspace-trust-set', async (_event, payload) => workspaceTrustHost.setMode(payload || {}));
   const settingsProfileHost = createSettingsProfileHost({ workspaceRoot: () => workspaceStateHost.getActiveWorkspaceRoot() || repoRoot });
   const phaseEvidenceHost = createPhaseEvidenceHost({ workspaceRoot: () => workspaceStateHost.getActiveWorkspaceRoot(), repoRoot });
   const workspaceIndexHost = createWorkspaceIndexHost({ repoRoot, workspaceFileHost, taskTestHost, gitHost, executionTargetHost });
   beastExtensionHost.attachWorkspaceIndexHost?.(workspaceIndexHost);
+  if (cdpHost) {
+    cdpHost.registerIpcHandlers(ipcMain);
+  }
   const ideServicesHost = createIdeServicesHost({ repoRoot, ideCompatibilityHost, gitHost, taskTestHost, executionTargetHost, beastExtensionHost, workspaceIndexHost });
   const reorderWorkspaceFolders = workspaceStateHost.reorderWorkspaceFolders;
   const renameWorkspaceFolder = workspaceStateHost.renameWorkspaceFolder;
@@ -135,6 +154,19 @@ handle('beast:status', async (event, options) => {
     return { ok: true, path: workspaceDebugPath };
   });
   handle('beast:workspace-debug-path', async () => ({ ok: true, path: workspaceDebugPath }));
+
+  // Phase 8: Gateway route contract probes and readiness scoring
+  handle('beast:gateway-probe-route', async (_event, { route }) => {
+    if (!route) return { ok: false, error: 'route parameter required' };
+    return await gatewayHost.probeRouteContract(route);
+  });
+  handle('beast:gateway-probe-routes', async (_event, { routes }) => {
+    if (!Array.isArray(routes)) return { ok: false, error: 'routes array required' };
+    return await gatewayHost.probeRouteContracts(routes);
+  });
+  handle('beast:gateway-readiness-score', async () => {
+    return await gatewayHost.computeReadinessScore();
+  });
 
 function normalizedZoomLevel(value) {
   const numeric = Number(value);

@@ -7,7 +7,6 @@ from typing import Any
 
 from app.kernel.agents.run_state import AgentRunState
 
-
 LEGACY_TO_CANONICAL: dict[str, str] = {
     "agent_run_registered": "agent.run.registered",
     "agent_run_started": "agent.run.started",
@@ -65,6 +64,11 @@ def parse_sse_chunk(chunk: str) -> tuple[str, dict[str, Any]] | None:
 
 
 def canonical_event_type(legacy_type: str, payload: dict[str, Any]) -> str:
+    if legacy_type == "agent_run_integration":
+        status = str(payload.get("status") or "observed").strip().lower()
+        if status not in {"fired", "skipped", "failed"}:
+            status = "observed"
+        return f"agent.integration.{status}"
     if legacy_type == "agent_run_tool":
         if str(payload.get("type") or "") == "tool_call":
             return "agent.tool.started"
@@ -83,10 +87,22 @@ def legacy_event_projection(event_type: str, payload: dict[str, Any]) -> tuple[s
     """Project canonical planner events onto the Pair Programmer wire contract."""
     name = CANONICAL_TO_LEGACY.get(event_type, "")
     projected = dict(payload or {})
+
+    # BEAST_INTEGRATION_003D:
+    # Restore the legacy SSE event name for canonical integration replay.
+    # Preserve the canonical status in the payload.
+    if event_type in {
+        "agent.integration.fired",
+        "agent.integration.skipped",
+        "agent.integration.failed",
+    }:
+        name = "agent_run_integration"
+        projected["status"] = event_type.rsplit(".", 1)[-1]
     if event_type in {"agent.planner.started", "agent.planner.turn.started", "agent.planner.decision"}:
         name = "agent_run_stage"
         if event_type == "agent.planner.started":
-            projected.setdefault("text", "agent planner started")
+            projected.setdefault("engine", "typed_planner_v1")
+            projected.setdefault("text", "typed planner v1 started")
         elif event_type == "agent.planner.turn.started":
             projected.setdefault("text", f"planner turn {projected.get('turn', '?')} started")
         else:
@@ -96,6 +112,19 @@ def legacy_event_projection(event_type: str, payload: dict[str, Any]) -> tuple[s
         name = "agent_run_done"
         projected.setdefault("ok", event_type == "agent.planner.completed")
         projected.setdefault("sourceplan_status", "completed" if event_type == "agent.planner.completed" else "budget_exhausted")
+    elif event_type == "agent.planner.review_incomplete":
+        name = "agent_run_done"
+        projected.setdefault("sourceplan_status", "review_incomplete")
+    elif event_type in {"agent.planner.review_attempt", "agent.planner.review_result", "agent.planner.review_answer_rejected"}:
+        name = "agent_run_stage"
+        if event_type.endswith("review_attempt"):
+            text = "Drafting grounded review"
+        elif event_type.endswith("review_result"):
+            text = str(projected.get("reason") or "Grounded review answer accepted")
+        else:
+            text = ("Retrying review after an invalid response" if projected.get("retry_available")
+                    else "Review ended without an accepted answer")
+        projected.setdefault("text", text)
     elif event_type == "agent.planner.blocked":
         name = "agent_run_needs_operator"
         projected.setdefault("ok", False)
@@ -125,7 +154,31 @@ def legacy_event_projection(event_type: str, payload: dict[str, Any]) -> tuple[s
         projected.setdefault("type", "tool_result")
         projected.setdefault("tool", observation.get("tool_id") or projected.get("tool_id") or "BEAST governed tool")
         projected.setdefault("status", "failed" if event_type == "agent.tool.failed" else "completed")
-        projected.setdefault("text", observation.get("error") or f"{projected.get('tool')} finished")
+        runtime = str(projected.get("runtime") or "")
+        suffix = " via Effect TS" if runtime == "effect_ts" else ""
+        projected.setdefault("text", observation.get("error") or f"{projected.get('tool')} finished{suffix}")
+    elif event_type == "agent.stream.interception":
+        name = "agent_run_interception"
+        projected.setdefault("status", "cancelled_upstream" if projected.get("upstream_cancel_requested") else "observed")
+    elif event_type in {
+        "agent.crystal.formed",
+        "agent.crystal.activated",
+        "agent.crystal.completed",
+        "agent.crystal.reduction_receipt",
+        "agent.crystal.formation_refused",
+        "agent.crystal.formation_failed",
+    }:
+        name = "agent_run_crystal"
+        lifecycle = {
+            "agent.crystal.formed": "formed",
+            "agent.crystal.activated": "activated",
+            "agent.crystal.completed": "reused",
+            "agent.crystal.reduction_receipt": "credited",
+            "agent.crystal.formation_refused": "refused",
+            "agent.crystal.formation_failed": "failed",
+        }
+        projected.setdefault("lifecycle", lifecycle[event_type])
+        projected.setdefault("canonical_event_type", event_type)
     elif not name and event_type.startswith("agent.planner."):
         name = "agent_run_stage"
         projected.setdefault("text", event_type.replace("agent.", "").replace(".", " "))

@@ -1,0 +1,1055 @@
+[
+  {
+    "group": "ALL",
+    "policy": "TABULA_RASA",
+    "trials": 384,
+    "speedup": 1.0,
+    "material_losses": 0,
+    "probe_seconds": 0.0,
+    "migrated_entries": 0
+  },
+  {
+    "group": "ALL",
+    "policy": "HISTORIA",
+    "trials": 384,
+    "speedup": 1.1356946512815818,
+    "material_losses": 53,
+    "probe_seconds": 0.0,
+    "migrated_entries": 0
+  },
+  {
+    "group": "ALL",
+    "policy": "METACRYSTALLIS",
+    "trials": 384,
+    "speedup": 1.105593706258254,
+    "material_losses": 126,
+    "probe_seconds": 23.330433031,
+    "migrated_entries": 0
+  },
+  {
+    "group": "ALL",
+    "policy": "ABLATION_NO_HYSTERESIS",
+    "trials": 384,
+    "speedup": 1.1743565644100868,
+    "material_losses": 94,
+    "probe_seconds": 20.471707115,
+    "migrated_entries": 0
+  },
+  {
+    "group": "ALL",
+    "policy": "SAPIENTIA",
+    "trials": 384,
+    "speedup": 1.383700156280968,
+    "material_losses": 19,
+    "probe_seconds": 2.303881368,
+    "migrated_entries": 0
+  },
+  {
+    "group": "ALL",
+    "policy": "NO_ECONOMIA",
+    "trials": 384,
+    "speedup": 1.3669666591636895,
+    "material_losses": 29,
+    "probe_seconds": 2.639547422,
+    "migrated_entries": 1370
+  },
+  {
+    "group": "ALL",
+    "policy": "NO_POSITIVE",
+    "trials": 384,
+    "speedup": 1.3774529272045413,
+    "material_losses": 25,
+    "probe_seconds": 2.42690742,
+    "migrated_entries": 0
+  },
+  {
+    "group": "ALL",
+    "policy": "NO_NEGATIVE",
+    "trials": 384,
+    "speedup": 1.3721443511551976,
+    "material_losses": 24,
+    "probe_seconds": 2.249541329,
+    "migrated_entries": 0
+  },
+  {
+    "group": "ALL",
+    "policy": "NO_EXPIRY",
+    "trials": 384,
+    "speedup": 1.356100819263504,
+    "material_losses": 23,
+    "probe_seconds": 2.092887648,
+    "migrated_entries": 0
+  },
+  {
+    "group": "ALL",
+    "policy": "NO_MIGRATION",
+    "trials": 384,
+    "speedup": 1.3746089977986902,
+    "material_losses": 27,
+    "probe_seconds": 2.304546229,
+    "migrated_entries": 0
+  },
+  {
+    "group": "ALL",
+    "policy": "SYMMETRIC",
+    "trials": 384,
+    "speedup": 1.3456181272745475,
+    "material_losses": 24,
+    "probe_seconds": 3.42495729,
+    "migrated_entries": 0
+  },
+  {
+    "group": "ALL",
+    "policy": "FULL_OBSERVATION",
+    "trials": 384,
+    "speedup": 1.3589723423544315,
+    "material_losses": 23,
+    "probe_seconds": 2.242318159,
+    "migrated_entries": 0
+  },
+  {
+    "group": "ALL",
+    "policy": "LARGE_PROBE",
+    "trials": 384,
+    "speedup": 1.3590810093808534,
+    "material_losses": 11,
+    "probe_seconds": 4.290384955,
+    "migrated_entries": 0
+  },
+  {
+    "group": "CONSTANTIA",
+    "policy": "TABULA_RASA",
+    "trials": 48,
+    "speedup": 1.0,
+    "material_losses": 0,
+    "probe_seconds": 0.0,
+    "migrated_entries": 0
+  },
+  {
+    "group": "CONSTANTIA",
+    "policy": "HISTORIA",
+    "trials": 48,
+    "speedup": 1.4290060263929865,
+    "material_losses": 0,
+    "probe_seconds": 0.0,
+    "migrated_entries": 0
+  },
+  {
+    "group": "CONSTANTIA",
+    "policy": "METACRYSTALLIS",
+    "trials": 48,
+    "speedup": 1.183145059949349,
+    "material_losses": 18,
+    "probe_seconds": 2.220933872,
+    "migrated_entries": 0
+  },
+  {
+    "group": "CONSTANTIA",
+    "policy": "ABLATION_NO_HYSTERESIS",
+    "trials": 48,
+    "speedup": 1.1821001724310904,
+    "material_losses": 17,
+    "probe_seconds": 2.186031639,
+    "migrated_entries": 0
+  },
+  {
+    "group": "CONSTANTIA",
+    "policy": "SAPIENTIA",
+    "trials": 48,
+    "speedup": 1.3393204326971313,
+    "material_losses": 5,
+    "probe_seconds": 0.20122593,
+    "migrated_entries": 0
+  },
+  {
+    "group": "CONSTANTIA",
+    "policy": "NO_ECONOMIA",
+    "trials": 48,
+    "speedup": 1.2437156618128886,
+    "material_losses": 13,
+    "probe_seconds": 0.353692799,
+    "migrated_entries": 0
+  },
+  {
+    "group": "CONSTANTIA",
+    "policy": "NO_POSITIVE",
+    "trials": 48,
+    "speedup": 1.3488918584419352,
+    "material_losses": 7,
+    "probe_seconds": 0.222581702,
+    "migrated_entries": 0
+  },
+  {
+    "group": "CONSTANTIA",
+    "policy": "NO_NEGATIVE",
+    "trials": 48,
+    "speedup": 1.3227325548916895,
+    "material_losses": 6,
+    "probe_seconds": 0.202718062,
+    "migrated_entries": 0
+  },
+  {
+    "group": "CONSTANTIA",
+    "policy": "NO_EXPIRY",
+    "trials": 48,
+    "speedup": 1.2670087485114612,
+    "material_losses": 5,
+    "probe_seconds": 0.167267705,
+    "migrated_entries": 0
+  },
+  {
+    "group": "CONSTANTIA",
+    "policy": "NO_MIGRATION",
+    "trials": 48,
+    "speedup": 1.3416411651593325,
+    "material_losses": 6,
+    "probe_seconds": 0.204520946,
+    "migrated_entries": 0
+  },
+  {
+    "group": "CONSTANTIA",
+    "policy": "SYMMETRIC",
+    "trials": 48,
+    "speedup": 1.2981616516966121,
+    "material_losses": 4,
+    "probe_seconds": 0.19987013,
+    "migrated_entries": 0
+  },
+  {
+    "group": "CONSTANTIA",
+    "policy": "FULL_OBSERVATION",
+    "trials": 48,
+    "speedup": 1.257790799040215,
+    "material_losses": 4,
+    "probe_seconds": 0.164468488,
+    "migrated_entries": 0
+  },
+  {
+    "group": "CONSTANTIA",
+    "policy": "LARGE_PROBE",
+    "trials": 48,
+    "speedup": 1.323975031165547,
+    "material_losses": 3,
+    "probe_seconds": 0.254080044,
+    "migrated_entries": 0
+  },
+  {
+    "group": "RUPTURA",
+    "policy": "TABULA_RASA",
+    "trials": 48,
+    "speedup": 1.0,
+    "material_losses": 0,
+    "probe_seconds": 0.0,
+    "migrated_entries": 0
+  },
+  {
+    "group": "RUPTURA",
+    "policy": "HISTORIA",
+    "trials": 48,
+    "speedup": 1.2463272646413723,
+    "material_losses": 0,
+    "probe_seconds": 0.0,
+    "migrated_entries": 0
+  },
+  {
+    "group": "RUPTURA",
+    "policy": "METACRYSTALLIS",
+    "trials": 48,
+    "speedup": 1.5170138982384496,
+    "material_losses": 1,
+    "probe_seconds": 2.087942695,
+    "migrated_entries": 0
+  },
+  {
+    "group": "RUPTURA",
+    "policy": "ABLATION_NO_HYSTERESIS",
+    "trials": 48,
+    "speedup": 1.5473963726308504,
+    "material_losses": 0,
+    "probe_seconds": 1.774224599,
+    "migrated_entries": 0
+  },
+  {
+    "group": "RUPTURA",
+    "policy": "SAPIENTIA",
+    "trials": 48,
+    "speedup": 1.842245953397031,
+    "material_losses": 0,
+    "probe_seconds": 0.161777307,
+    "migrated_entries": 0
+  },
+  {
+    "group": "RUPTURA",
+    "policy": "NO_ECONOMIA",
+    "trials": 48,
+    "speedup": 1.850544355954768,
+    "material_losses": 0,
+    "probe_seconds": 0.164148797,
+    "migrated_entries": 0
+  },
+  {
+    "group": "RUPTURA",
+    "policy": "NO_POSITIVE",
+    "trials": 48,
+    "speedup": 1.8307959817840365,
+    "material_losses": 0,
+    "probe_seconds": 0.163958231,
+    "migrated_entries": 0
+  },
+  {
+    "group": "RUPTURA",
+    "policy": "NO_NEGATIVE",
+    "trials": 48,
+    "speedup": 1.8281216514766836,
+    "material_losses": 0,
+    "probe_seconds": 0.162309808,
+    "migrated_entries": 0
+  },
+  {
+    "group": "RUPTURA",
+    "policy": "NO_EXPIRY",
+    "trials": 48,
+    "speedup": 1.829811030405738,
+    "material_losses": 1,
+    "probe_seconds": 0.154365321,
+    "migrated_entries": 0
+  },
+  {
+    "group": "RUPTURA",
+    "policy": "NO_MIGRATION",
+    "trials": 48,
+    "speedup": 1.8217906480315769,
+    "material_losses": 0,
+    "probe_seconds": 0.158782507,
+    "migrated_entries": 0
+  },
+  {
+    "group": "RUPTURA",
+    "policy": "SYMMETRIC",
+    "trials": 48,
+    "speedup": 1.7499530813312671,
+    "material_losses": 0,
+    "probe_seconds": 0.276413255,
+    "migrated_entries": 0
+  },
+  {
+    "group": "RUPTURA",
+    "policy": "FULL_OBSERVATION",
+    "trials": 48,
+    "speedup": 1.8092556405965186,
+    "material_losses": 0,
+    "probe_seconds": 0.15717943,
+    "migrated_entries": 0
+  },
+  {
+    "group": "RUPTURA",
+    "policy": "LARGE_PROBE",
+    "trials": 48,
+    "speedup": 1.7986187408283374,
+    "material_losses": 1,
+    "probe_seconds": 0.332521184,
+    "migrated_entries": 0
+  },
+  {
+    "group": "DERIVA",
+    "policy": "TABULA_RASA",
+    "trials": 48,
+    "speedup": 1.0,
+    "material_losses": 0,
+    "probe_seconds": 0.0,
+    "migrated_entries": 0
+  },
+  {
+    "group": "DERIVA",
+    "policy": "HISTORIA",
+    "trials": 48,
+    "speedup": 0.9536334329694645,
+    "material_losses": 17,
+    "probe_seconds": 0.0,
+    "migrated_entries": 0
+  },
+  {
+    "group": "DERIVA",
+    "policy": "METACRYSTALLIS",
+    "trials": 48,
+    "speedup": 0.9114353433142521,
+    "material_losses": 25,
+    "probe_seconds": 3.530347162,
+    "migrated_entries": 0
+  },
+  {
+    "group": "DERIVA",
+    "policy": "ABLATION_NO_HYSTERESIS",
+    "trials": 48,
+    "speedup": 0.9558484942677451,
+    "material_losses": 20,
+    "probe_seconds": 2.876549258,
+    "migrated_entries": 0
+  },
+  {
+    "group": "DERIVA",
+    "policy": "SAPIENTIA",
+    "trials": 48,
+    "speedup": 1.093256035879912,
+    "material_losses": 3,
+    "probe_seconds": 0.322687732,
+    "migrated_entries": 0
+  },
+  {
+    "group": "DERIVA",
+    "policy": "NO_ECONOMIA",
+    "trials": 48,
+    "speedup": 1.112077793605805,
+    "material_losses": 4,
+    "probe_seconds": 0.404809835,
+    "migrated_entries": 568
+  },
+  {
+    "group": "DERIVA",
+    "policy": "NO_POSITIVE",
+    "trials": 48,
+    "speedup": 1.1016147127617937,
+    "material_losses": 6,
+    "probe_seconds": 0.327213288,
+    "migrated_entries": 0
+  },
+  {
+    "group": "DERIVA",
+    "policy": "NO_NEGATIVE",
+    "trials": 48,
+    "speedup": 1.1229349959608759,
+    "material_losses": 2,
+    "probe_seconds": 0.305287978,
+    "migrated_entries": 0
+  },
+  {
+    "group": "DERIVA",
+    "policy": "NO_EXPIRY",
+    "trials": 48,
+    "speedup": 1.1082859496173876,
+    "material_losses": 3,
+    "probe_seconds": 0.293051612,
+    "migrated_entries": 0
+  },
+  {
+    "group": "DERIVA",
+    "policy": "NO_MIGRATION",
+    "trials": 48,
+    "speedup": 1.0840968587960917,
+    "material_losses": 8,
+    "probe_seconds": 0.315633127,
+    "migrated_entries": 0
+  },
+  {
+    "group": "DERIVA",
+    "policy": "SYMMETRIC",
+    "trials": 48,
+    "speedup": 1.0808262930784958,
+    "material_losses": 4,
+    "probe_seconds": 0.432774132,
+    "migrated_entries": 0
+  },
+  {
+    "group": "DERIVA",
+    "policy": "FULL_OBSERVATION",
+    "trials": 48,
+    "speedup": 1.0961285559438405,
+    "material_losses": 5,
+    "probe_seconds": 0.29668983,
+    "migrated_entries": 0
+  },
+  {
+    "group": "DERIVA",
+    "policy": "LARGE_PROBE",
+    "trials": 48,
+    "speedup": 1.0935459907106286,
+    "material_losses": 1,
+    "probe_seconds": 0.443904168,
+    "migrated_entries": 0
+  },
+  {
+    "group": "RECURSIO",
+    "policy": "TABULA_RASA",
+    "trials": 48,
+    "speedup": 1.0,
+    "material_losses": 0,
+    "probe_seconds": 0.0,
+    "migrated_entries": 0
+  },
+  {
+    "group": "RECURSIO",
+    "policy": "HISTORIA",
+    "trials": 48,
+    "speedup": 1.211889276919219,
+    "material_losses": 2,
+    "probe_seconds": 0.0,
+    "migrated_entries": 0
+  },
+  {
+    "group": "RECURSIO",
+    "policy": "METACRYSTALLIS",
+    "trials": 48,
+    "speedup": 1.3303387451406328,
+    "material_losses": 4,
+    "probe_seconds": 3.332249071,
+    "migrated_entries": 0
+  },
+  {
+    "group": "RECURSIO",
+    "policy": "ABLATION_NO_HYSTERESIS",
+    "trials": 48,
+    "speedup": 1.390218550669415,
+    "material_losses": 2,
+    "probe_seconds": 2.921564949,
+    "migrated_entries": 0
+  },
+  {
+    "group": "RECURSIO",
+    "policy": "SAPIENTIA",
+    "trials": 48,
+    "speedup": 1.7724727405573766,
+    "material_losses": 1,
+    "probe_seconds": 0.326008062,
+    "migrated_entries": 0
+  },
+  {
+    "group": "RECURSIO",
+    "policy": "NO_ECONOMIA",
+    "trials": 48,
+    "speedup": 1.7659625288153133,
+    "material_losses": 1,
+    "probe_seconds": 0.32992882,
+    "migrated_entries": 0
+  },
+  {
+    "group": "RECURSIO",
+    "policy": "NO_POSITIVE",
+    "trials": 48,
+    "speedup": 1.744468534432138,
+    "material_losses": 1,
+    "probe_seconds": 0.33908965,
+    "migrated_entries": 0
+  },
+  {
+    "group": "RECURSIO",
+    "policy": "NO_NEGATIVE",
+    "trials": 48,
+    "speedup": 1.6699356352052421,
+    "material_losses": 0,
+    "probe_seconds": 0.30192288,
+    "migrated_entries": 0
+  },
+  {
+    "group": "RECURSIO",
+    "policy": "NO_EXPIRY",
+    "trials": 48,
+    "speedup": 1.7046024419379813,
+    "material_losses": 1,
+    "probe_seconds": 0.302976661,
+    "migrated_entries": 0
+  },
+  {
+    "group": "RECURSIO",
+    "policy": "NO_MIGRATION",
+    "trials": 48,
+    "speedup": 1.7349786314254707,
+    "material_losses": 1,
+    "probe_seconds": 0.322312517,
+    "migrated_entries": 0
+  },
+  {
+    "group": "RECURSIO",
+    "policy": "SYMMETRIC",
+    "trials": 48,
+    "speedup": 1.6763388445200358,
+    "material_losses": 0,
+    "probe_seconds": 0.563245787,
+    "migrated_entries": 0
+  },
+  {
+    "group": "RECURSIO",
+    "policy": "FULL_OBSERVATION",
+    "trials": 48,
+    "speedup": 1.7541838637443459,
+    "material_losses": 1,
+    "probe_seconds": 0.326611186,
+    "migrated_entries": 0
+  },
+  {
+    "group": "RECURSIO",
+    "policy": "LARGE_PROBE",
+    "trials": 48,
+    "speedup": 1.69864443200056,
+    "material_losses": 0,
+    "probe_seconds": 0.672323153,
+    "migrated_entries": 0
+  },
+  {
+    "group": "OSCILLATIO",
+    "policy": "TABULA_RASA",
+    "trials": 48,
+    "speedup": 1.0,
+    "material_losses": 0,
+    "probe_seconds": 0.0,
+    "migrated_entries": 0
+  },
+  {
+    "group": "OSCILLATIO",
+    "policy": "HISTORIA",
+    "trials": 48,
+    "speedup": 1.2040782621201616,
+    "material_losses": 3,
+    "probe_seconds": 0.0,
+    "migrated_entries": 0
+  },
+  {
+    "group": "OSCILLATIO",
+    "policy": "METACRYSTALLIS",
+    "trials": 48,
+    "speedup": 1.0520898149389888,
+    "material_losses": 16,
+    "probe_seconds": 3.974462416,
+    "migrated_entries": 0
+  },
+  {
+    "group": "OSCILLATIO",
+    "policy": "ABLATION_NO_HYSTERESIS",
+    "trials": 48,
+    "speedup": 1.334984889780528,
+    "material_losses": 4,
+    "probe_seconds": 3.26447266,
+    "migrated_entries": 0
+  },
+  {
+    "group": "OSCILLATIO",
+    "policy": "SAPIENTIA",
+    "trials": 48,
+    "speedup": 1.6613480068945492,
+    "material_losses": 1,
+    "probe_seconds": 0.616742716,
+    "migrated_entries": 0
+  },
+  {
+    "group": "OSCILLATIO",
+    "policy": "NO_ECONOMIA",
+    "trials": 48,
+    "speedup": 1.645847766365473,
+    "material_losses": 1,
+    "probe_seconds": 0.630064687,
+    "migrated_entries": 0
+  },
+  {
+    "group": "OSCILLATIO",
+    "policy": "NO_POSITIVE",
+    "trials": 48,
+    "speedup": 1.6621965317117264,
+    "material_losses": 2,
+    "probe_seconds": 0.684671166,
+    "migrated_entries": 0
+  },
+  {
+    "group": "OSCILLATIO",
+    "policy": "NO_NEGATIVE",
+    "trials": 48,
+    "speedup": 1.6587930680036267,
+    "material_losses": 1,
+    "probe_seconds": 0.613648286,
+    "migrated_entries": 0
+  },
+  {
+    "group": "OSCILLATIO",
+    "policy": "NO_EXPIRY",
+    "trials": 48,
+    "speedup": 1.6585099775163217,
+    "material_losses": 1,
+    "probe_seconds": 0.571956365,
+    "migrated_entries": 0
+  },
+  {
+    "group": "OSCILLATIO",
+    "policy": "NO_MIGRATION",
+    "trials": 48,
+    "speedup": 1.6933833627072665,
+    "material_losses": 0,
+    "probe_seconds": 0.635266129,
+    "migrated_entries": 0
+  },
+  {
+    "group": "OSCILLATIO",
+    "policy": "SYMMETRIC",
+    "trials": 48,
+    "speedup": 1.6141401168822682,
+    "material_losses": 3,
+    "probe_seconds": 1.028464956,
+    "migrated_entries": 0
+  },
+  {
+    "group": "OSCILLATIO",
+    "policy": "FULL_OBSERVATION",
+    "trials": 48,
+    "speedup": 1.6418706287515707,
+    "material_losses": 1,
+    "probe_seconds": 0.618794665,
+    "migrated_entries": 0
+  },
+  {
+    "group": "OSCILLATIO",
+    "policy": "LARGE_PROBE",
+    "trials": 48,
+    "speedup": 1.5843120433429563,
+    "material_losses": 2,
+    "probe_seconds": 1.347192759,
+    "migrated_entries": 0
+  },
+  {
+    "group": "FALLACIA",
+    "policy": "TABULA_RASA",
+    "trials": 48,
+    "speedup": 1.0,
+    "material_losses": 0,
+    "probe_seconds": 0.0,
+    "migrated_entries": 0
+  },
+  {
+    "group": "FALLACIA",
+    "policy": "HISTORIA",
+    "trials": 48,
+    "speedup": 0.9377618039273096,
+    "material_losses": 21,
+    "probe_seconds": 0.0,
+    "migrated_entries": 0
+  },
+  {
+    "group": "FALLACIA",
+    "policy": "METACRYSTALLIS",
+    "trials": 48,
+    "speedup": 1.0599283590405089,
+    "material_losses": 11,
+    "probe_seconds": 2.720305042,
+    "migrated_entries": 0
+  },
+  {
+    "group": "FALLACIA",
+    "policy": "ABLATION_NO_HYSTERESIS",
+    "trials": 48,
+    "speedup": 1.1306318385797702,
+    "material_losses": 6,
+    "probe_seconds": 2.470676362,
+    "migrated_entries": 0
+  },
+  {
+    "group": "FALLACIA",
+    "policy": "SAPIENTIA",
+    "trials": 48,
+    "speedup": 1.347744215177882,
+    "material_losses": 1,
+    "probe_seconds": 0.246689949,
+    "migrated_entries": 0
+  },
+  {
+    "group": "FALLACIA",
+    "policy": "NO_ECONOMIA",
+    "trials": 48,
+    "speedup": 1.3219649146175838,
+    "material_losses": 0,
+    "probe_seconds": 0.278893691,
+    "migrated_entries": 802
+  },
+  {
+    "group": "FALLACIA",
+    "policy": "NO_POSITIVE",
+    "trials": 48,
+    "speedup": 1.326023639342077,
+    "material_losses": 0,
+    "probe_seconds": 0.227692587,
+    "migrated_entries": 0
+  },
+  {
+    "group": "FALLACIA",
+    "policy": "NO_NEGATIVE",
+    "trials": 48,
+    "speedup": 1.3250219629045648,
+    "material_losses": 3,
+    "probe_seconds": 0.236325807,
+    "migrated_entries": 0
+  },
+  {
+    "group": "FALLACIA",
+    "policy": "NO_EXPIRY",
+    "trials": 48,
+    "speedup": 1.2882095054110196,
+    "material_losses": 3,
+    "probe_seconds": 0.212598525,
+    "migrated_entries": 0
+  },
+  {
+    "group": "FALLACIA",
+    "policy": "NO_MIGRATION",
+    "trials": 48,
+    "speedup": 1.3228629826319724,
+    "material_losses": 2,
+    "probe_seconds": 0.240064271,
+    "migrated_entries": 0
+  },
+  {
+    "group": "FALLACIA",
+    "policy": "SYMMETRIC",
+    "trials": 48,
+    "speedup": 1.3151433259858194,
+    "material_losses": 2,
+    "probe_seconds": 0.326523649,
+    "migrated_entries": 0
+  },
+  {
+    "group": "FALLACIA",
+    "policy": "FULL_OBSERVATION",
+    "trials": 48,
+    "speedup": 1.3318296071115645,
+    "material_losses": 1,
+    "probe_seconds": 0.253156087,
+    "migrated_entries": 0
+  },
+  {
+    "group": "FALLACIA",
+    "policy": "LARGE_PROBE",
+    "trials": 48,
+    "speedup": 1.3302966552709126,
+    "material_losses": 0,
+    "probe_seconds": 0.431917811,
+    "migrated_entries": 0
+  },
+  {
+    "group": "IMPULSUS",
+    "policy": "TABULA_RASA",
+    "trials": 48,
+    "speedup": 1.0,
+    "material_losses": 0,
+    "probe_seconds": 0.0,
+    "migrated_entries": 0
+  },
+  {
+    "group": "IMPULSUS",
+    "policy": "HISTORIA",
+    "trials": 48,
+    "speedup": 1.3631045409745552,
+    "material_losses": 1,
+    "probe_seconds": 0.0,
+    "migrated_entries": 0
+  },
+  {
+    "group": "IMPULSUS",
+    "policy": "METACRYSTALLIS",
+    "trials": 48,
+    "speedup": 1.1798375445084652,
+    "material_losses": 16,
+    "probe_seconds": 2.629907973,
+    "migrated_entries": 0
+  },
+  {
+    "group": "IMPULSUS",
+    "policy": "ABLATION_NO_HYSTERESIS",
+    "trials": 48,
+    "speedup": 1.290872590596514,
+    "material_losses": 10,
+    "probe_seconds": 2.055068998,
+    "migrated_entries": 0
+  },
+  {
+    "group": "IMPULSUS",
+    "policy": "SAPIENTIA",
+    "trials": 48,
+    "speedup": 1.4952293882130765,
+    "material_losses": 2,
+    "probe_seconds": 0.218056378,
+    "migrated_entries": 0
+  },
+  {
+    "group": "IMPULSUS",
+    "policy": "NO_ECONOMIA",
+    "trials": 48,
+    "speedup": 1.4866045974991626,
+    "material_losses": 1,
+    "probe_seconds": 0.218566414,
+    "migrated_entries": 0
+  },
+  {
+    "group": "IMPULSUS",
+    "policy": "NO_POSITIVE",
+    "trials": 48,
+    "speedup": 1.4742953729468455,
+    "material_losses": 1,
+    "probe_seconds": 0.221050165,
+    "migrated_entries": 0
+  },
+  {
+    "group": "IMPULSUS",
+    "policy": "NO_NEGATIVE",
+    "trials": 48,
+    "speedup": 1.4934467668951177,
+    "material_losses": 2,
+    "probe_seconds": 0.22022543,
+    "migrated_entries": 0
+  },
+  {
+    "group": "IMPULSUS",
+    "policy": "NO_EXPIRY",
+    "trials": 48,
+    "speedup": 1.4761062506676523,
+    "material_losses": 2,
+    "probe_seconds": 0.225501916,
+    "migrated_entries": 0
+  },
+  {
+    "group": "IMPULSUS",
+    "policy": "NO_MIGRATION",
+    "trials": 48,
+    "speedup": 1.456180942219896,
+    "material_losses": 1,
+    "probe_seconds": 0.219815949,
+    "migrated_entries": 0
+  },
+  {
+    "group": "IMPULSUS",
+    "policy": "SYMMETRIC",
+    "trials": 48,
+    "speedup": 1.443184689113933,
+    "material_losses": 4,
+    "probe_seconds": 0.381660807,
+    "migrated_entries": 0
+  },
+  {
+    "group": "IMPULSUS",
+    "policy": "FULL_OBSERVATION",
+    "trials": 48,
+    "speedup": 1.4740312447951882,
+    "material_losses": 3,
+    "probe_seconds": 0.217128323,
+    "migrated_entries": 0
+  },
+  {
+    "group": "IMPULSUS",
+    "policy": "LARGE_PROBE",
+    "trials": 48,
+    "speedup": 1.4719236761736747,
+    "material_losses": 0,
+    "probe_seconds": 0.451375489,
+    "migrated_entries": 0
+  },
+  {
+    "group": "GRADUS",
+    "policy": "TABULA_RASA",
+    "trials": 48,
+    "speedup": 1.0,
+    "material_losses": 0,
+    "probe_seconds": 0.0,
+    "migrated_entries": 0
+  },
+  {
+    "group": "GRADUS",
+    "policy": "HISTORIA",
+    "trials": 48,
+    "speedup": 0.9559915872438528,
+    "material_losses": 9,
+    "probe_seconds": 0.0,
+    "migrated_entries": 0
+  },
+  {
+    "group": "GRADUS",
+    "policy": "METACRYSTALLIS",
+    "trials": 48,
+    "speedup": 0.8775037233590227,
+    "material_losses": 35,
+    "probe_seconds": 2.8342848,
+    "migrated_entries": 0
+  },
+  {
+    "group": "GRADUS",
+    "policy": "ABLATION_NO_HYSTERESIS",
+    "trials": 48,
+    "speedup": 0.8723794663925303,
+    "material_losses": 35,
+    "probe_seconds": 2.92311865,
+    "migrated_entries": 0
+  },
+  {
+    "group": "GRADUS",
+    "policy": "SAPIENTIA",
+    "trials": 48,
+    "speedup": 0.9997617259279433,
+    "material_losses": 6,
+    "probe_seconds": 0.210693294,
+    "migrated_entries": 0
+  },
+  {
+    "group": "GRADUS",
+    "policy": "NO_ECONOMIA",
+    "trials": 48,
+    "speedup": 0.9950254709610291,
+    "material_losses": 9,
+    "probe_seconds": 0.259442379,
+    "migrated_entries": 0
+  },
+  {
+    "group": "GRADUS",
+    "policy": "NO_POSITIVE",
+    "trials": 48,
+    "speedup": 0.9947364929538001,
+    "material_losses": 8,
+    "probe_seconds": 0.240650631,
+    "migrated_entries": 0
+  },
+  {
+    "group": "GRADUS",
+    "policy": "NO_NEGATIVE",
+    "trials": 48,
+    "speedup": 0.9895421348071451,
+    "material_losses": 10,
+    "probe_seconds": 0.207103078,
+    "migrated_entries": 0
+  },
+  {
+    "group": "GRADUS",
+    "policy": "NO_EXPIRY",
+    "trials": 48,
+    "speedup": 0.9823483100048926,
+    "material_losses": 7,
+    "probe_seconds": 0.165169543,
+    "migrated_entries": 0
+  },
+  {
+    "group": "GRADUS",
+    "policy": "NO_MIGRATION",
+    "trials": 48,
+    "speedup": 1.005934550472976,
+    "material_losses": 9,
+    "probe_seconds": 0.208150783,
+    "migrated_entries": 0
+  },
+  {
+    "group": "GRADUS",
+    "policy": "SYMMETRIC",
+    "trials": 48,
+    "speedup": 0.9914226875253155,
+    "material_losses": 7,
+    "probe_seconds": 0.216004574,
+    "migrated_entries": 0
+  },
+  {
+    "group": "GRADUS",
+    "policy": "FULL_OBSERVATION",
+    "trials": 48,
+    "speedup": 0.9828628470052453,
+    "material_losses": 8,
+    "probe_seconds": 0.20829015,
+    "migrated_entries": 0
+  },
+  {
+    "group": "GRADUS",
+    "policy": "LARGE_PROBE",
+    "trials": 48,
+    "speedup": 0.9911747686000355,
+    "material_losses": 4,
+    "probe_seconds": 0.357070347,
+    "migrated_entries": 0
+  }
+]

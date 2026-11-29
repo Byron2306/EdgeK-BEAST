@@ -22,6 +22,7 @@ const { createWindowHost } = require('./main/window-host');
 const { registerIpcHandlers } = require('./main/ipc-registry');
 const { registerApplicationLifecycle } = require('./main/application-lifecycle');
 const { createWorkspaceTrustHost } = require('./main/workspace-trust-host');
+const { createCdpHost } = require('./main/cdp-host');
 
 if (process.platform === 'linux' && process.env.BEAST_ELECTRON_SANDBOX !== '1') {
   app.commandLine.appendSwitch('no-sandbox');
@@ -135,6 +136,16 @@ windowHost = createWindowHost({
   beastRepoRoot: repoRoot,
 });
 
+const cdpHost = createCdpHost({
+  getActiveWindow: windowHost.getMainWindow,
+  repoRoot,
+  gatewayHost,
+  workspaceStateHost,
+});
+if (process.env.BEAST_CDP_ENABLED === '1') {
+  cdpHost.enable();
+}
+
 const beastExtensionHost = createBeastExtensionHost({
   repoRoot,
   runtimeResourcePath,
@@ -161,6 +172,7 @@ registerIpcHandlers({
   editorDocumentHost,
   gitHost,
   taskTestHost,
+  cdpHost,
   executionTargetHost,
   notebookExecutionHost,
   notebookKernelHost,

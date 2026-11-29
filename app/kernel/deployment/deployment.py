@@ -8,12 +8,14 @@ policy surface, not a hidden billing/context bypass.
 """
 
 from __future__ import annotations
+from app.kernel.compute import governed_egress as _egress  # closure-2026-11-16: governed egress shim
 
 import hashlib
 import json
 import os
 import sqlite3
 import signal
+import shutil
 import subprocess
 import sys
 import time
@@ -221,6 +223,24 @@ server {{
     proxy_read_timeout 300s;
     proxy_send_timeout 300s;
     proxy_connect_timeout 30s;
+
+    # heal/doctor probe: nginx is healthy only when it actually fronts BEAST
+    location = /health {{
+        proxy_pass http://edgek_beast_backend/health;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+    }}
+
+    location /proxy/ {{
+        proxy_pass http://edgek_beast_backend;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_buffering off;
+        proxy_set_header X-EdgeK-Gateway "beast";
+    }}
 
     location /edgek/ {{
         proxy_pass http://edgek_beast_backend;
@@ -469,8 +489,8 @@ server {{
                     detail = {"reason": "missing ping_url"}
                 else:
                     try:
-                        response = httpx.post(
-                            row["ping_url"],
+                        response = _egress.post(
+                            httpx, "deployment_keepalive", row["ping_url"],
                             json={
                                 "provider": row["provider"],
                                 "model": row["model"],
@@ -516,6 +536,9 @@ server {{
         nginx_path = output / "nginx.edgek.conf"
         litellm_path.write_text(self.generate_litellm_yaml(), encoding="utf-8")
         nginx_path.write_text(self.generate_nginx_config(), encoding="utf-8")
+        # :80 site for the system nginx (Debian default_server stays the catch-all; this one answers localhost/127.0.0.1)
+        (output / "nginx.edgek.80.conf").write_text(
+            self.generate_nginx_config(listen_port=80, server_name="localhost 127.0.0.1"), encoding="utf-8")
         return {"litellm_config": str(litellm_path), "nginx_config": str(nginx_path)}
 
     def apply_nginx_config(
@@ -637,6 +660,12 @@ server {{
             return {**result, "status": "already_running", "executed": False}
         if dry_run or not approved:
             return {**result, "status": "dry_run" if dry_run else "approval_required", "reason": "LiteLLM sidecar start requires approved=true and dry_run=false"}
+        executable = command[0]
+        if not (Path(executable).is_file() or shutil.which(executable)):
+            return {**result, "status": "unavailable", "executed": False,
+                    "reason": ("LiteLLM is not installed in this checkout's venv and is not on PATH. "
+                               "Set BEAST_LITELLM_BIN to a litellm executable (for example "
+                               "/path/to/venv/bin/litellm) or install it: .venv/bin/pip install 'litellm[proxy]'")}
         log_path = pid_path.with_suffix(".log")
         log = log_path.open("ab")
         process = subprocess.Popen(
@@ -694,6 +723,9 @@ server {{
             roots.append(parent)
             if (parent / "bin" / "beast").exists():
                 break
+        override = str(os.environ.get("BEAST_LITELLM_BIN") or "").strip()
+        if override:
+            return override
         candidates = [
             Path(sys.executable).resolve().parent / "litellm",
         ]
@@ -705,7 +737,8 @@ server {{
         for local_bin in candidates:
             if local_bin.exists():
                 return str(local_bin)
-        return "litellm"
+        found = shutil.which("litellm")
+        return found or "litellm"
 
     def _litellm_environment(self) -> Dict[str, str]:
         """Build the environment inherited by the LiteLLM sidecar.

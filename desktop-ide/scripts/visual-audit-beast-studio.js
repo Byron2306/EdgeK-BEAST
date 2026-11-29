@@ -15,6 +15,7 @@ const allPages = [
   'mission',
   'models',
   'compute-fabric',
+  'physical-plane',
   'live-fabric',
   'compute-control',
   'economy',
@@ -101,6 +102,12 @@ function quickFiles(root, limit = 80) {
 }
 
 function registerIpc() {
+  const workspaceDebugPath = path.join(outDir, 'workspace-debug.jsonl');
+  ipcMain.handle('beast:workspace-debug-log', async (_event, payload = {}) => {
+    fs.appendFileSync(workspaceDebugPath, `${JSON.stringify(payload)}\n`);
+    return { ok: true, path: workspaceDebugPath };
+  });
+  ipcMain.handle('beast:workspace-debug-path', async () => ({ ok: true, path: workspaceDebugPath }));
   let protocolSequence=0;
   let zoomLevel=0;
   const editorDocuments = new Map();
@@ -164,6 +171,30 @@ function registerIpc() {
   }));
   ipcMain.handle('beast:gateway-request', async (_event, request = {}) => {
     const route = String(request.path || request.url || '');
+    // BEAST_VISUAL_GATEWAY turns the audit into a live capture: every renderer
+    // request is proxied to a real gateway so the screenshots show real
+    // receipts instead of fixture numbers.  Without it the fixture behaviour
+    // below is unchanged.
+    const liveGateway = String(process.env.BEAST_VISUAL_GATEWAY || '').replace(/\/$/, '');
+    if (liveGateway) {
+      try {
+        const method = String(request.method || 'GET').toUpperCase();
+        const response = await fetch(`${liveGateway}${route}`, {
+          method,
+          headers: { 'content-type': 'application/json', ...(request.headers || {}) },
+          body: ['GET', 'HEAD'].includes(method) || request.body === undefined
+            ? undefined
+            : (typeof request.body === 'string' ? request.body : JSON.stringify(request.body)),
+          signal: AbortSignal.timeout(Number(request.timeoutMs) || 30000),
+        });
+        const text = await response.text();
+        let data = text;
+        try { data = JSON.parse(text); } catch { /* non-JSON body is returned verbatim */ }
+        return { ok: response.ok, status: response.status, data, error: response.ok ? undefined : text.slice(0, 400) };
+      } catch (error) {
+        return { ok: false, status: 502, error: `live audit gateway failed for ${route}: ${error.message || error}` };
+      }
+    }
     if (route.includes('/edgek/runtime/state')) {
       return { ok:true, status:200, data:{ status:'ready', gateway:'visual-audit', provider:'fixture', model:'fixture-model', active_runs:0, target:'local', updated_at:new Date().toISOString() } };
     }
@@ -172,6 +203,64 @@ function registerIpc() {
       status: 503,
       error: `visual audit fixture has no live route for ${route || 'request'}`,
     };
+  });
+  // Live SSE proxy so streamed surfaces (terminal chat, agent runs) can be
+  // exercised against a real gateway instead of failing on a missing handler.
+  const liveStreams = new Map();
+  let streamSequence = 0;
+  ipcMain.handle('beast:gateway-stream-start', async (event, payload = {}) => {
+    const liveGateway = String(process.env.BEAST_VISUAL_GATEWAY || '').replace(/\/$/, '');
+    if (!liveGateway) return { ok: false, error: 'visual audit fixture has no live stream route' };
+    const id = `audit-stream-${++streamSequence}`;
+    const controller = new AbortController();
+    liveStreams.set(id, controller);
+    const send = message => {
+      if (!event.sender.isDestroyed()) event.sender.send('beast:gateway-stream-message', { id, ...message });
+    };
+    (async () => {
+      try {
+        const response = await fetch(`${liveGateway}${payload.path || ''}`, {
+          headers: { accept: 'text/event-stream', ...(payload.headers || {}) },
+          signal: controller.signal,
+        });
+        if (!response.ok || !response.body) { send({ type: 'error', error: `stream status ${response.status}` }); return; }
+        send({ type: 'open' });
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let boundary;
+          while ((boundary = buffer.indexOf('\n\n')) >= 0) {
+            const rawEvent = buffer.slice(0, boundary);
+            buffer = buffer.slice(boundary + 2);
+            let eventName = 'message';
+            let lastEventId = '';
+            const dataLines = [];
+            for (const line of rawEvent.split('\n')) {
+              if (line.startsWith('event:')) eventName = line.slice(6).trim();
+              else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+              else if (line.startsWith('id:')) lastEventId = line.slice(3).trim();
+            }
+            if (dataLines.length) send({ type: 'event', event: eventName, data: dataLines.join('\n'), lastEventId });
+          }
+        }
+        send({ type: 'end', reason: 'complete' });
+      } catch (error) {
+        if (controller.signal.aborted) send({ type: 'end', reason: 'stopped' });
+        else send({ type: 'error', error: String(error.message || error) });
+      } finally {
+        liveStreams.delete(id);
+      }
+    })();
+    return { ok: true, id };
+  });
+  ipcMain.handle('beast:gateway-stream-stop', async (_event, id) => {
+    liveStreams.get(id)?.abort();
+    liveStreams.delete(id);
+    return { ok: true };
   });
   ipcMain.handle('beast:list-files', async (_event, root, limit) => [...quickFiles(root || repoRoot, Math.max(1, (limit || 80) - 1)), { path:notebookVisualPath, size:Buffer.byteLength(notebookVisualDocument), ext:'.ipynb' }]);
   ipcMain.handle('beast:read-file', async (_event, root, rel, maxChars) => {
@@ -356,6 +445,60 @@ async function main() {
     `);
     if (page === 'workspace' || page === 'source') {
       await win.webContents.executeJavaScript(`window.refreshFiles && window.refreshFiles({ force: true }).catch(() => {});`);
+    }
+    if (process.env.BEAST_VISUAL_EXERCISE === '1') {
+      const exercise = await win.webContents.executeJavaScript(`(async () => {
+        const page = ${JSON.stringify(page)};
+        const out = { page, exercised: false, detail: {} };
+        const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+        try {
+          if (page === 'physical-plane') {
+            const host = document.querySelector('.beast-physical-plane-page');
+            if (!host) return { ...out, error: 'physical plane not mounted' };
+            host.querySelector('[data-in-bytes]').value = '32MiB';
+            host.querySelector('[data-admit]').click();
+            await wait(2500);
+            host.querySelector('[data-reclaim="high"]').click();
+            await wait(2500);
+            host.querySelector('[data-reprobe]').click();
+            await wait(2000);
+            const card = host.querySelector('[data-leases]');
+            if (card) card.scrollIntoView({ block: 'center' });
+            out.exercised = true;
+            out.detail = {
+              admission: host.querySelector('[data-admit-out]').textContent.trim(),
+              reclaim: host.querySelector('[data-reclaim-out]').textContent.trim().slice(0, 400),
+              leases: host.querySelector('[data-leases]').textContent.trim().slice(0, 200),
+              kv: host.querySelector('[data-kv]').textContent.trim().slice(0, 300),
+            };
+          }
+          if (page === 'terminal') {
+            const card = document.querySelector('.terminal-chat-card');
+            if (!card) return { ...out, error: 'terminal chat card not mounted' };
+            card.querySelector('[data-chat-simulate]').checked = true;
+            card.querySelector('[data-chat-prompt]').value = 'prove the terminal chat stream';
+            card.querySelector('[data-chat-action="start"]').click();
+            const started = Date.now();
+            while (Date.now() - started < 25000) {
+              await wait(500);
+              const state = card.querySelector('[data-chat-state]').textContent;
+              const trace = card.querySelector('[data-chat-trace]').textContent;
+              if (state === 'IDLE' && trace.length > 0) break;
+              if (state === 'ERROR') break;
+            }
+            card.scrollIntoView({ block: 'center' });
+            out.exercised = true;
+            out.detail = {
+              state: card.querySelector('[data-chat-state]').textContent,
+              output: card.querySelector('[data-chat-output]').textContent.slice(0, 400),
+              trace: card.querySelector('[data-chat-trace]').textContent.slice(0, 600),
+            };
+          }
+        } catch (error) { out.error = String(error && error.message || error); }
+        return out;
+      })()`);
+      results.push({ page: `${page}-exercise`, ...exercise });
+      auditLog('exercise', JSON.stringify(exercise).slice(0, 600));
     }
     await win.webContents.executeJavaScript(`
       new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))

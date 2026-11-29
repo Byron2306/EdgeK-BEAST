@@ -1,0 +1,59 @@
+Running as unit: run-p82898-i83198.service
+bitmap.c: OK
+run.sh: OK
+AVX2=1
+BITMAP_EXACT=PASS
+VERIFIED_ROWS= 336
+1024 1 records_scalar median_ns= 1163
+1024 1 records_auto median_ns= 1162
+1024 1 bitmap_scalar median_ns= 61
+1024 1 bitmap_avx2 median_ns= 40
+1024 50 bitmap_avx2 median_ns= 20
+1024 50 records_scalar median_ns= 581
+1024 50 records_auto median_ns= 591
+1024 50 bitmap_scalar median_ns= 30
+1024 99 records_auto median_ns= 571
+1024 99 bitmap_avx2 median_ns= 20
+1024 99 records_scalar median_ns= 581
+1024 99 bitmap_scalar median_ns= 30
+65536 1 bitmap_scalar median_ns= 2004
+65536 1 records_auto median_ns= 80322
+65536 1 records_scalar median_ns= 80412
+65536 1 bitmap_avx2 median_ns= 1333
+65536 50 bitmap_avx2 median_ns= 811
+65536 50 bitmap_scalar median_ns= 912
+65536 50 records_auto median_ns= 35968
+65536 50 records_scalar median_ns= 35957
+65536 99 records_scalar median_ns= 35927
+65536 99 records_auto median_ns= 35937
+65536 99 bitmap_scalar median_ns= 1062
+65536 99 bitmap_avx2 median_ns= 762
+1048576 1 records_auto median_ns= 575184
+1048576 1 bitmap_scalar median_ns= 13315
+1048576 1 records_scalar median_ns= 566707
+1048576 1 bitmap_avx2 median_ns= 12263
+1048576 50 records_scalar median_ns= 571868
+1048576 50 records_auto median_ns= 569963
+1048576 50 bitmap_scalar median_ns= 14387
+1048576 50 bitmap_avx2 median_ns= 12364
+1048576 99 bitmap_avx2 median_ns= 13395
+1048576 99 records_auto median_ns= 571045
+1048576 99 bitmap_scalar median_ns= 15118
+1048576 99 records_scalar median_ns= 573481
+16777216 1 bitmap_avx2 median_ns= 619608
+16777216 1 records_auto median_ns= 9529009
+16777216 1 records_scalar median_ns= 10936081
+16777216 1 bitmap_scalar median_ns= 671936
+16777216 50 records_auto median_ns= 9620291
+16777216 50 bitmap_scalar median_ns= 576385
+16777216 50 records_scalar median_ns= 9421207
+16777216 50 bitmap_avx2 median_ns= 597686
+16777216 99 records_scalar median_ns= 9558615
+16777216 99 bitmap_scalar median_ns= 588869
+16777216 99 bitmap_avx2 median_ns= 573039
+16777216 99 records_auto median_ns= 9956074
+Finished with result: success
+Main processes terminated with: code=exited, status=0/SUCCESS
+Service runtime: 2.095s
+CPU time consumed: 2.060s
+Memory peak: 92.9M (swap: 0B)
