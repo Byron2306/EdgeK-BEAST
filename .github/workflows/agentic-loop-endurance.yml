@@ -18,8 +18,18 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
       - name: Install Python test dependencies
-        run: python -m pip install -U pytest
+        # tests/conftest.py imports the app (ServiceFactory), which needs the runtime deps (PyYAML, structlog, ...).
+        run: python -m pip install -r requirements.txt
+      - name: Install Effect runtime for the planner effect bridge
+        # app/kernel/agents/effect_ts_bridge.py runs desktop-ide/scripts/effect-rpc.mjs, which imports "effect".
+        # Install only that package (pinned to desktop-ide/package.json) instead of the whole Electron tree.
+        run: |
+          npm install --no-save --no-package-lock --prefix "$RUNNER_TEMP/effect-rt" effect@4.1.4
+          ln -s "$RUNNER_TEMP/effect-rt/node_modules" node_modules
       - name: Run focused agentic loop contracts
         run: python -m pytest tests/test_agent_planner_runtime.py -q -k "provider_quality_ledger or large_real_repo_endurance or capability_scored_provider"
 
