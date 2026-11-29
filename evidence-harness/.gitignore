@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+bench-out/
+.pytest_cache/
+*.env
+secrets/
+*.key
+*.pem
+*.sqlite
+*.sqlite3
