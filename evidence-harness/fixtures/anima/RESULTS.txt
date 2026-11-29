@@ -1,0 +1,54 @@
+Running as unit: run-p21439-i21739.service
+PASS file: acquired physical identity
+PASS pipe: acquired physical identity
+PASS event: acquired physical identity
+PASS memfd: acquired physical identity
+PASS udp: acquired physical identity
+PASS tcp: acquired physical identity
+PASS worker terminated
+PASS worker death independently confirmed
+PASS file: identity survived death
+PASS pipe: identity survived death
+PASS event: identity survived death
+PASS memfd: identity survived death
+PASS udp: identity survived death
+PASS tcp: identity survived death
+PASS real supervisor kernel credentials
+PASS replacement has distinct process identity
+PASS fresh executable replacement ready
+PASS six descriptors received through native bus
+PASS expected laboratory capability
+PASS original process binding
+PASS file: physical identity verified
+PASS pipe: physical identity verified
+PASS event: physical identity verified
+PASS memfd: physical identity verified
+PASS udp: physical identity verified
+PASS tcp: physical identity verified
+PASS replacement acknowledged physical acquisition
+SUPERVISOR_CUSTODY=RELINQUISHED
+PASS supervisor relinquishment barrier
+PASS original file offset
+PASS original file contents
+PASS original pending pipe bytes
+PASS original eventfd counter
+PASS replacement eventfd operation
+PASS original sealed memory
+PASS all original memory seals
+PASS original queued UDP datagram
+PASS original queued TCP data
+PASS original client received replacement response
+PASS new work on original connection
+PASS replacement completed new work without reconnect
+PASS replacement behavioral verification complete
+PASS replacement clean termination
+PASS final TCP resource released
+TCP_RECONNECTS=0
+ANIMA_TRANSFERENS=PASS
+TRANSMIGRATIO_PHYSICAL=PASS
+EXPERIMENTAL_CLEANUP=COMPLETE
+Finished with result: success
+Main processes terminated with: code=exited, status=0/SUCCESS
+Service runtime: 191ms
+CPU time consumed: 147ms
+Memory peak: 19.1M (swap: 0B)
