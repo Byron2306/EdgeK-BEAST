@@ -466,7 +466,7 @@ class BeastCoderApp(App[None]):
         color: {BEAST_ACID};
         background: {BEAST_PANEL_ALT};
     }}
-    Screen.action-timeline #coder-receipts-toggle {{ display: block; }}
+    Screen.has-tools #coder-receipts-toggle {{ display: block; }}
     #coder-input {{
         height: 3;
         border: tall {BEAST_BORDER};
@@ -609,6 +609,7 @@ class BeastCoderApp(App[None]):
         self._apply_responsive_layout(self.size.width, self.size.height)
         self.call_after_refresh(self._focus_input)
         self.set_interval(0.32, self._animate_mascot)
+        self.call_after_refresh(self._schedule_history)
 
     def on_key(self, event: events.Key) -> None:
         """Recover typing if a mobile SSH terminal leaves focus on a Static widget.
@@ -1034,8 +1035,7 @@ class BeastCoderApp(App[None]):
                     color=BEAST_MUTED, meta={"@click": f"app.toggle_action_reasoning({action['id']})"},
                 ))
                 if opened:
-                    preview = " ".join(reason.split())
-                    text.append("    " + preview[:230] + ("…" if len(preview) > 230 else "") + "\n",
+                    text.append("    " + sanitize_terminal_text(reason) + "\n",
                                 style=BEAST_MUTED)
         if self._action_summary:
             text.append("\n" + self._action_summary + "\n", style=BEAST_TEXT)
@@ -1053,6 +1053,8 @@ class BeastCoderApp(App[None]):
         self._actions.clear()
         self._expanded_actions.clear()
         self._current_action = None
+        self._historical_run_id = ""
+        self._historical_open = set()
         self.thinking_bundle = ""
         self._show_cumulative_diff = True
         self._action_summary = ""
@@ -1098,7 +1100,24 @@ class BeastCoderApp(App[None]):
         if not self.tool_entries:
             text.append("No runtime tool events yet.", style=BEAST_MUTED)
             return text
-        for item in self.tool_entries[-40:]:
+        historical = bool(self.tool_entries and self.tool_entries[0].get("historical_event"))
+        if historical:
+            text.append("Historical turns · /copy event N · /copy thinking\n", style=BEAST_MUTED)
+            text.append("Reasoning is shown only when recorded by the provider/runtime.\n", style=BEAST_MUTED)
+        for item in (self.tool_entries if historical else self.tool_entries[-40:]):
+            if historical:
+                seq = int(item["sequence"])
+                event = item["historical_event"]
+                if event == "agent.coder.turn.started":
+                    text.append("\nCODER TURN · not necessarily a model call\n", style=f"bold {BEAST_ACID}")
+                text.append(f"{seq:04d} {item.get('tool_id') or event} · {str(item.get('text') or '').splitlines()[0][:160] if item.get('text') else ''}\n", style=BEAST_MUTED)
+                if item.get("details") or item.get("text"):
+                    opened = seq in getattr(self, "_historical_open", set())
+                    text.append("  ▾ Details\n" if opened else "  ▸ Details\n", style=Style(
+                        color=BEAST_MUTED, meta={"@click": f"app.toggle_historical_event({seq})"}))
+                    if opened:
+                        text.append(sanitize_terminal_text(json.dumps(item, indent=2, default=str)) + "\n", style=BEAST_TEXT)
+                continue
             success = bool(item.get("success"))
             executed = bool(item.get("executed"))
             marker = "✓" if success else ("×" if executed else "◇")
@@ -1114,13 +1133,21 @@ class BeastCoderApp(App[None]):
                 if digest:
                     text.append(f"  digest  {str(digest)[:20]}…\n", style=BEAST_MUTED)
             details = item.get("details") if isinstance(item.get("details"), dict) else {}
-            if details and self.details_expanded:
+            if details and self.details_expanded and not historical:
                 compact = json.dumps(details, sort_keys=True, default=str)
                 text.append(f"  {compact[:1800]}\n", style=BEAST_MUTED)
             elif details:
                 text.append("  ▸ Tap or /expand for event details\n", style=BEAST_MUTED)
             text.append("\n")
         return text
+
+    def action_toggle_historical_event(self, sequence: int) -> None:
+        opened = self._historical_open
+        if sequence in opened:
+            opened.remove(sequence)
+        else:
+            opened.add(sequence)
+        self._sync()
 
     @staticmethod
     def _patch_stats(patch: str) -> tuple[int, int]:
@@ -1200,7 +1227,7 @@ class BeastCoderApp(App[None]):
         status_style = (
             f"bold {BEAST_GREEN}" if status in {"READY", "APPLIED"} else f"bold {BEAST_WARN}"
         )
-        text.append("LIVE DIFF  ", style=f"bold {BEAST_ACID}")
+        text.append("RECORDED PATCHES  " if self.diff_bundle.get("status") == "recorded" else "LIVE DIFF  ", style=f"bold {BEAST_ACID}")
         text.append(status, style=status_style)
         text.append(f"  ·  {len(files)} file(s)  ", style=BEAST_MUTED)
         text.append(f"+{added}", style=f"bold {BEAST_GREEN}")
@@ -1241,6 +1268,8 @@ class BeastCoderApp(App[None]):
 
     async def toggle_diff_expanded(self) -> None:
         self.diff_expanded = not self.diff_expanded
+        if not self._actions:
+            self._show_cumulative_diff = self.diff_expanded
         if self._actions:
             self._show_cumulative_diff = not self._show_cumulative_diff
             self.diff_expanded = self._show_cumulative_diff
@@ -1262,14 +1291,14 @@ class BeastCoderApp(App[None]):
         if self._actions:
             text.append(f"THINKING  {dot} · current action\n", style=f"bold {BEAST_WARN}")
             preview = " ".join(self.thinking_bundle.split())
-            limit = 180 if self.thinking_expanded else 85
+            limit = len(preview) if self.thinking_expanded else 85
             text.append(preview[:limit].strip() + ("…" if len(preview) > limit else ""), style=BEAST_WARN)
             return text
         text.append(f"THINKING  {dot}\n", style=f"bold {BEAST_WARN}")
         text.append("▸ Tap to show reasoning · ", style=BEAST_MUTED)
         text.append(str(self._status_dot), style=BEAST_MUTED)
         text.append("\n")
-        limit = 2000 if self.thinking_expanded else 120
+        limit = len(self.thinking_bundle) if self.thinking_expanded else 120
         visible = self.thinking_bundle[:limit]
         text.append(visible, style=BEAST_WARN)
         if len(self.thinking_bundle) > limit:
@@ -1575,6 +1604,99 @@ class BeastCoderApp(App[None]):
         )
         self._sync()
 
+    def _history_run_id(self) -> str:
+        for row in reversed(self.transcript_entries):
+            metadata = row.get("metadata") or {}
+            if isinstance(metadata, dict) and metadata.get("run_id"):
+                return str(metadata["run_id"])
+        return ""
+
+    def _schedule_history(self) -> None:
+        run_id = self._history_run_id() or self.settings.last_run_id
+        if run_id:
+            self.run_worker(self._restore_history(run_id), group="coder-history",
+                            exclusive=True, exit_on_error=False)
+
+    async def _restore_history(self, run_id: str) -> None:
+        # Display only: never set last_run_id or session_id, execute or approve.
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", run_id):
+            raise ValueError("Invalid historical run ID")
+        runtime = self.runtime
+        store = self.store
+        try:
+            events = []
+            after = 0
+            while True:
+                page = await runtime.run_events(run_id, after=after, limit=500)
+                if not page:
+                    break
+                for event in page:
+                    sequence = int(event.event_id)
+                    if sequence != after + 1:
+                        raise ValueError("Historical event sequence gap or duplicate")
+                    after = sequence
+                    events.append(event)
+                if len(events) > 20000:
+                    raise ValueError("Historical display limit exceeded")
+            if not events:
+                raise ValueError("No durable events returned for this run")
+            rows = []
+            for event in events:
+                projected = project_runtime_event(event)
+                rows.append({"kind": projected.kind, "text": projected.text or event.event,
+                             "sequence": projected.sequence, "status": projected.status,
+                             "tool_id": projected.tool_id, "executed": projected.executed,
+                             "success": projected.success, "receipt": projected.receipt,
+                             "details": projected.details, "historical_event": event.event})
+        except (RuntimeClientError, ValueError, TypeError) as exc:
+            if self.runtime is runtime and self.store is store:
+                self._append("system", f"Run event history unavailable: {exc}", persist=False)
+                self._sync()
+            return
+        if self.runtime is not runtime or self.store is not store or self._streaming:
+            return
+        self._reset_actions()
+        self.tool_entries[:] = rows
+        self._run_tool_start = 0
+        self._historical_run_id = run_id
+        self._historical_open = set()
+        self.details_expanded = False
+        self._restore_recorded_diff(rows)
+        self._append("system", f"Historical run {run_id}: {len(rows)} durable events (display only).", persist=False)
+        self._sync()
+
+    def _restore_recorded_diff(self, rows: list[dict[str, Any]]) -> None:
+        """Restore only recorded patches; never query or mutate a worktree."""
+        self.diff_bundle = {}
+        self._live_diffs.clear()
+        patches = []
+        files = []
+        truncated = False
+        for row in rows:
+            details = row.get("details") or {}
+            patch = details.get("diff") or details.get("action_diff")
+            if not isinstance(patch, str) or not patch.strip():
+                continue
+            if row.get("historical_event") == "agent.worktree.diff_ready" or (
+                row.get("tool_id") == "worktree.diff" and row.get("success")
+            ):
+                patches = []
+                files = []
+                truncated = False
+            elif not (row.get("kind") == "tool_result" and row.get("success")
+                      and row.get("tool_id") in {"worktree.replace_exact", "worktree.write_file"}):
+                continue
+            patches.append(patch)
+            paths = details.get("files") or [details.get("path")]
+            files.extend(str(path) for path in paths if path)
+            truncated = truncated or bool(details.get("truncated"))
+        if patches:
+            self._merge_diff({"diff": "\n".join(patches),
+                              "files": list(dict.fromkeys(files)),
+                              "truncated": truncated}, status="recorded")
+        self.diff_expanded = False
+        self._show_cumulative_diff = False
+
     def _resume_session(self, session_id: str) -> None:
         if not session_id:
             return
@@ -1596,6 +1718,7 @@ class BeastCoderApp(App[None]):
         )
         self._append("system", f"Resumed session: {payload.get('title') or session_id}", persist=False)
         self._sync()
+        self._schedule_history()
 
     def _sync(self) -> None:
         if not self.is_mounted:
@@ -1603,14 +1726,16 @@ class BeastCoderApp(App[None]):
         self.query_one("#coder-identity", Static).update(self._identity_text())
         self.query_one("#coder-transcript", Static).update(self._transcript_text())
         self.query_one("#coder-approvals", ApprovalPanel).update(self._approval_text())
-        show_receipts = bool(self._actions and self.details_expanded)
+        show_receipts = bool((self.tool_entries or self._actions) and self.details_expanded)
         self.query_one("#coder-receipts-toggle", Button).label = (
             ("Hide" if show_receipts else "Show") + " tool calls + receipts · F9"
         )
         if show_receipts:
             self.query_one("#coder-tools", Static).update(self._tools_text())
         self.query_one("#coder-inline-tools", ToolEventPanel).update(
-            self._actions_text() if self._actions else self._tools_text()
+            self._actions_text() if self._actions else Text(
+                f"{len(self.tool_entries)} runtime events · F9 to show/hide receipts",
+                style=BEAST_MUTED)
         )
         with suppress(Exception):
             self.query_one("#coder-diff", DiffPanel).update(self._diff_text())
@@ -1625,7 +1750,7 @@ class BeastCoderApp(App[None]):
         self.screen.set_class(show_receipts, "show-receipts")
         self.screen.set_class(bool(self.pending_approvals), "has-approvals")
         self.screen.set_class(
-            bool(self.diff_bundle.get("diff")) and (not self._actions or self._show_cumulative_diff),
+            bool(self.diff_bundle.get("diff")) and self._show_cumulative_diff,
             "has-diff",
         )
         self.screen.set_class(bool(self.thinking_bundle), "has-thinking")
@@ -1727,6 +1852,37 @@ class BeastCoderApp(App[None]):
         except Exception:
             return ""
 
+    def copy_to_clipboard(self, text: str) -> None:
+        """Prefer the native desktop clipboard; retain OSC52 for SSH."""
+        import os
+        import shutil
+        import subprocess
+
+        backends = []
+
+        if os.environ.get("WAYLAND_DISPLAY") and shutil.which("wl-copy"):
+            backends.append(["wl-copy"])
+
+        if os.environ.get("DISPLAY") and shutil.which("xclip"):
+            backends.append(["xclip", "-selection", "clipboard"])
+
+        for command in backends:
+            try:
+                result = subprocess.run(
+                    command,
+                    input=text.encode("utf-8"),
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=3,
+                    check=False,
+                )
+                if result.returncode == 0:
+                    return
+            except (OSError, subprocess.TimeoutExpired):
+                continue
+
+        super().copy_to_clipboard(text)
+
     def _copy_text(self, text: str, label: str) -> None:
         clean = sanitize_terminal_text(text)
         if not clean.strip():
@@ -1770,12 +1926,13 @@ class BeastCoderApp(App[None]):
              and not (self.transcript_entries[i].get("metadata") or {}).get("command")),
             None,
         )
-        if start is None:
+        historical_id = getattr(self, "_historical_run_id", "")
+        if start is None and not historical_id:
             self.notify("No BEAST request to copy yet.", title="Copy last run")
             return
 
         transcript = [
-            row for row in self.transcript_entries[start:]
+            row for row in (self.transcript_entries[start:] if start is not None else [])
             if not (row.get("metadata") or {}).get("command")
             and str(row.get("content") or "").strip()
         ]
@@ -1784,6 +1941,10 @@ class BeastCoderApp(App[None]):
              if (row.get("metadata") or {}).get("run_id")),
             "",
         )
+        if historical_id:
+            if run_id != historical_id:
+                transcript = []
+            run_id = historical_id
         lines = [f"BEAST last run{f' · {run_id}' if run_id else ''}", ""]
         lines.extend(f"{str(row.get('role') or 'event').upper()}> {row['content']}" for row in transcript)
         tools = self.tool_entries[self._run_tool_start:]
@@ -1935,8 +2096,35 @@ class BeastCoderApp(App[None]):
             await self._run_turn(prompt, append_user=False)
 
     async def _run_command(self, name: str, argument: str) -> None:
+        if name == "history":
+            run_id = argument.strip() or self._history_run_id() or self.settings.last_run_id
+            if not run_id:
+                raise ValueError("Usage: /history <run_id>")
+            await self._restore_history(run_id)
+            return
         if name == "copy":
             what = argument.strip().lower()
+            parts = what.split()
+            if parts and parts[0] in {"code", "command"}:
+                blocks = re.findall(r"(?m)^```([^\n]*)\n(.*?)^```[ \t]*$", self._last_answer_text(), re.S | re.M)
+                if parts[0] == "command":
+                    blocks = [(lang, body) for lang, body in blocks if lang.strip().lower() in {"bash", "sh", "shell", "zsh", "console"}]
+                index = int(parts[1]) if len(parts) == 2 else len(blocks)
+                if not 1 <= index <= len(blocks):
+                    raise ValueError("No matching fenced block at that index")
+                self._copy_text(blocks[index - 1][1], f"{parts[0]} {index}")
+                return
+            if parts and parts[0] == "event" and len(parts) == 2:
+                seq = int(parts[1])
+                row = next((row for row in self.tool_entries if row.get("sequence") == seq and row.get("historical_event")), None)
+                if row is None:
+                    raise ValueError("Historical event not found")
+                self._copy_text(json.dumps(row, indent=2, default=str), f"event {seq}")
+                return
+            if what == "thinking":
+                rows = [row["text"] for row in self.tool_entries if row.get("kind") == "reasoning"]
+                self._copy_text("\n".join(rows) or self.thinking_bundle, "recorded reasoning")
+                return
             if what in {"", "run", "file"}:
                 self.action_copy_run(to_file=what == "file")
                 return
@@ -2146,7 +2334,8 @@ class BeastCoderApp(App[None]):
             self._show_cumulative_diff = True
             self._sync()
             if not self.diff_bundle.get("diff"):
-                self._append("system", "No live diff yet. Edits appear here as the agent works.", persist=False)
+                self._append("system", "No recorded patch available for this historical run." if getattr(self, "_historical_run_id", "") else "No live diff yet. Edits appear here as the agent works.", persist=False)
+                self._sync()
                 return
             added = int(self.diff_bundle.get("added") or 0)
             removed = int(self.diff_bundle.get("removed") or 0)
@@ -2417,34 +2606,9 @@ class BeastCoderApp(App[None]):
             self.tool_entries.clear()
             self._reset_actions()
 
-            # Rehydrate the durable AgentRun timeline when returning to an
-            # existing workspace. Conversation text and execution evidence are
-            # separate stores; both must be restored for an honest UI.
-            if self.settings.last_run_id:
-                try:
-                    for runtime_event in await self.runtime.run_events(
-                        self.settings.last_run_id,
-                        limit=2000,
-                    ):
-                        projected = project_runtime_event(runtime_event)
-                        if projected.kind in {"tool_call", "tool_result", "integration"}:
-                            self.tool_entries.append({
-                                "kind": projected.kind,
-                                "text": projected.text,
-                                "sequence": projected.sequence,
-                                "status": projected.status,
-                                "tool_id": projected.tool_id,
-                                "executed": projected.executed,
-                                "success": projected.success,
-                                "receipt": projected.receipt,
-                                "details": projected.details,
-                            })
-                except (RuntimeClientError, json.JSONDecodeError) as exc:
-                    self._append(
-                        "system",
-                        f"Run event history unavailable: {exc}",
-                        persist=False,
-                    )
+            historical_run = self._history_run_id() or self.settings.last_run_id
+            if historical_run:
+                await self._restore_history(historical_run)
 
             self._append("system", f"Workspace selected: {new_settings.workspace}")
             self._sync()
@@ -2784,7 +2948,7 @@ class BeastCoderApp(App[None]):
                         # Render model reasoning in the collapsible thinking
                         # block instead of as assistant prose.
                         if projected.details.get("delta"):
-                            self.thinking_bundle = (self.thinking_bundle + projected.text)[-8000:]
+                            self.thinking_bundle = self.thinking_bundle + projected.text
                         else:
                             self.thinking_bundle = str(projected.text or "")
                         self._paint_thinking()

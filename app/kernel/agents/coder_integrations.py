@@ -397,9 +397,10 @@ class CoderIntegrationCoordinator:
         try:
             if self.family_lookup is None:
                 from app.kernel.compute import family_crystals as _family_crystals
+                from app.kernel.compute.godlike_lattice_adapter import lookup_godlike
 
                 family = _family_crystals.infer_task_family(objective, metadata)
-                hit = _family_crystals.lookup_promoted_family_crystal(family, env=self.environ)
+                hit = lookup_godlike(objective) or lookup_godlike(family) or _family_crystals.lookup_promoted_family_crystal(family, env=self.environ)
             else:
                 family = str(metadata.get("task_family") or "")
                 hit = self.family_lookup(objective=objective, metadata=metadata)

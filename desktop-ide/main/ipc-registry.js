@@ -29,6 +29,7 @@ function registerIpcHandlers({
   ideCompatibilityHost,
   beastExtensionHost,
   workspaceTrustHost,
+  cdpHost,
 }) {
   const { workspaceFileCandidates, enumerateWorkspaceTree, readWorkspaceFile, textWorkspaceSearch, workspaceReplacePreview, mutateWorkspaceFile, undoWorkspaceFile, startWatch, stopWatch } = workspaceFileHost;
   const { workspaceGitStatus, workspaceGitDiff, workspaceGitHunks, workspaceGitHunkAction, workspaceGitConflict, workspaceGitResolve, workspaceGitAction, workspaceGitCommit, workspaceGitBranch, workspaceGitHistory, workspaceGitRemotes, workspaceGitOperation } = gitHost;
@@ -73,6 +74,9 @@ function registerIpcHandlers({
   const phaseEvidenceHost = createPhaseEvidenceHost({ workspaceRoot: () => workspaceStateHost.getActiveWorkspaceRoot(), repoRoot });
   const workspaceIndexHost = createWorkspaceIndexHost({ repoRoot, workspaceFileHost, taskTestHost, gitHost, executionTargetHost });
   beastExtensionHost.attachWorkspaceIndexHost?.(workspaceIndexHost);
+  if (cdpHost) {
+    cdpHost.registerIpcHandlers(ipcMain);
+  }
   const ideServicesHost = createIdeServicesHost({ repoRoot, ideCompatibilityHost, gitHost, taskTestHost, executionTargetHost, beastExtensionHost, workspaceIndexHost });
   const reorderWorkspaceFolders = workspaceStateHost.reorderWorkspaceFolders;
   const renameWorkspaceFolder = workspaceStateHost.renameWorkspaceFolder;
@@ -150,6 +154,19 @@ handle('beast:status', async (event, options) => {
     return { ok: true, path: workspaceDebugPath };
   });
   handle('beast:workspace-debug-path', async () => ({ ok: true, path: workspaceDebugPath }));
+
+  // Phase 8: Gateway route contract probes and readiness scoring
+  handle('beast:gateway-probe-route', async (_event, { route }) => {
+    if (!route) return { ok: false, error: 'route parameter required' };
+    return await gatewayHost.probeRouteContract(route);
+  });
+  handle('beast:gateway-probe-routes', async (_event, { routes }) => {
+    if (!Array.isArray(routes)) return { ok: false, error: 'routes array required' };
+    return await gatewayHost.probeRouteContracts(routes);
+  });
+  handle('beast:gateway-readiness-score', async () => {
+    return await gatewayHost.computeReadinessScore();
+  });
 
 function normalizedZoomLevel(value) {
   const numeric = Number(value);

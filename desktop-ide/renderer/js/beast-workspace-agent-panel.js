@@ -62,7 +62,7 @@
           <option value="review">Review · read only</option>
         </select>
       </label>
-      <textarea data-ai-prompt rows="4" placeholder="Describe what you want the agent to do…" aria-label="Agent Coder prompt"></textarea>
+      <textarea data-ai-prompt rows="4" placeholder="Ask BEAST · /edit &lt;task&gt; · /agent &lt;task&gt;" aria-label="Agent Coder prompt"></textarea>
       <footer class="cortex-agent-actions">
         <button type="button" class="beast-button secondary" data-ai-action="suggest">Suggest context</button>
         <button type="button" class="beast-button secondary" data-ai-action="retry">Retry with locked context</button>
@@ -254,7 +254,8 @@
     const restricted = window.BeastWorkspaceTrust?.isRestricted() ?? true;
     if (document.activeElement !== prompt && prompt.value !== String(ai.prompt || '')) prompt.value = String(ai.prompt || '');
     const mode = panel.querySelector('[data-ai-mode]');
-    if (document.activeElement !== mode) mode.value = ['ask','edit','agent','review'].includes(ai.mode) ? ai.mode : 'agent';
+    const composerMode = /^\/(ask|edit|agent|review)(?:\s|$)/i.exec(String(ai.prompt || '').trim())?.[1].toLowerCase() || 'ask';
+    if (document.activeElement !== mode) mode.value = composerMode;
     const modelSelect = panel.querySelector('[data-ai-model]');
     if (modelSelect && document.activeElement !== modelSelect) {
       window.BeastModelAgentBridge?.fillModelSelect?.(modelSelect, state);
@@ -266,13 +267,13 @@
       agent: 'Plan and propose governed changes; approval is required before writes.',
       review: 'Read-only review of the selected files and current proposal.'
     };
-    panel.querySelector('[data-ai-mode-description]').textContent = descriptions[ai.mode] || descriptions.agent;
+    panel.querySelector('[data-ai-mode-description]').textContent = descriptions[composerMode];
     const expand = panel.querySelector('[data-ai-expand]');
     expand.textContent = ai.expanded ? 'Exit focus' : 'Focus';
     expand.setAttribute('aria-pressed', String(Boolean(ai.expanded)));
     const sendButton = panel.querySelector('[data-ai-action="send"]');
     const sendLabels = { ask: 'Ask', edit: 'Prepare edit', agent: 'Run agent', review: 'Review' };
-    sendButton.dataset.aiSendLabel = sendLabels[ai.mode] || sendLabels.agent;
+    sendButton.dataset.aiSendLabel = sendLabels[composerMode];
     sendButton.textContent = sendButton.dataset.aiSendLabel;
     sendButton.disabled = Boolean(restricted || ai.streaming || !String(ai.prompt || '').trim());
     panel.querySelector('[data-ai-action="worktree-agent"]').disabled = Boolean(restricted || ai.streaming);
@@ -469,19 +470,27 @@
       }
     }
 
+    const insertModeCommand = choice => {
+      const prompt = panel.querySelector('[data-ai-prompt]');
+      const body = String(prompt.value || '').trimStart().replace(/^\/(ask|edit|agent|review)(?:\s+|$)/i, '');
+      prompt.value = choice === 'ask' ? body : `/${choice} ${body}`;
+      api.setPrompt(prompt.value);
+      prompt.focus();
+    };
+
     const onClick = event => {
       const target = event.target.closest('[data-ai-action],[data-ai-context-path],[data-ai-suggested-path],[data-ai-preview-path],[data-ai-suggestion-mode]');
       if (target) void run(target.dataset.aiAction, target);
       if (event.target.closest('[data-ai-expand]')) api.setExpanded(!BeastStore.get().aiCoding?.expanded);
       const modeTarget = event.target.closest('[data-ai-suggestion-mode]');
-      if (modeTarget) void api.setMode(modeTarget.dataset.aiSuggestionMode);
+      if (modeTarget) insertModeCommand(modeTarget.dataset.aiSuggestionMode);
       if (event.target.closest('[data-ai-panel-toggle]')) api.setOpen(!BeastStore.get().aiCoding?.open);
     };
     const onInput = event => {
       if (event.target.matches('[data-ai-prompt]')) api.setPrompt(event.target.value);
     };
     const onChange = event => {
-      if (event.target.matches('[data-ai-mode]')) void api.setMode(event.target.value);
+      if (event.target.matches('[data-ai-mode]')) insertModeCommand(event.target.value);
     };
     node.addEventListener('click', onClick);
     node.addEventListener('input', onInput);

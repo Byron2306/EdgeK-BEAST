@@ -180,13 +180,24 @@ async def test_tampered_custody_is_refused(promoted, tmp_path):
                                                                  trusted_keys={})
 
 
-async def test_import_then_local_reproduction_is_the_only_promotion(promoted, tmp_path):
+def test_import_then_local_reproduction_is_the_only_promotion(promoted, tmp_path):
+    import asyncio
     from app.kernel.compute.crystal_publication import reproduce_quarantined
 
-    transport = await _published(promoted, tmp_path)
     node = crystal_stack(tmp_path / "local")
     crystal_id = promoted["candidate"].crystal_id
-    await CommonsCrystalImporter(transport, node["registry"]).pull("commons-node-c", crystal_id, trusted_keys={})
+
+    async def publish_and_import():
+        transport = await _published(promoted, tmp_path)
+        return await CommonsCrystalImporter(
+            transport, node["registry"]
+        ).pull("commons-node-c", crystal_id, trusted_keys={})
+
+    imported = asyncio.run(publish_and_import())
+
+    assert imported["status"] == "quarantined"
+    assert node["registry"].active_for_family(FAMILY) is None
+
     planner = CodingCrystalPlanner(node["registry"], node["authority"], node["ledger"], replay_candidate_id=crystal_id)
 
     def run_variant(variant):

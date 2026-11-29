@@ -913,30 +913,69 @@ class DirectCoderCrystals:
             "verify": command,
         }
 
+        from app.kernel.compute import endogenesis as eg
+
+        g5 = (
+            eg.enabled(self.env)
+            and observed["returncode"] == 1
+            and 2 <= observed["failures"] <= len(eg.ALLOWED)
+            and eg.supported(root, target, command, request.get("required_test_files"))
+        )
+        if g5 and ("baseline_rc" not in state or not state.get("target_inspection_attempted")):
+            return None
+        synthesis = None
+        if g5 and not state.get("mutation_epoch"):
+            synthesis = eg.submit(
+                run_id, root, target, command, request["required_test_files"][0],
+                observed, self.env,
+            )
+            status = synthesis.get("status")
+            self.engine.emit(run_id, "agent.endogenesis.search", {
+                k: v for k, v in synthesis.items() if k not in {"baseline", "topology"}
+            })
+            if status == "candidate":
+                pending = {k: synthesis[k] for k in (
+                    "candidate_id", "job", "report_sha256", "families",
+                    "attempts", "pruned", "verification_invocations", "worker_wall_ms"
+                )}
+                state["endogenesis_pending"] = pending
+                self.engine.merge_checkpoint(run_id, {"direct_coder": state})
+                self.engine.emit(run_id, "agent.endogenesis.candidate", pending)
+                return None
+            if status != "existing":
+                state["endogenesis_no_match"] = True
+                self.engine.merge_checkpoint(run_id, {"direct_coder": state})
+                return None
+
         ranked = []
         registries = {}
         seen = set()
-        for db in fc.family_crystal_db_paths(self.env):
-            registry = fc.FamilyRegistry(db)
-            try:
-                rows = fc.discover(registry, root, task, observed)
-            except (OSError, PermissionError, ValueError):
-                continue
-            for row in rows:
-                crystal_id = str(row.get("crystal_id") or "")
-                if not crystal_id or crystal_id in seen:
+        if synthesis is not None:
+            row = synthesis["row"]
+            ranked = [row]
+            registries[str(row["crystal_id"])] = fc.FamilyRegistry(row["storage_path"])
+        else:
+            for db in fc.family_crystal_db_paths(self.env):
+                registry = fc.FamilyRegistry(db)
+                try:
+                    rows = fc.discover(registry, root, task, observed)
+                except (OSError, PermissionError, ValueError):
                     continue
-                seen.add(crystal_id)
-                registries[crystal_id] = registry
-                ranked.append(dict(row, storage_path=str(db)))
+                for row in rows:
+                    crystal_id = str(row.get("crystal_id") or "")
+                    if not crystal_id or crystal_id in seen:
+                        continue
+                    seen.add(crystal_id)
+                    registries[crystal_id] = registry
+                    ranked.append(dict(row, storage_path=str(db)))
 
-        ranked.sort(
-            key=lambda row: (
-                -float(row.get("similarity") or 0.0),
-                -int(row.get("expected_failures") or 0),
-                str(row.get("crystal_id") or ""),
+            ranked.sort(
+                key=lambda row: (
+                    -float(row.get("similarity") or 0.0),
+                    -int(row.get("expected_failures") or 0),
+                    str(row.get("crystal_id") or ""),
+                )
             )
-        )
 
         summary = [
             {
@@ -976,7 +1015,10 @@ class DirectCoderCrystals:
 
         registry = registries[str(top["crystal_id"])]
         try:
-            crystal = registry.get(str(top["crystal_id"]))["crystal_object"]
+            record = registry.get(str(top["crystal_id"]))
+            if record.get("status") != "promoted":
+                return None
+            crystal = record["crystal_object"]
         except (LookupError, ValueError):
             return None
 
@@ -1050,7 +1092,21 @@ class DirectCoderCrystals:
             # observed baseline. This is nomination-only in this patch; execution
             # remains on the existing native Coder path until the live session
             # adapter is admitted.
-            family_nomination = self._family_discovery(run_id, run, state)
+            if not state.get("endogenesis_pending"):
+                family_nomination = self._family_discovery(run_id, run, state)
+            else:
+                family_nomination = None
+            pending = state.get("endogenesis_pending")
+            if pending:
+                return PlannerDecision(
+                    decision_type=PlannerDecisionType.BLOCKED,
+                    blocker=("ENDOGENESIS candidate awaiting independent admission: "
+                             + pending["candidate_id"] + " | " + pending["job"]),
+                )
+            if state.get("endogenesis_no_match"):
+                state["crystal_checked"] = True
+                self.engine.merge_checkpoint(run_id, {"direct_coder": state})
+                return None
             if family_nomination is not None:
                 state["family_crystal_nomination"] = {
                     "crystal_id": family_nomination["crystal"].crystal_id,

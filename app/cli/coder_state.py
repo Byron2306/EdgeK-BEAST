@@ -44,6 +44,7 @@ REQUIRED_COMMANDS = (
     "apply",
     "agents",
     "sessions",
+    "history",
     "new",
     "rename",
     "approvals",
@@ -76,6 +77,7 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
     )),
     ("SESSIONS", (
         ("sessions", "List saved sessions"),
+        ("history", "Inspect durable execution events: /history [run_id]"),
         ("new", "Archive this conversation and start a new session"),
         ("rename", "Rename the current session"),
     )),
@@ -94,7 +96,7 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
         ("expand", "Expand runtime event details"),
         ("less", "Collapse runtime event details"),
         ("beastie", "Expand the original BEAST mascot"),
-        ("copy", "Copy to clipboard (OSC52, works over SSH): /copy run|answer|diff|selection|file"),
+        ("copy", "Copy: /copy run|answer|diff|selection|file|code [N]|command [N]|event N|thinking"),
         ("mouse", "Mouse capture off|on: off lets your terminal select/copy text natively"),
         ("exit", "Exit the TLI"),
     )),
@@ -411,8 +413,6 @@ def project_runtime_event(event: RuntimeEvent) -> ProjectedEvent:
     if event.event == "agent.run.advisory":
         return ProjectedEvent("advisory", str(payload.get("text") or ""), sequence, details=payload)
     crystal_events = {
-        "agent.crystal.activated": ("fired", "execution", "Native crystal activated"),
-        "agent.crystal.completed": ("fired", "execution", "Native crystal replay verified"),
         "agent.crystal.aborted": ("skipped", "execution", "Native crystal aborted"),
         "agent.crystal.refused": ("skipped", "eligibility", "Native crystal refused"),
         "agent.crystal.negative_recorded": ("fired", "postflight", "Scoped negative recorded"),
@@ -640,6 +640,11 @@ def project_runtime_event(event: RuntimeEvent) -> ProjectedEvent:
                 else {}
             ),
         )
+    if event.event in {"agent.verification.passed", "agent.verification.failed"}:
+        passed = event.event == "agent.verification.passed" and payload.get("ok") is True and payload.get("returncode") == 0
+        return ProjectedEvent("status", "Verification passed" if passed else "Verification failed or unconfirmed",
+                              sequence, status="passed" if passed else "failed_or_unconfirmed",
+                              success=passed, details=payload)
     if event.event == "agent.worktree.diff_ready":
         files = payload.get("files") if isinstance(payload.get("files"), list) else []
         diff = str(payload.get("diff") or "")
