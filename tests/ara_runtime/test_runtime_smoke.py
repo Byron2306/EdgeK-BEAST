@@ -1,4 +1,5 @@
 import importlib
+import subprocess
 from pathlib import Path
 
 from ara_mcp.ara_runtime.config import RuntimeConfig
@@ -30,3 +31,18 @@ def test_operator_documentation_covers_boundaries_and_rollback():
     text = Path("ara_mcp/README-RUNTIME.md").read_text()
     for phrase in ("retention", "canon", "identity", "backup", "rollback", "127.0.0.1:8134"):
         assert phrase.lower() in text.lower()
+
+
+def test_runtime_entrypoint_imports_from_service_working_directory():
+    result = subprocess.run(
+        [
+            "/home/byron/sapientia-tongue/venv/bin/python",
+            "-c",
+            "import runpy; runpy.run_path('ara_runtime_main.py', run_name='ara_runtime_import_probe')",
+        ],
+        cwd="ara_mcp",
+        text=True,
+        capture_output=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
