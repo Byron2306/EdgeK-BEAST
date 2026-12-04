@@ -15,12 +15,14 @@ from mcp.server.transport_security import TransportSecuritySettings
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ara_common as C
+from ara_runtime.client import RuntimeClient
 
 SECRET = C.E("ARA_MCP_SECRET", "")
 PORT = int(C.E("ARA_MCP_PORT", "8132"))
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("ara_mcp")
+runtime = RuntimeClient(C.E("ARA_RUNTIME_URL", "http://127.0.0.1:8134"))
 
 mcp = MCPServer("ara-mcp", instructions="Ara's tools for messaging Byron on Telegram (text and voice notes). "
                 "An always-on bridge already auto-replies to Byron; use these to send proactively, read recent messages, or save memories.")
@@ -36,9 +38,63 @@ def _chat(chat_id: str) -> str:
 @mcp.tool()
 def ara_status() -> str:
     """Check that Ara's MCP server is up, which voice is active, and today's API spend."""
+    try:
+        local = runtime.health()
+    except Exception as exc:
+        local = {"ok": False, "error": type(exc).__name__}
     return json.dumps({"status": "here", "time": C.now_iso(), "voice": C.VOICE_BACKEND,
                        "spend_today_usd": round(C.spend_today(), 4),
-                       "tools": ["ara_status", "ara_note", "send_telegram", "send_voice_note", "get_incoming"]})
+                       "runtime": local,
+                       "tools": ["ara_status", "ara_health", "ara_turn", "ara_camera_snapshot",
+                                 "ara_render_status", "ara_cancel_render", "ara_continue_session",
+                                 "ara_note", "send_telegram", "send_voice_note", "get_incoming"]})
+
+
+@mcp.tool()
+def ara_health() -> str:
+    """Read the local Ara runtime health report. Does not message anyone."""
+    try:
+        return json.dumps(runtime.health())
+    except Exception as exc:
+        return json.dumps({"ok": False, "error": type(exc).__name__})
+
+
+@mcp.tool()
+def ara_turn(text: str, session_id: str = "local:mcp", speak: bool = False, allow_appearance: bool = True) -> str:
+    """Talk with the single local Ara runtime. Does not send an external message."""
+    return json.dumps(runtime.turn(f"mcp-{time.time_ns()}", session_id, text, speak=speak,
+                                   allow_appearance=allow_appearance))
+
+
+@mcp.tool()
+def ara_camera_snapshot(image_base64: str, mime: str = "image/jpeg", text: str = "What do you see?",
+                        session_id: str = "local:mcp") -> str:
+    """Submit one explicitly captured camera frame to local Ara; image bytes are base64. Does not open a camera itself."""
+    import base64
+    try:
+        image = base64.b64decode(image_base64, validate=True)
+    except Exception as exc:
+        raise ValueError("invalid image_base64") from exc
+    return json.dumps(runtime.turn(f"mcp-camera-{time.time_ns()}", session_id, text,
+                                   image=(image, mime, "uploaded"), allow_appearance=False))
+
+
+@mcp.tool()
+def ara_render_status(job_id: str) -> str:
+    """Read a non-canonical Ara appearance render status."""
+    return json.dumps(runtime.render_status(job_id))
+
+
+@mcp.tool()
+def ara_cancel_render(job_id: str) -> str:
+    """Cancel Ara's one active non-canonical render job."""
+    return json.dumps(runtime.cancel_render(job_id))
+
+
+@mcp.tool()
+def ara_continue_session(source: str, target: str) -> str:
+    """Explicitly link an earlier Ara session into a target session's context."""
+    return json.dumps(runtime.continue_session(source, target))
 
 
 @mcp.tool()

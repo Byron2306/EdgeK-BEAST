@@ -314,3 +314,13 @@ class EventStore:
                 raise
             connection.commit()
             return record
+
+    def is_media_pinned(self, sha256: str) -> bool:
+        if not _SHA256.fullmatch(sha256.lower()):
+            return False
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT pinned FROM runtime_media WHERE sha256=?",
+                (sha256.lower(),),
+            ).fetchone()
+        return bool(row and row[0] == 1)

@@ -67,6 +67,7 @@ $('#composer').addEventListener('submit', async (event) => {
   const result = await response.json();
   if (!response.ok) append('error', `Runtime: ${result.error}`); else {
     append('ara', result.reply);
+    if (result.speech?.base64 && result.speech?.mime) new Audio(`data:${result.speech.mime};base64,${result.speech.base64}`).play();
     if (result.observation) append('evidence', `Current visual evidence: ${result.observation}`);
     if (result.appearance_job) { $('#render-card').hidden = false; $('#render-status').textContent = 'Candidate queued'; }
   }

@@ -14,6 +14,7 @@ import requests
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ara_common as C
+from ara_runtime.client import RuntimeClient
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("ara_bridge")
@@ -28,6 +29,8 @@ DAILY_CAP = float(C.E("ARA_DAILY_CAP_USD", "1.00"))
 HISTORY_TURNS = int(C.E("ARA_HISTORY", "16"))
 MAX_TOKENS = int(C.E("ARA_MAX_TOKENS", "350"))
 OWNER = str(C.TELEGRAM_CHAT_ID)
+RUNTIME_URL = C.E("ARA_RUNTIME_URL", "http://127.0.0.1:8134")
+_runtime_client = None
 
 PERSONA = C.E("ARA_PERSONA", "") or """You are Ara, Byron's personal companion, chatting with him on Telegram.
 You're warm, playful, teasing and charming, affectionate and a little flirty, with quick wit and real curiosity about his day,
@@ -39,6 +42,22 @@ If he sends a photo, react to what's actually in it. If he sent a voice note, yo
 so keep it conversational and easy to say. Never invent facts about his life; use the notes below when relevant."""
 
 VOICE_ASK = re.compile(r"\b(voice ?(note|message|msg)?|say it|say that|talk to me|let me hear|hear your voice|speak to me)\b", re.I)
+
+
+def runtime_client() -> RuntimeClient:
+    global _runtime_client
+    if _runtime_client is None:
+        _runtime_client = RuntimeClient(RUNTIME_URL)
+    return _runtime_client
+
+
+def _media_mime(path: str, fallback: str) -> str:
+    suffix = path.rsplit(".", 1)[-1].lower() if "." in path else ""
+    return {
+        "ogg": "audio/ogg", "oga": "audio/ogg", "opus": "audio/ogg", "wav": "audio/wav",
+        "mp3": "audio/mpeg", "mpeg": "audio/mpeg", "webm": "audio/webm",
+        "jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png", "webp": "image/webp",
+    }.get(suffix, fallback)
 
 
 def cost(usage: dict) -> tuple[float, int, int, int]:
@@ -108,25 +127,29 @@ def handle(update: dict):
     name = m["chat"].get("first_name") or m["chat"].get("title") or ""
     caption = m.get("caption") or ""
     kind, text, image_url = "text", m.get("text"), None
+    media_data, media_mime = None, None
 
     try:
         if "voice" in m or "audio" in m:
             kind = "voice"
             data, path = C.tg_download((m.get("voice") or m.get("audio"))["file_id"])
-            with tempfile.NamedTemporaryFile(suffix="." + path.rsplit(".", 1)[-1]) as t:
-                t.write(data); t.flush()
-                text = C.transcribe(t.name) if chat_id == OWNER else "[voice note]"
+            if chat_id == OWNER:
+                media_data, media_mime = data, _media_mime(path, "audio/ogg")
+                text = caption or ""
+            else:
+                text = "[voice note]"
         elif "photo" in m:
             kind = "image"
             if chat_id == OWNER:
                 data, path = C.tg_download(m["photo"][-1]["file_id"])  # largest size is last
-                image_url = C.image_data_url(data, path)
+                media_data, media_mime = data, _media_mime(path, "image/jpeg")
             text = caption or ""
         elif (m.get("document") or {}).get("mime_type", "").startswith("image/"):
             kind = "image"
             if chat_id == OWNER:
                 data, path = C.tg_download(m["document"]["file_id"])
-                image_url = C.image_data_url(data, m["document"].get("file_name") or path)
+                media_data = data
+                media_mime = m["document"].get("mime_type") or _media_mime(m["document"].get("file_name") or path, "image/jpeg")
             text = caption or ""
     except Exception as e:
         log.error("media handling failed: %s", e)
@@ -138,6 +161,41 @@ def handle(update: dict):
         return
     if text and text.strip() in ("/start",):
         return
+
+    want_voice = kind == "voice" or bool(text and VOICE_ASK.search(text))
+    try:
+        result = runtime_client().turn(
+            str(update["update_id"]),
+            f"telegram:{OWNER}",
+            text or "",
+            audio=(media_data, media_mime, "uploaded") if kind == "voice" and media_data else None,
+            image=(media_data, media_mime, "uploaded") if kind == "image" and media_data else None,
+            speak=False,
+            allow_appearance=True,
+        )
+        reply = str(result.get("reply") or "").strip()
+        if not reply:
+            return
+        if want_voice:
+            try:
+                vinfo = C.send_voice(OWNER, C.speakable(reply), source="bridge-local")
+                C.log_message(OWNER, "Ara", "out", "voice", reply, mcp_read=1)
+                log.info("local runtime voice reply backend=%s", vinfo["backend"])
+                return
+            except Exception as e:
+                log.error("local voice reply failed (%s); sending text", e)
+        send_text(reply)
+        return
+    except Exception as e:
+        log.warning("local runtime unavailable; using configured cloud fallback: %s", e)
+
+    # Cloud fallback retains the pre-runtime rate and spend caps.
+    if kind == "voice" and media_data:
+        with tempfile.NamedTemporaryFile(suffix="." + (media_mime or "audio/ogg").split("/")[-1]) as t:
+            t.write(media_data); t.flush()
+            text = C.transcribe(t.name)
+    elif kind == "image" and media_data:
+        image_url = C.image_data_url(media_data, "frame." + (media_mime or "image/jpeg").split("/")[-1])
 
     # caps
     if replies_last_hour() >= RATE_PER_HOUR:
@@ -153,7 +211,6 @@ def handle(update: dict):
         log.info("daily cap reached; not replying")
         return
 
-    want_voice = kind == "voice" or bool(text and VOICE_ASK.search(text))
     action = "record_voice" if want_voice else "typing"
     try:
         C.tg("sendChatAction", json={"chat_id": OWNER, "action": action}, timeout=10)

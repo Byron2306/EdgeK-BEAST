@@ -1,0 +1,18 @@
+[Unit]
+Description=Ara unified local audio, vision, memory, and appearance runtime
+After=network.target ollama.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/EdgeK-BEAST/ara_mcp
+EnvironmentFile=-%h/.config/ara_mcp/ara_mcp.env
+Environment=ARA_RUNTIME_HOST=127.0.0.1
+ExecStart=%h/sapientia-tongue/venv/bin/python %h/EdgeK-BEAST/ara_mcp/ara_runtime_main.py
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target

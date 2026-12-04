@@ -44,6 +44,7 @@ class TurnResult:
     degraded: tuple[str, ...]
     event_head: str
     provenance: dict[str, object]
+    speech: object | None = None
 
 
 @dataclass(frozen=True)
@@ -190,10 +191,11 @@ class RuntimeController:
                 request.session_id,
             )
 
+            speech_output = None
             if request.speak and self.tts is not None:
                 self.events.append("tts_started", {"request_id": request.request_id}, request.session_id)
                 try:
-                    self.tts(cognition.reply)
+                    speech_output = self.tts(cognition.reply)
                     self.events.append("tts_completed", {"request_id": request.request_id}, request.session_id)
                 except Exception as exc:
                     degraded.append("tts")
@@ -231,6 +233,7 @@ class RuntimeController:
                 degraded=tuple(sorted(set(degraded))),
                 event_head=completed.hash,
                 provenance=provenance,
+                speech=speech_output,
             )
             self._results[request.request_id] = (request, result)
             return result

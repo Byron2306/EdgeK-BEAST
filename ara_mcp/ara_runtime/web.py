@@ -161,6 +161,7 @@ def create_app(controller) -> Starlette:
                 "degraded": list(result.degraded),
                 "event_head": result.event_head,
                 "provenance": _jsonable(result.provenance),
+                "speech": _jsonable(getattr(result, "speech", None)),
             }
             return JSONResponse(payload)
         except Exception as exc:
