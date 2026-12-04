@@ -1,0 +1,316 @@
+"""Append-only runtime events, session boundaries, and local recall."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import sqlite3
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from types import MappingProxyType
+from typing import Mapping
+
+
+ZERO_HASH = "0" * 64
+_DIALOGUE_KINDS = frozenset({"user_message", "assistant_message"})
+_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _canonical(value: object) -> str:
+    return json.dumps(
+        value,
+        sort_keys=True,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
+
+
+def _plain_body(body: Mapping[str, object]) -> dict[str, object]:
+    if not isinstance(body, Mapping):
+        raise ValueError("EVENT_BODY_MUST_BE_MAPPING")
+    parsed = json.loads(_canonical(dict(body)))
+    if not isinstance(parsed, dict):
+        raise ValueError("EVENT_BODY_MUST_BE_MAPPING")
+    return parsed
+
+
+def _freeze(value: object) -> object:
+    if isinstance(value, dict):
+        return MappingProxyType({key: _freeze(item) for key, item in value.items()})
+    if isinstance(value, list):
+        return tuple(_freeze(item) for item in value)
+    return value
+
+
+def canonical_event_hash(
+    seq: int,
+    previous_hash: str,
+    kind: str,
+    session_id: str,
+    body: Mapping[str, object],
+    timestamp: str,
+) -> str:
+    payload = [seq, previous_hash, kind, session_id, _plain_body(body), timestamp]
+    return hashlib.sha256(_canonical(payload).encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True)
+class EventRecord:
+    seq: int
+    previous_hash: str
+    kind: str
+    session_id: str
+    body: Mapping[str, object]
+    timestamp: str
+    hash: str
+
+
+@dataclass(frozen=True)
+class EventHead:
+    seq: int
+    hash: str
+    events: int
+
+
+@dataclass(frozen=True)
+class RuntimeMemoryHit:
+    event_seq: int
+    session_id: str
+    excerpt: str
+    score: float
+
+
+class EventStore:
+    def __init__(self, database: Path | str):
+        self.database = Path(database).expanduser().resolve()
+
+    def _connect(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(self.database, timeout=30.0, isolation_level=None)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys=ON")
+        connection.execute("PRAGMA busy_timeout=30000")
+        return connection
+
+    def initialize(self) -> None:
+        self.database.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with self._connect() as connection:
+            connection.execute("PRAGMA journal_mode=WAL")
+            connection.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS runtime_events(
+                    seq INTEGER PRIMARY KEY,
+                    previous_hash TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    session_id TEXT NOT NULL,
+                    body TEXT NOT NULL,
+                    timestamp TEXT NOT NULL,
+                    hash TEXT NOT NULL UNIQUE
+                );
+                CREATE TABLE IF NOT EXISTS runtime_sessions(
+                    session_id TEXT PRIMARY KEY,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS runtime_session_links(
+                    source_session TEXT NOT NULL,
+                    target_session TEXT NOT NULL,
+                    event_seq INTEGER NOT NULL REFERENCES runtime_events(seq),
+                    PRIMARY KEY(source_session, target_session)
+                );
+                CREATE TABLE IF NOT EXISTS runtime_media(
+                    sha256 TEXT PRIMARY KEY,
+                    pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0,1)),
+                    updated_at TEXT NOT NULL,
+                    event_seq INTEGER REFERENCES runtime_events(seq)
+                );
+                CREATE VIRTUAL TABLE IF NOT EXISTS runtime_event_search USING fts5(
+                    event_seq UNINDEXED,
+                    session_id UNINDEXED,
+                    content,
+                    tokenize='unicode61'
+                );
+                CREATE TRIGGER IF NOT EXISTS runtime_events_no_update
+                BEFORE UPDATE ON runtime_events BEGIN
+                    SELECT RAISE(ABORT, 'RUNTIME_EVENTS_INSERT_ONLY');
+                END;
+                CREATE TRIGGER IF NOT EXISTS runtime_events_no_delete
+                BEFORE DELETE ON runtime_events BEGIN
+                    SELECT RAISE(ABORT, 'RUNTIME_EVENTS_INSERT_ONLY');
+                END;
+                """
+            )
+
+    @staticmethod
+    def _timestamp() -> str:
+        return datetime.now(timezone.utc).isoformat(timespec="microseconds")
+
+    @staticmethod
+    def _record(row: sqlite3.Row) -> EventRecord:
+        body = json.loads(row["body"])
+        if not isinstance(body, dict):
+            raise ValueError(f"EVENT_BODY_INVALID: {row['seq']}")
+        return EventRecord(
+            seq=row["seq"],
+            previous_hash=row["previous_hash"],
+            kind=row["kind"],
+            session_id=row["session_id"],
+            body=_freeze(body),
+            timestamp=row["timestamp"],
+            hash=row["hash"],
+        )
+
+    def _append_in_transaction(
+        self,
+        connection: sqlite3.Connection,
+        kind: str,
+        body: Mapping[str, object],
+        session_id: str,
+    ) -> EventRecord:
+        if not kind or not session_id:
+            raise ValueError("EVENT_KIND_AND_SESSION_REQUIRED")
+        normalized = _plain_body(body)
+        last = connection.execute(
+            "SELECT seq, hash FROM runtime_events ORDER BY seq DESC LIMIT 1"
+        ).fetchone()
+        seq = 0 if last is None else last["seq"] + 1
+        previous = ZERO_HASH if last is None else last["hash"]
+        timestamp = self._timestamp()
+        event_hash = canonical_event_hash(seq, previous, kind, session_id, normalized, timestamp)
+        connection.execute(
+            "INSERT OR IGNORE INTO runtime_sessions(session_id, created_at) VALUES(?,?)",
+            (session_id, timestamp),
+        )
+        connection.execute(
+            "INSERT INTO runtime_events VALUES(?,?,?,?,?,?,?)",
+            (seq, previous, kind, session_id, _canonical(normalized), timestamp, event_hash),
+        )
+        text = normalized.get("text")
+        if kind in _DIALOGUE_KINDS and isinstance(text, str) and text.strip():
+            connection.execute(
+                "INSERT INTO runtime_event_search(event_seq, session_id, content) VALUES(?,?,?)",
+                (seq, session_id, text.strip()),
+            )
+        return EventRecord(seq, previous, kind, session_id, _freeze(normalized), timestamp, event_hash)
+
+    def append(self, kind: str, body: Mapping[str, object], session_id: str) -> EventRecord:
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                record = self._append_in_transaction(connection, kind, body, session_id)
+            except Exception:
+                connection.rollback()
+                raise
+            connection.commit()
+            return record
+
+    def verify_chain(self) -> EventHead:
+        previous = ZERO_HASH
+        expected_seq = 0
+        with self._connect() as connection:
+            rows = connection.execute("SELECT * FROM runtime_events ORDER BY seq").fetchall()
+        for row in rows:
+            if row["seq"] != expected_seq or row["previous_hash"] != previous:
+                raise ValueError(f"CHAIN_LINK_MISMATCH: {expected_seq}")
+            try:
+                body = json.loads(row["body"])
+                calculated = canonical_event_hash(
+                    expected_seq,
+                    previous,
+                    row["kind"],
+                    row["session_id"],
+                    body,
+                    row["timestamp"],
+                )
+            except (TypeError, ValueError, json.JSONDecodeError) as exc:
+                raise ValueError(f"CHAIN_BODY_INVALID: {expected_seq}") from exc
+            if calculated != row["hash"]:
+                raise ValueError(f"CHAIN_HASH_MISMATCH: {expected_seq}")
+            previous = row["hash"]
+            expected_seq += 1
+        return EventHead(expected_seq - 1, previous, expected_seq)
+
+    def session_context(self, session_id: str, limit: int) -> list[EventRecord]:
+        if limit < 1:
+            return []
+        with self._connect() as connection:
+            sources = [
+                row[0]
+                for row in connection.execute(
+                    "SELECT source_session FROM runtime_session_links WHERE target_session=?",
+                    (session_id,),
+                )
+            ]
+            session_ids = [session_id, *sources]
+            placeholders = ",".join("?" for _ in session_ids)
+            rows = connection.execute(
+                f"SELECT * FROM runtime_events WHERE session_id IN ({placeholders}) "
+                "AND kind != 'session_link' ORDER BY seq DESC LIMIT ?",
+                (*session_ids, limit),
+            ).fetchall()
+        return [self._record(row) for row in reversed(rows)]
+
+    def search_runtime(self, query: str, limit: int) -> list[RuntimeMemoryHit]:
+        terms = re.findall(r"\w+", query, flags=re.UNICODE)[:12]
+        if not terms or limit < 1:
+            return []
+        expression = " AND ".join(f'"{term.replace(chr(34), chr(34) * 2)}"' for term in terms)
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT event_seq, session_id, content, bm25(runtime_event_search) AS rank "
+                "FROM runtime_event_search WHERE runtime_event_search MATCH ? "
+                "ORDER BY rank LIMIT ?",
+                (expression, min(limit, 100)),
+            ).fetchall()
+        return [
+            RuntimeMemoryHit(row["event_seq"], row["session_id"], row["content"], -float(row["rank"]))
+            for row in rows
+        ]
+
+    def link_sessions(self, source: str, target: str) -> EventRecord:
+        if not source or not target or source == target:
+            raise ValueError("INVALID_SESSION_LINK")
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                record = self._append_in_transaction(
+                    connection,
+                    "session_link",
+                    {"source": source, "target": target},
+                    target,
+                )
+                connection.execute(
+                    "INSERT INTO runtime_session_links VALUES(?,?,?)",
+                    (source, target, record.seq),
+                )
+            except Exception:
+                connection.rollback()
+                raise
+            connection.commit()
+            return record
+
+    def pin_media(self, sha256: str) -> EventRecord:
+        digest = sha256.lower()
+        if not _SHA256.fullmatch(digest):
+            raise ValueError("INVALID_SHA256")
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                record = self._append_in_transaction(
+                    connection,
+                    "media_pin",
+                    {"sha256": digest},
+                    "system:media",
+                )
+                connection.execute(
+                    "INSERT INTO runtime_media(sha256,pinned,updated_at,event_seq) VALUES(?,1,?,?) "
+                    "ON CONFLICT(sha256) DO UPDATE SET pinned=1, updated_at=excluded.updated_at, "
+                    "event_seq=excluded.event_seq",
+                    (digest, record.timestamp, record.seq),
+                )
+            except Exception:
+                connection.rollback()
+                raise
+            connection.commit()
+            return record
