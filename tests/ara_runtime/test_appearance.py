@@ -37,6 +37,7 @@ class HTTP:
         if url.endswith("/prompt"):
             self.prompts.append(json); return Response({"prompt_id": f"p{len(self.prompts)}"})
         if url.endswith("/interrupt"):
+            self.interrupt_payload = json
             self.interrupted += 1; return Response({})
         raise AssertionError(url)
 
@@ -108,6 +109,7 @@ def test_oom_is_retryable_and_cancel_interrupts_only_active_job(tmp_path):
     assert svc.status(job.job_id).state == "retryable"
     next_job = svc.submit(svc.propose(request(seed=2)))
     assert svc.cancel(next_job.job_id) is True and http.interrupted == 1
+    assert http.interrupt_payload == {"prompt_id": next_job.prompt_id}
     assert svc.cancel("unknown") is False
 
 

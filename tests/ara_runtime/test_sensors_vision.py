@@ -67,6 +67,22 @@ def test_cleanup_expires_old_raw_but_preserves_pins_and_refuses_symlinks(tmp_pat
     assert link.name in receipt.refused
 
 
+def test_symlinked_raw_directory_is_refused_without_touching_target(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    sentinel = outside / ("a" * 64 + ".png")
+    sentinel.write_bytes(PNG)
+    media = tmp_path / "media"
+    media.mkdir()
+    (media / "raw").symlink_to(outside, target_is_directory=True)
+    sensors = SensorService(media)
+    with pytest.raises(ValueError, match="MEDIA_ROOT_UNSAFE"):
+        sensors.accept_image(PNG, "image/png", "uploaded")
+    with pytest.raises(ValueError, match="MEDIA_ROOT_UNSAFE"):
+        sensors.cleanup(datetime.now(timezone.utc))
+    assert sentinel.exists()
+
+
 class Response:
     def __init__(self, payload): self.payload = payload
     def raise_for_status(self): return None

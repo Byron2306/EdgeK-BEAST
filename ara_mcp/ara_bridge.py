@@ -30,6 +30,7 @@ HISTORY_TURNS = int(C.E("ARA_HISTORY", "16"))
 MAX_TOKENS = int(C.E("ARA_MAX_TOKENS", "350"))
 OWNER = str(C.TELEGRAM_CHAT_ID)
 RUNTIME_URL = C.E("ARA_RUNTIME_URL", "http://127.0.0.1:8134")
+CLOUD_FALLBACK_ENABLED = C.E("ARA_CLOUD_FALLBACK_ENABLED", "false").lower() in {"1", "true", "yes", "on"}
 _runtime_client = None
 
 PERSONA = C.E("ARA_PERSONA", "") or """You are Ara, Byron's personal companion, chatting with him on Telegram.
@@ -174,6 +175,11 @@ def handle(update: dict):
             allow_appearance=True,
         )
         reply = str(result.get("reply") or "").strip()
+    except Exception as e:
+        log.warning("local runtime unavailable: %s", type(e).__name__)
+        if not CLOUD_FALLBACK_ENABLED:
+            return
+    else:
         if not reply:
             return
         if want_voice:
@@ -184,10 +190,13 @@ def handle(update: dict):
                 return
             except Exception as e:
                 log.error("local voice reply failed (%s); sending text", e)
-        send_text(reply)
+        try:
+            send_text(reply)
+        except Exception as e:
+            log.error("local reply delivery failed: %s", type(e).__name__)
         return
-    except Exception as e:
-        log.warning("local runtime unavailable; using configured cloud fallback: %s", e)
+
+    log.warning("using explicitly enabled cloud fallback")
 
     # Cloud fallback retains the pre-runtime rate and spend caps.
     if kind == "voice" and media_data:
@@ -242,8 +251,11 @@ def handle(update: dict):
 
 
 def main():
-    if not (C.TELEGRAM_TOKEN and C.XAI_KEY and OWNER):
-        log.error("missing TELEGRAM_BOT_TOKEN / XAI_API_KEY / TELEGRAM_CHAT_ID in %s", C.ENV_FILE)
+    if not (C.TELEGRAM_TOKEN and OWNER):
+        log.error("missing TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID in %s", C.ENV_FILE)
+        sys.exit(2)
+    if CLOUD_FALLBACK_ENABLED and not C.XAI_KEY:
+        log.error("ARA_CLOUD_FALLBACK_ENABLED requires XAI_API_KEY in %s", C.ENV_FILE)
         sys.exit(2)
     try:
         C.tg("deleteWebhook", json={"drop_pending_updates": False})

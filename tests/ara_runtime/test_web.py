@@ -52,6 +52,17 @@ def test_text_voice_and_camera_turns_decode_bounded_base64():
     assert image.json()["observation"].startswith("A desk")
 
 
+def test_loopback_runtime_accepts_owner_scoped_telegram_session():
+    controller, web = client()
+    response = web.post("/api/turn", json={
+        "session_id": "telegram:42",
+        "request_id": "telegram-1",
+        "text": "hello",
+    })
+    assert response.status_code == 200
+    assert controller.requests[-1].channel == "telegram"
+
+
 def test_json_base64_and_text_limits_are_rejected_before_decode():
     _, web = client()
     assert web.post("/api/turn", content=b"{" + b"x" * (46 * 1024 * 1024), headers={"content-type": "application/json"}).status_code == 413

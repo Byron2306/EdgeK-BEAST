@@ -59,6 +59,7 @@ def test_bridge_ignores_non_owner_before_runtime(monkeypatch):
 
 def test_cloud_caps_remain_only_on_runtime_fallback(monkeypatch):
     bridge = importlib.import_module("ara_mcp.ara_bridge")
+    monkeypatch.setattr(bridge, "CLOUD_FALLBACK_ENABLED", True)
     class Down:
         def turn(self, *args, **kwargs): raise RuntimeError("down")
     sent = []
@@ -72,6 +73,28 @@ def test_cloud_caps_remain_only_on_runtime_fallback(monkeypatch):
     monkeypatch.setattr(bridge, "chat", lambda *a, **k: (_ for _ in ()).throw(AssertionError("cap bypassed")))
     bridge.handle({"update_id": 9, "message": {"chat": {"id": 42}, "text": "hello"}})
     assert sent and "hourly cap" in sent[0]
+
+
+def test_runtime_failure_does_not_use_cloud_without_explicit_opt_in(monkeypatch):
+    bridge = importlib.import_module("ara_mcp.ara_bridge")
+    class Down:
+        def turn(self, *args, **kwargs): raise RuntimeError("down")
+    cloud = []
+    monkeypatch.setattr(bridge, "OWNER", "42")
+    monkeypatch.setattr(bridge, "CLOUD_FALLBACK_ENABLED", False)
+    monkeypatch.setattr(bridge, "runtime_client", lambda: Down())
+    monkeypatch.setattr(bridge.C, "log_message", lambda *a, **k: None)
+    monkeypatch.setattr(bridge, "chat", lambda *a, **k: cloud.append(True))
+    bridge.handle({"update_id": 10, "message": {"chat": {"id": 42}, "text": "private"}})
+    assert cloud == []
+
+
+def test_non_owner_media_is_not_downloaded(monkeypatch):
+    bridge = importlib.import_module("ara_mcp.ara_bridge")
+    monkeypatch.setattr(bridge, "OWNER", "42")
+    monkeypatch.setattr(bridge.C, "log_message", lambda *a, **k: None)
+    monkeypatch.setattr(bridge.C, "tg_download", lambda *_: (_ for _ in ()).throw(AssertionError("downloaded")))
+    bridge.handle({"update_id": 11, "message": {"chat": {"id": 99}, "voice": {"file_id": "secret"}}})
 
 
 def test_bridge_remains_only_poller_and_mcp_tools_are_explicit():

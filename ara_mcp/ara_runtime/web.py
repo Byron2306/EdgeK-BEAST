@@ -136,14 +136,20 @@ def create_app(controller) -> Starlette:
                 raise ValueError("USER_TEXT_TOO_LONG")
             session = body.get("session_id")
             request_id = body.get("request_id")
-            if not isinstance(session, str) or not session.startswith("local:") or not isinstance(request_id, str):
+            if not isinstance(session, str) or not isinstance(request_id, str):
+                raise ValueError("INVALID_SESSION_OR_REQUEST")
+            if session.startswith("local:"):
+                channel = "local"
+            elif session.startswith("telegram:"):
+                channel = "telegram"
+            else:
                 raise ValueError("INVALID_SESSION_OR_REQUEST")
             result = await run_in_threadpool(
                 controller.turn,
                 TurnRequest(
                     request_id=request_id,
                     session_id=session,
-                    channel="local",
+                    channel=channel,
                     text=text,
                     audio=_media(body.get("audio"), MAX_AUDIO),
                     image=_media(body.get("image"), MAX_IMAGE),
