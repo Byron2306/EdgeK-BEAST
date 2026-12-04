@@ -1,0 +1,123 @@
+{
+  "campaign": "ARA_UNIFIED_RUNTIME_R1",
+  "accepted_at": "2026-12-05T00:11:00+02:00",
+  "runtime_commit": "5a5cce01b9c2f8c41636ea1dd89568879ce4bd69",
+  "local_url": "http://127.0.0.1:8134",
+  "identity": {
+    "name": "Ara",
+    "head": "9aa8c8ae9afa69dca91cfe753d98d393c3ec758457d7d6c159e0df4c2636036d",
+    "events": 1,
+    "source_manifest_sha256": "6c7a72383696cb5da339bef1d18f1fe80a6186d5347637da66debf3914332ea5",
+    "ledger_sha256": "975a480f1aa77cea87c0f87b9c8123ad10edf579bfdbb032ed6e9d6c0b5afea2",
+    "authority": "NONE",
+    "GEN14_INTERLOCK": "KEEP_CLOSED"
+  },
+  "runtime_chain": {
+    "head": "e8515ca4aea5f2767a5a24165975d979cb2fe4f28f853d5d6c56fe0ca7d5e136",
+    "events": 92,
+    "last_sequence": 91,
+    "verified_after_restart": true,
+    "pre_restart_head": "e280dbc2ea61a0edb7631af2f8699fab2f7fb5e8074456f914c487e75cceb051",
+    "continuity_preserved": true
+  },
+  "imported_memory": {
+    "query_only_verified": true,
+    "policy_admission": "INDEX only",
+    "protecta_sha256": "96167d153d92c8fe4f73255039a4a906d569fec9f69c9370bcc4c090e791a8f7",
+    "graph_sha256": "44e22ab38b773c9faf67b3b4c31dd2a516fdd36bea86b7e74fa74d61da965b5d",
+    "vector_windows_sha256": "4c08c3d7c8600f2f969ff6ca9d87f3e6ebb8bb65b6378be3a7463bcc70d95e46",
+    "vectors_sha256": "d56efde27fb0bb6ed45cd02b38d4549be74b13d8a84a05db242c30492026a221",
+    "source_hashes_unchanged": true
+  },
+  "models": {
+    "conversation": {
+      "name": "lilith-stheno:8b",
+      "digest": "6b5e687f7ab37eb6a5635ad97eaa4b4b102ce5a1b6318528791a86b1bf2dd7ac"
+    },
+    "vision": {
+      "name": "qwen2.5vl:3b",
+      "digest": "fb90415cde1ef08aa669ae74b082d49b158729b6db1ab183c941417d507e71a1"
+    },
+    "comfy": {
+      "vae": {
+        "name": "qwen_image_vae.safetensors",
+        "sha256": "a70580f0213e67967ee9c95f05bb400e8fb08307e017a924bf3441223e023d1f"
+      },
+      "unet": {
+        "name": "nudeFashionV1Krea2_v10_full_bf16.safetensors",
+        "sha256": "a9e2a105cd4e4db58cf7d913c68e34d148cf08562242ce19a93ab8c3d085fc6e"
+      },
+      "clip": {
+        "name": "qwen3vl_4b_fp8_scaled.safetensors",
+        "sha256": "54bd5144df0bbc25dd6ccadfcb826b521445a1b06ae5a42570bdd2974ca87094"
+      }
+    }
+  },
+  "sensors": {
+    "audio": {
+      "provenance": "recorded",
+      "sha256": "c5212651467de6faa492a9e4df2191492cab8fc8a09cfbd58c19cbfcae4a82a8",
+      "event_hash": "63215a26624e4833396677229ecbd05c70192d0c349c774c2d550dfc78814525"
+    },
+    "camera": {
+      "provenance": "live_capture",
+      "frame_sha256": "8078912e682465748c1126ab7ddd6a9ccf41d8f54a8e86ec4c477ccf52af36df",
+      "receipt_event_hash": "c82e0d09f1d04e207ed7610f8e32d4c60f398bbf7910ab23a7977267e147858c",
+      "vision_event_hash": "cef34cb14eaaf4ed8ad334e0a1e66367aa7d6aba6813c7aec69d961f6f9cd5c4"
+    },
+    "raw_retention_days": 7,
+    "background_capture": false
+  },
+  "voice": {
+    "backend": "local:jane",
+    "mime": "audio/wav",
+    "spoken_response_verified": true
+  },
+  "appearance": {
+    "canonical": false,
+    "state": "completed",
+    "dimensions": [640, 960],
+    "steps": 8,
+    "seed": 20261205,
+    "workflow_sha256": "9e79de1514b17520a6a5805ede18c2d30478d321e92e3c3614da94d0b7680d66",
+    "compiled_prompt_sha256": "6c1ebb02257b647a9e0f851035e939c3e499b66aa37803670a1db27d41569cdf",
+    "request_sha256": "48ef7f97c2b64f7674b7addb405cadb1e41e4bc7bb935a89949c40ee50db1f06",
+    "reference_asset": "portrait-cream",
+    "reference_sha256": "1a1dc19541176c8dc8caf8d8750e6eb420cc1bea91a3a65e093fdccc967686a1",
+    "output_name": "ARA_RUNTIME_00002_.png",
+    "output_sha256": "b57e07d585ce7ef8eb7a2945eb52b74b1382968ea42e7151a52473371a01a687",
+    "output_under_comfy_root": true,
+    "comfy_prompt_id": "8f7d079f-3396-4035-88fb-565280390746",
+    "initial_oom_classified_retryable": true
+  },
+  "services": {
+    "ara-runtime.service": "active",
+    "ara-bridge.service": "active",
+    "ara-mcp.service": "active",
+    "ara-tts.service": "active",
+    "restarted_for_acceptance": [
+      "ara-runtime.service",
+      "ara-bridge.service",
+      "ara-mcp.service"
+    ],
+    "unrelated_services_restarted": false,
+    "sole_telegram_poller_verified": true
+  },
+  "health": {
+    "ok": true,
+    "identity_usable": true,
+    "event_chain_usable": true
+  },
+  "tests": {
+    "suite": "tests/ara_runtime",
+    "passed": 67,
+    "failed": 0,
+    "production_import_smoke": true
+  },
+  "acceptance_requests": {
+    "final-text-20261205-2": 1,
+    "final-asr-20261205-1": 1,
+    "final-camera-20261205-1": 1
+  },
+  "private_payloads_included": false
+}
