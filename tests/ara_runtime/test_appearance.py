@@ -3,11 +3,21 @@ from pathlib import Path
 
 import pytest
 
-from ara_mcp.ara_runtime.appearance import AppearanceRequest, AppearanceService
+from ara_mcp.ara_runtime.appearance import (
+    DEFAULT_REFERENCE,
+    DEFAULT_REFERENCE_SHA256,
+    AppearanceRequest,
+    AppearanceService,
+)
 
 
 CLASSES = {"VAELoader", "UNETLoader", "CLIPLoader", "EmptyLatentImage", "CLIPTextEncode", "KSampler", "VAEDecode", "SaveImage", "LoadImage", "IPAdapterUnifiedLoader", "IPAdapter"}
 REF_BYTES = b"verified ara reference"
+
+
+def test_default_reference_is_verified_portrait_cream():
+    assert DEFAULT_REFERENCE == "ara_portrait_cream_1a1dc19541176c48.webp"
+    assert DEFAULT_REFERENCE_SHA256 == "1a1dc19541176c8dc8caf8d8750e6eb420cc1bea91a3a65e093fdccc967686a1"
 
 
 class Response:

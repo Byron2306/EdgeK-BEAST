@@ -22,8 +22,8 @@ MODEL_FILES = {
     "checkpoints/nudeFashionV1Krea2_v10_full_bf16.safetensors": "a9e2a105cd4e4db58cf7d913c68e34d148cf08562242ce19a93ab8c3d085fc6e",
     "text_encoders/qwen3vl_4b_fp8_scaled.safetensors": "54bd5144df0bbc25dd6ccadfcb826b521445a1b06ae5a42570bdd2974ca87094",
 }
-DEFAULT_REFERENCE = "ara_reference_d861382d33671c48.jpeg"
-DEFAULT_REFERENCE_SHA256 = "d861382d33671c4829ccf8e3adc245474f2d86f333108edb59469b1a85c99815"
+DEFAULT_REFERENCE = "ara_portrait_cream_1a1dc19541176c48.webp"
+DEFAULT_REFERENCE_SHA256 = "1a1dc19541176c8dc8caf8d8750e6eb420cc1bea91a3a65e093fdccc967686a1"
 
 
 def _canonical(value: object) -> str:
