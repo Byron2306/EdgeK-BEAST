@@ -24,6 +24,22 @@ def _digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def _encode_native_query(native: object, prefix: str, query: str) -> np.ndarray:
+    """Encode one query using the current Transformers tokenizer API."""
+    import torch
+
+    features = native.tokenizer(
+        prefix + query,
+        return_tensors="pt",
+        truncation=True,
+        max_length=512,
+    )
+    with torch.inference_mode():
+        hidden = native.model(**features).last_hidden_state[:, 0]
+        vector = torch.nn.functional.normalize(hidden, p=2, dim=1)
+    return vector.cpu().numpy().copy()[0]
+
+
 def _verify_manifest(root: Path) -> None:
     manifest = root / "SOURCE.sha256"
     if not manifest.exists():
@@ -189,8 +205,7 @@ class HistoricalMemory:
         native = module.Encoder(model_path)
 
         def encode(query: str) -> np.ndarray:
-            ids = native.tokenize(module.PREFIX + query)[: native.budget]
-            return native.encode([ids])[0]
+            return _encode_native_query(native, module.PREFIX, query)
 
         return encode
 
