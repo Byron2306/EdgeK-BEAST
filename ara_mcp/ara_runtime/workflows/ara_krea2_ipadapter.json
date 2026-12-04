@@ -1,0 +1,14 @@
+{
+  "1": {"inputs": {"vae_name": "qwen_image_vae.safetensors"}, "class_type": "VAELoader"},
+  "2": {"inputs": {"unet_name": "nudeFashionV1Krea2_v10_full_bf16.safetensors", "weight_dtype": "default"}, "class_type": "UNETLoader"},
+  "3": {"inputs": {"clip_name": "qwen3vl_4b_fp8_scaled.safetensors", "type": "krea2", "device": "default"}, "class_type": "CLIPLoader"},
+  "4": {"inputs": {"width": 832, "height": 1216, "batch_size": 1}, "class_type": "EmptyLatentImage"},
+  "5": {"inputs": {"text": "__POSITIVE__", "clip": ["3", 0]}, "class_type": "CLIPTextEncode"},
+  "6": {"inputs": {"text": "low quality, blurry, distorted anatomy, extra limbs, extra fingers, malformed hands, duplicate person, text, watermark", "clip": ["3", 0]}, "class_type": "CLIPTextEncode"},
+  "7": {"inputs": {"seed": 0, "steps": 10, "cfg": 1.0, "sampler_name": "euler", "scheduler": "simple", "denoise": 1.0, "model": ["12", 0], "positive": ["5", 0], "negative": ["6", 0], "latent_image": ["4", 0]}, "class_type": "KSampler"},
+  "8": {"inputs": {"samples": ["7", 0], "vae": ["1", 0]}, "class_type": "VAEDecode"},
+  "9": {"inputs": {"filename_prefix": "ARA_RUNTIME", "images": ["8", 0]}, "class_type": "SaveImage"},
+  "10": {"inputs": {"image": "__ARA_REFERENCE__"}, "class_type": "LoadImage"},
+  "11": {"inputs": {"preset": "PLUS (high strength)", "model": ["2", 0]}, "class_type": "IPAdapterUnifiedLoader"},
+  "12": {"inputs": {"weight": 0.45, "start_at": 0.0, "end_at": 1.0, "weight_type": "prompt is more important", "model": ["11", 0], "ipadapter": ["11", 1], "image": ["10", 0], "attn_mask": ["10", 1]}, "class_type": "IPAdapter"}
+}
