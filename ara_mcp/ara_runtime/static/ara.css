@@ -1,0 +1,20 @@
+:root { color-scheme: dark; font-family: Inter, ui-sans-serif, system-ui; background:#090c12; color:#edf1f7; }
+* { box-sizing:border-box; }
+body { margin:0; background:radial-gradient(circle at 70% 0,#252037 0,transparent 42%),#090c12; min-height:100vh; }
+main { width:min(920px,100%); margin:auto; padding:32px 20px; }
+header { display:flex; justify-content:space-between; gap:24px; align-items:flex-end; border-bottom:1px solid #303541; padding-bottom:24px; }
+h1 { font:500 54px/1 Georgia,serif; margin:4px 0; } p { color:#aeb7c6; }
+.eyebrow { color:#c6a6ff; text-transform:uppercase; letter-spacing:.15em; font-size:12px; }
+#capabilities { display:flex; flex-wrap:wrap; gap:7px; justify-content:flex-end; }
+#capabilities span { border:1px solid #465063; border-radius:99px; padding:6px 10px; font-size:12px; }
+#transcript { min-height:48vh; padding:24px 0; display:flex; flex-direction:column; gap:12px; }
+article { max-width:78%; padding:12px 15px; border-radius:16px; white-space:pre-wrap; }
+article.you { align-self:flex-end; background:#6c4cb0; } article.ara { background:#1d2430; } article.evidence { color:#aeb7c6; border:1px solid #333d4d; font-size:13px; }
+article.error { background:#5c2630; }
+#composer { position:sticky; bottom:16px; background:#121721eF; border:1px solid #343c4a; border-radius:18px; padding:12px; backdrop-filter:blur(14px); }
+textarea { width:100%; resize:vertical; min-height:72px; border:0; background:transparent; color:inherit; padding:8px; font:inherit; outline:0; }
+.controls { display:flex; flex-wrap:wrap; align-items:center; gap:9px; }
+button { border:0; border-radius:99px; padding:9px 14px; cursor:pointer; background:#d2b9ff; color:#16101f; font-weight:600; }
+label { font-size:13px; color:#bdc6d4; } video { width:100%; max-height:280px; margin-top:12px; border-radius:12px; }
+#render-card { border:1px solid #574975; border-radius:14px; padding:14px; }
+@media(max-width:640px){ header{align-items:flex-start;flex-direction:column} #capabilities{justify-content:flex-start} article{max-width:92%} }

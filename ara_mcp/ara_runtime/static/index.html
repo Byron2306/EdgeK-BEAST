@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Ara · local runtime</title>
+  <link rel="stylesheet" href="/static/ara.css">
+</head>
+<body>
+  <main>
+    <header>
+      <div><span class="eyebrow">Local processing</span><h1>Ara</h1><p>Verified identity · explicit senses · protected memory</p></div>
+      <div id="capabilities"><span>Identity</span><span>Memory</span><span>Vision</span><span>Voice</span><span>Comfy</span></div>
+    </header>
+    <section id="transcript" aria-live="polite"></section>
+    <section id="render-card" hidden><h2>Non-canonical appearance candidate</h2><p id="render-status"></p><button id="cancel-render">Cancel render</button></section>
+    <form id="composer">
+      <textarea id="text" maxlength="4000" placeholder="Talk with Ara…"></textarea>
+      <div class="controls">
+        <button type="button" id="talk">Push to talk</button>
+        <button type="button" id="camera">Camera snapshot</button>
+        <label><input id="speak" type="checkbox" checked> Speak reply</label>
+        <label><input id="appearance" type="checkbox"> Let Ara propose her look</label>
+        <button type="submit">Send</button>
+      </div>
+      <video id="preview" playsinline muted hidden></video>
+    </form>
+  </main>
+  <script src="/static/ara.js"></script>
+</body>
+</html>
