@@ -9,6 +9,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from time import monotonic, sleep
 from types import MappingProxyType
 from typing import Mapping
 
@@ -16,6 +17,7 @@ from typing import Mapping
 ZERO_HASH = "0" * 64
 _DIALOGUE_KINDS = ("user_message", "assistant_message")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
+_SQLITE_BUSY_TIMEOUT_S = 30.0
 
 
 def _canonical(value: object) -> str:
@@ -88,16 +90,24 @@ class EventStore:
         self.database = Path(database).expanduser().resolve()
 
     def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self.database, timeout=30.0, isolation_level=None)
+        connection = sqlite3.connect(self.database, timeout=_SQLITE_BUSY_TIMEOUT_S, isolation_level=None)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys=ON")
-        connection.execute("PRAGMA busy_timeout=30000")
         return connection
 
     def initialize(self) -> None:
         self.database.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         with self._connect() as connection:
-            connection.execute("PRAGMA journal_mode=WAL")
+            deadline = monotonic() + _SQLITE_BUSY_TIMEOUT_S
+            while True:
+                try:
+                    connection.execute("PRAGMA journal_mode=WAL")
+                    break
+                except sqlite3.OperationalError as exc:
+                    if exc.sqlite_errorcode != sqlite3.SQLITE_BUSY or monotonic() >= deadline:
+                        raise
+                    # Competing journal-mode changes can return SQLITE_BUSY immediately.
+                    sleep(0.01)
             connection.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS runtime_events(
@@ -206,6 +216,53 @@ class EventStore:
                 raise
             connection.commit()
             return record
+
+    def append_external_turn_once(
+        self,
+        session_id: str,
+        request_id: str,
+        user_text: str,
+        reply: str,
+        *,
+        source: str,
+        model: str = "",
+        provenance: Mapping[str, object] | None = None,
+    ) -> tuple[EventRecord, bool]:
+        """Return the completed event and whether this call appended the exchange."""
+        if not session_id or not request_id or not source or not reply.strip():
+            raise ValueError("INVALID_EXTERNAL_TURN")
+        metadata = {
+            "request_id": request_id,
+            "source": source,
+            "provenance": {**(provenance or {}), "model": model, "source": source},
+        }
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            existing = connection.execute(
+                "SELECT * FROM runtime_events WHERE kind='turn_completed' "
+                "AND json_extract(body, '$.request_id')=? "
+                "AND coalesce(json_extract(body, '$.source'), json_extract(body, '$.provenance.source'))=? "
+                "ORDER BY seq LIMIT 1",
+                (request_id, source),
+            ).fetchone()
+            if existing is not None:
+                return self._record(existing), False
+
+            self._append_in_transaction(
+                connection, "turn_received",
+                {**metadata, "channel": session_id.split(":", 1)[0], "external": True}, session_id,
+            )
+            if user_text.strip():
+                self._append_in_transaction(
+                    connection, "user_message", {**metadata, "text": user_text}, session_id,
+                )
+            self._append_in_transaction(
+                connection, "assistant_message", {**metadata, "text": reply, "model": model}, session_id,
+            )
+            completed = self._append_in_transaction(
+                connection, "turn_completed", {**metadata, "reply": reply, "degraded": []}, session_id,
+            )
+            return completed, True
 
     def verify_chain(self) -> EventHead:
         previous = ZERO_HASH
