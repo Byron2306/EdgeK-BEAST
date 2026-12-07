@@ -14,7 +14,7 @@ from typing import Mapping
 
 
 ZERO_HASH = "0" * 64
-_DIALOGUE_KINDS = frozenset({"user_message", "assistant_message"})
+_DIALOGUE_KINDS = ("user_message", "assistant_message")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -119,6 +119,8 @@ class EventStore:
                     event_seq INTEGER NOT NULL REFERENCES runtime_events(seq),
                     PRIMARY KEY(source_session, target_session)
                 );
+                CREATE INDEX IF NOT EXISTS runtime_session_links_target_idx
+                    ON runtime_session_links(target_session, source_session);
                 CREATE TABLE IF NOT EXISTS runtime_media(
                     sha256 TEXT PRIMARY KEY,
                     pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0,1)),
@@ -251,17 +253,64 @@ class EventStore:
             ).fetchall()
         return [self._record(row) for row in reversed(rows)]
 
-    def search_runtime(self, query: str, limit: int) -> list[RuntimeMemoryHit]:
+    @staticmethod
+    def _linked_sessions(connection: sqlite3.Connection, target: str) -> tuple[str, ...]:
+        sessions = []
+        visited: set[str] = set()
+        pending = [target]
+        while pending:
+            session_id = pending.pop()
+            if session_id in visited:
+                continue
+            visited.add(session_id)
+            sessions.append(session_id)
+            pending.extend(
+                row[0] for row in connection.execute(
+                    "SELECT source_session FROM runtime_session_links WHERE target_session=? "
+                    "ORDER BY source_session DESC",
+                    (session_id,),
+                )
+            )
+        return tuple(sessions)
+
+    def linked_sessions(self, target: str) -> tuple[str, ...]:
+        """Return a target and every source linked to it transitively."""
+        with self._connect() as connection:
+            connection.execute("BEGIN")
+            return self._linked_sessions(connection, target)
+
+    def dialogue_context(self, target: str, limit: int) -> list[EventRecord]:
+        """Return the latest linked dialogue in chronological event order."""
+        if limit < 1:
+            return []
+        with self._connect() as connection:
+            connection.execute("BEGIN")
+            session_ids = self._linked_sessions(connection, target)
+            placeholders = ",".join("?" for _ in session_ids)
+            rows = connection.execute(
+                f"SELECT * FROM runtime_events WHERE session_id IN ({placeholders}) "
+                "AND kind IN (?,?) ORDER BY seq DESC LIMIT ?",
+                (*session_ids, *_DIALOGUE_KINDS, limit),
+            ).fetchall()
+        return [self._record(row) for row in reversed(rows)]
+
+    def search_runtime(
+        self, query: str, limit: int, session_ids: tuple[str, ...] | None = None,
+    ) -> list[RuntimeMemoryHit]:
         terms = re.findall(r"\w+", query, flags=re.UNICODE)[:12]
-        if not terms or limit < 1:
+        if not terms or limit < 1 or session_ids == ():
             return []
         expression = " AND ".join(f'"{term.replace(chr(34), chr(34) * 2)}"' for term in terms)
+        predicate = ""
+        if session_ids is not None:
+            placeholders = ",".join("?" for _ in session_ids)
+            predicate = f"AND session_id IN ({placeholders}) "
         with self._connect() as connection:
             rows = connection.execute(
                 "SELECT event_seq, session_id, content, bm25(runtime_event_search) AS rank "
                 "FROM runtime_event_search WHERE runtime_event_search MATCH ? "
-                "ORDER BY rank LIMIT ?",
-                (expression, min(limit, 100)),
+                f"{predicate}ORDER BY rank LIMIT ?",
+                (expression, *(session_ids or ()), min(limit, 100)),
             ).fetchall()
         return [
             RuntimeMemoryHit(row["event_seq"], row["session_id"], row["content"], -float(row["rank"]))
@@ -273,21 +322,25 @@ class EventStore:
             raise ValueError("INVALID_SESSION_LINK")
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
-            try:
-                record = self._append_in_transaction(
-                    connection,
-                    "session_link",
-                    {"source": source, "target": target},
-                    target,
-                )
-                connection.execute(
-                    "INSERT INTO runtime_session_links VALUES(?,?,?)",
-                    (source, target, record.seq),
-                )
-            except Exception:
-                connection.rollback()
-                raise
-            connection.commit()
+            existing = connection.execute(
+                "SELECT events.* FROM runtime_session_links AS links "
+                "JOIN runtime_events AS events ON events.seq=links.event_seq "
+                "WHERE links.source_session=? AND links.target_session=?",
+                (source, target),
+            ).fetchone()
+            if existing is not None:
+                return self._record(existing)
+
+            record = self._append_in_transaction(
+                connection,
+                "session_link",
+                {"source": source, "target": target},
+                target,
+            )
+            connection.execute(
+                "INSERT INTO runtime_session_links VALUES(?,?,?)",
+                (source, target, record.seq),
+            )
             return record
 
     def pin_media(self, sha256: str) -> EventRecord:

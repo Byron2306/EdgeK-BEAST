@@ -308,7 +308,9 @@ class MemoryService:
         self.historical = historical
         self.events = events
 
-    def retrieve(self, query: str, session_id: str, limit: int = 6) -> MemoryContext:
+    def retrieve(
+        self, query: str, session_id: str, limit: int = 6, scope_session: str | None = None,
+    ) -> MemoryContext:
         normalized = " ".join(re.findall(
             r"\w+", query.casefold()
         ))
@@ -335,7 +337,13 @@ class MemoryService:
         if normalized in greetings or normalized in identity_queries:
             return MemoryContext((), 0)
 
-        historical = self.historical.retrieve(query, min(limit, 6))
+        result_limit = min(limit, 6)
+        historical = self.historical.retrieve(query, result_limit)
+        if scope_session is None:
+            runtime_hits = self.events.search_runtime(query, result_limit)
+        else:
+            session_ids = self.events.linked_sessions(scope_session)
+            runtime_hits = self.events.search_runtime(query, result_limit, session_ids=session_ids)
         runtime = [
             MemoryHit(
                 memory_id=f"runtime:{hit.event_seq}",
@@ -348,9 +356,9 @@ class MemoryService:
                 score=hit.score,
                 retrieval_lanes=("runtime_fts",),
             )
-            for hit in self.events.search_runtime(query, min(limit, 6))
+            for hit in runtime_hits
         ]
-        merged = sorted([*historical, *runtime], key=lambda hit: (-hit.score, hit.memory_id))[: min(limit, 6)]
+        merged = sorted([*historical, *runtime], key=lambda hit: (-hit.score, hit.memory_id))[:result_limit]
         labeled: list[MemoryHit] = []
         total = 0
         for hit in merged:
