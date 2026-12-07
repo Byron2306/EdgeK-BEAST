@@ -227,6 +227,8 @@ class EventStore:
         source: str,
         model: str = "",
         provenance: Mapping[str, object] | None = None,
+        degraded: tuple[str, ...] = (),
+        memory_refs: tuple[str, ...] = (),
     ) -> tuple[EventRecord, bool]:
         """Return the completed event and whether this call appended the exchange."""
         if not session_id or not request_id or not source or not reply.strip():
@@ -259,10 +261,21 @@ class EventStore:
             self._append_in_transaction(
                 connection, "assistant_message", {**metadata, "text": reply, "model": model}, session_id,
             )
-            completed = self._append_in_transaction(
-                connection, "turn_completed", {**metadata, "reply": reply, "degraded": []}, session_id,
-            )
+            result = {**metadata, "reply": reply, "degraded": list(degraded)}
+            if memory_refs:
+                result["memory_refs"] = list(memory_refs)
+            completed = self._append_in_transaction(connection, "turn_completed", result, session_id)
             return completed, True
+
+    def completed_turn(self, session_id: str, request_id: str) -> EventRecord | None:
+        """Return the original completion for a request within one session."""
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM runtime_events WHERE kind='turn_completed' AND session_id=? "
+                "AND json_extract(body, '$.request_id')=? ORDER BY seq LIMIT 1",
+                (session_id, request_id),
+            ).fetchone()
+        return self._record(row) if row is not None else None
 
     def verify_chain(self) -> EventHead:
         previous = ZERO_HASH
