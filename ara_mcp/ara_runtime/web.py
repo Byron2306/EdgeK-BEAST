@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import binascii
 import re
 import uuid
@@ -14,12 +15,16 @@ from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
-from starlette.responses import FileResponse, JSONResponse
+from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from .controller import TurnRequest
 
+
+PORTRAIT_SHA256 = (
+    "1a1dc19541176c8dc8caf8d8750e6eb420cc1bea91a3a65e093fdccc967686a1"
+)
 
 MAX_JSON = 46 * 1024 * 1024
 MAX_AUDIO = 20 * 1024 * 1024
@@ -95,6 +100,19 @@ def _media(value: object, limit: int) -> tuple[bytes, str, str] | None:
     return data, value["mime"], value["source"]
 
 
+def _dialogue(value) -> tuple:
+    if value is None:
+        return ()
+    if not isinstance(value, list) or len(value) > 40:
+        raise ValueError("INVALID_RECENT_DIALOGUE")
+    out = []
+    for item in value:
+        if not isinstance(item, dict) or set(item) != {"role", "content"}:
+            raise ValueError("INVALID_RECENT_DIALOGUE")
+        out.append((item["role"], item["content"]))
+    return tuple(out)
+
+
 def _error(exc: Exception) -> JSONResponse:
     if isinstance(exc, OverflowError):
         return JSONResponse({"error": str(exc)}, status_code=413)
@@ -122,33 +140,78 @@ def create_app(controller) -> Starlette:
         }
         return JSONResponse(payload, status_code=200 if value.ok else 503)
 
+    async def portrait(_: Request):
+        try:
+            await run_in_threadpool(controller.identity.verify)
+
+            path = (
+                controller.identity.root
+                / "forma"
+                / "portrait-cream.jpg"
+            )
+
+            if path.is_symlink() or not path.is_file():
+                raise ValueError("PORTRAIT_UNAVAILABLE")
+
+            data = path.read_bytes()
+
+            if hashlib.sha256(data).hexdigest() != PORTRAIT_SHA256:
+                raise ValueError("PORTRAIT_HASH_MISMATCH")
+
+            return Response(
+                data,
+                media_type="image/jpeg",
+                headers={
+                    "Cache-Control": "no-store",
+                    "X-Content-Type-Options": "nosniff",
+                    "X-Ara-Portrait-SHA256": PORTRAIT_SHA256,
+                },
+            )
+        except Exception:
+            return JSONResponse(
+                {"error": "VERIFIED_PORTRAIT_UNAVAILABLE"},
+                status_code=503,
+            )
+
     async def new_session(_: Request):
         return JSONResponse({"session_id": f"local:{uuid.uuid4().hex}"})
 
     async def turn(request: Request):
         try:
             body = await _body(request)
-            allowed = {"request_id", "session_id", "text", "audio", "image", "speak", "allow_appearance"}
+            allowed = {"request_id", "session_id", "text", "audio", "image", "speak", "allow_appearance", "presentation_persona", "recent_dialogue"}
             if not set(body) <= allowed:
                 raise ValueError("UNKNOWN_TURN_FIELD")
             text = body.get("text", "")
             if not isinstance(text, str) or len(text) > 4000:
                 raise ValueError("USER_TEXT_TOO_LONG")
+            persona = body.get("presentation_persona")
+            if persona is not None and (not isinstance(persona, str) or len(persona) > 8000):
+                raise ValueError("INVALID_PRESENTATION_PERSONA")
+            dialogue = _dialogue(body.get("recent_dialogue"))
             session = body.get("session_id")
             request_id = body.get("request_id")
-            if not isinstance(session, str) or not session.startswith("local:") or not isinstance(request_id, str):
+            if not isinstance(session, str) or not isinstance(request_id, str):
+                raise ValueError("INVALID_SESSION_OR_REQUEST")
+            if session.startswith("local:"):
+                channel = "local"
+            elif session.startswith("telegram:"):
+                channel = "telegram"
+            else:
                 raise ValueError("INVALID_SESSION_OR_REQUEST")
             result = await run_in_threadpool(
                 controller.turn,
                 TurnRequest(
                     request_id=request_id,
                     session_id=session,
-                    channel="local",
+                    channel=channel,
                     text=text,
                     audio=_media(body.get("audio"), MAX_AUDIO),
                     image=_media(body.get("image"), MAX_IMAGE),
                     speak=bool(body.get("speak", False)),
                     allow_appearance=bool(body.get("allow_appearance", False)),
+                    presentation_persona=persona,
+                    recent_dialogue=dialogue,
                 ),
             )
             payload = {
@@ -164,6 +227,29 @@ def create_app(controller) -> Starlette:
                 "speech": _jsonable(getattr(result, "speech", None)),
             }
             return JSONResponse(payload)
+        except Exception as exc:
+            return _error(exc)
+
+    async def recall(request: Request):
+        try:
+            body = await _body(request)
+            if not set(body) <= {"session_id", "query", "limit"} or not isinstance(body.get("session_id"), str):
+                raise ValueError("INVALID_RECALL")
+            context = await run_in_threadpool(controller.recall, body.get("query"), body["session_id"], int(body.get("limit", 5)))
+            return JSONResponse({"hits": [{"id": h.memory_id, "source": h.source, "excerpt": h.excerpt} for h in context.hits]})
+        except Exception as exc:
+            return _error(exc)
+
+    async def remember(request: Request):
+        try:
+            body = await _body(request)
+            allowed = {"session_id", "request_id", "user_text", "reply", "model", "source"}
+            if not set(body) <= allowed:
+                raise ValueError("UNKNOWN_REMEMBER_FIELD")
+            record = await run_in_threadpool(
+                controller.record_external_turn, body.get("session_id"), body.get("request_id"),
+                body.get("user_text", ""), body.get("reply"), str(body.get("model", "")), str(body.get("source", "cloud")))
+            return JSONResponse({"event_head": record.hash})
         except Exception as exc:
             return _error(exc)
 
@@ -214,8 +300,11 @@ def create_app(controller) -> Starlette:
     routes = [
         Route("/", index),
         Route("/health", health),
+        Route("/api/identity/portrait", portrait),
         Route("/api/session", new_session, methods=["POST"]),
         Route("/api/turn", turn, methods=["POST"]),
+        Route("/api/recall", recall, methods=["POST"]),
+        Route("/api/remember", remember, methods=["POST"]),
         Route("/api/media/{sha256:str}/pin", pin, methods=["POST"]),
         Route("/api/render/{job_id:str}", render_status, methods=["GET"]),
         Route("/api/render/{job_id:str}/cancel", render_cancel, methods=["POST"]),

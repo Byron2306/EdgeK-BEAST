@@ -40,3 +40,8 @@ curl -X POST -H 'content-type: application/json' -d '{"unload_models":true,"free
 Before upgrades, back up `~/.config/ara_mcp/ara.db`, the three `ara_mcp.py`/`ara_bridge.py`/`ara_common.py` sources, and record their SHA-256 hashes. Runtime events are additive in the same SQLite database. To rollback, stop `ara-runtime.service`, restore the timestamped backup, restore the prior three sources, run `systemctl --user daemon-reload`, and restart only `ara-bridge.service` and `ara-mcp.service`. Identity and historical-memory sources do not need restoration because the runtime never writes them.
 
 The acceptance record is at `ara_mcp/evidence/ara-runtime-acceptance.json`. It contains hashes and provenance only—no private excerpts, transcripts, raw media, credentials, or environment values.
+
+
+## Photo presets (poses / lingerie / acts / toys)
+
+`ara_presets.json` is the library (poses, outfits, acts incl. fingering / dildo / butt plug / combos, settings, cameras, lights, frames, toy styles, depth-control maps); `ara_presets.py` parses requests and composes the prompt; `ara_photo.plan_shot()` uses it and falls back to the old planner when a request selects no preset. Edit the JSON freely (it reloads on change). In Telegram: `/photo help`, `/photo list poses|outfits|acts|settings|cameras|lights|frames|toys`, `/photo pose=all fours outfit=red lace act=dildo,plug setting=bed light=lamp cam=low frame=full seed=7`, or plain words. `ARA_PHOTO_CONTROL=0` disables the Lilith depth pose-control (default on for mapped poses); `ctl=off|on` per request. Tests: `python -m unittest test_ara_presets test_tg_fallback`. Rollback: restore the `*.bak-20261206-poses` files and restart `ara-bridge` and `ara-mcp`.

@@ -31,6 +31,8 @@ class TurnRequest:
     image: MediaInput | None = None
     speak: bool = False
     allow_appearance: bool = False
+    presentation_persona: str | None = None
+    recent_dialogue: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -54,6 +56,19 @@ class RuntimeHealth:
     event_chain_usable: bool
     event_head: str | None
     details: dict[str, object]
+
+
+def _validate_dialogue(dialogue) -> None:
+    if not isinstance(dialogue, tuple) or len(dialogue) > 40:
+        raise ValueError("INVALID_RECENT_DIALOGUE")
+    total = 0
+    for item in dialogue:
+        if (not isinstance(item, tuple) or len(item) != 2 or item[0] not in ("user", "assistant")
+                or not isinstance(item[1], str) or len(item[1]) > 2000):
+            raise ValueError("INVALID_RECENT_DIALOGUE")
+        total += len(item[1])
+    if total > 40000:
+        raise ValueError("INVALID_RECENT_DIALOGUE")
 
 
 class RuntimeController:
@@ -95,6 +110,11 @@ class RuntimeController:
             raise ValueError("SESSION_CHANNEL_MISMATCH")
         if len(request.text) > 4000:
             raise ValueError("USER_TEXT_TOO_LONG")
+        if request.presentation_persona is not None and (
+            not isinstance(request.presentation_persona, str) or len(request.presentation_persona) > 8000
+        ):
+            raise ValueError("INVALID_PRESENTATION_PERSONA")
+        _validate_dialogue(request.recent_dialogue)
         if not request.text.strip() and request.audio is None and request.image is None:
             raise ValueError("EMPTY_TURN")
 
@@ -184,7 +204,28 @@ class RuntimeController:
                 self.events.append("memory_failed", {"request_id": request.request_id, "error": type(exc).__name__}, request.session_id)
 
             self.events.append("cognition_started", {"request_id": request.request_id}, request.session_id)
-            cognition = self.cognition.respond(CognitionRequest(selected_text or "Please respond to the supplied visual evidence.", identity, memory, speech, visual))
+            try:
+                cognition = self.cognition.respond(
+                    CognitionRequest(
+                        selected_text or "Please respond to the supplied visual evidence.",
+                        identity,
+                        memory,
+                        speech,
+                        visual,
+                        presentation_persona=request.presentation_persona,
+                        recent_dialogue=request.recent_dialogue,
+                    )
+                )
+            except Exception as exc:
+                try:
+                    self.events.append(
+                        "cognition_failed",
+                        {"request_id": request.request_id, "reason": type(exc).__name__, "detail": str(exc)[:200]},
+                        request.session_id,
+                    )
+                except Exception:
+                    pass
+                raise
             self.events.append(
                 "assistant_message",
                 {"request_id": request.request_id, "text": cognition.reply, "memory_refs": list(cognition.memory_refs), "visual_refs": list(cognition.visual_refs), "model": cognition.model, "model_digest": cognition.model_digest},
@@ -237,6 +278,29 @@ class RuntimeController:
             )
             self._results[request.request_id] = (request, result)
             return result
+
+    def recall(self, query: str, session_id: str, limit: int = 5) -> MemoryContext:
+        """Long-term memory lookup for adapters that answer without a local turn (Telegram cloud path)."""
+        if not isinstance(query, str) or not query.strip() or len(query) > 2000:
+            raise ValueError("INVALID_RECALL_QUERY")
+        return self.memory.retrieve(query, session_id, limit=max(1, min(int(limit), 6)))
+
+    def record_external_turn(self, session_id: str, request_id: str, user_text: str, reply: str,
+                             model: str = "", source: str = "cloud") -> EventRecord:
+        """Persist an exchange answered outside the local model, so it becomes searchable memory."""
+        if not isinstance(session_id, str) or not session_id.startswith(("telegram:", "local:")):
+            raise ValueError("INVALID_SESSION_OR_REQUEST")
+        if not isinstance(request_id, str) or not request_id or len(request_id) > 128:
+            raise ValueError("INVALID_REQUEST_ID")
+        if not isinstance(user_text, str) or len(user_text) > 4000 or not isinstance(reply, str) or not reply.strip() or len(reply) > 8000:
+            raise ValueError("INVALID_EXTERNAL_TURN")
+        channel = session_id.split(":", 1)[0]
+        with self._session_lock(session_id):
+            self.events.append("turn_received", {"request_id": request_id, "channel": channel, "external": True, "source": str(source)[:32]}, session_id)
+            if user_text.strip():
+                self.events.append("user_message", {"request_id": request_id, "text": user_text}, session_id)
+            self.events.append("assistant_message", {"request_id": request_id, "text": reply, "model": str(model)[:80], "source": str(source)[:32]}, session_id)
+            return self.events.append("turn_completed", {"request_id": request_id, "reply": reply, "degraded": [], "provenance": {"model": str(model)[:80], "source": str(source)[:32]}}, session_id)
 
     def continue_session(self, source: str, target: str) -> EventRecord:
         return self.events.link_sessions(source, target)

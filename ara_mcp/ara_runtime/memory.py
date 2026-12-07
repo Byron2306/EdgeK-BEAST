@@ -7,6 +7,7 @@ import importlib.util
 import json
 import re
 import sqlite3
+import threading
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Literal
@@ -107,6 +108,7 @@ class HistoricalMemory:
         self.graph_root = None if graph_root is None else Path(graph_root).expanduser().resolve()
         self.vector_root = None if vector_root is None else Path(vector_root).expanduser().resolve()
         self._encoder = encoder
+        self._encoder_lock = threading.Lock()
         self._health: MemoryHealth | None = None
         self._windows: list[dict[str, object]] | None = None
         self._vectors: np.ndarray | None = None
@@ -244,7 +246,10 @@ class HistoricalMemory:
                 ranks.setdefault(row[0], {})["graph"] = rank
         if "vector" in health.lanes and self._vectors is not None and self._windows is not None:
             try:
-                encoder = self._native_encoder() if self._encoder is _AUTO else self._encoder
+                with self._encoder_lock:
+                    if self._encoder is _AUTO:
+                        self._encoder = self._native_encoder()
+                    encoder = self._encoder
             except ValueError as exc:
                 if str(exc) != "VECTOR_ENCODER_UNAVAILABLE":
                     raise
@@ -304,6 +309,32 @@ class MemoryService:
         self.events = events
 
     def retrieve(self, query: str, session_id: str, limit: int = 6) -> MemoryContext:
+        normalized = " ".join(re.findall(
+            r"\w+", query.casefold()
+        ))
+        greetings = {
+            "hi", "hello", "hey",
+            "hi ara", "hello ara", "hey ara",
+            "good morning", "good evening",
+            "good morning ara", "good evening ara",
+            "hello ara are you available",
+            "are you there", "ara are you there",
+        }
+
+        identity_queries = {
+            "what is your name",
+            "what s your name",
+            "who are you",
+            "who are you ara",
+            "tell me your name",
+            "introduce yourself",
+            "introduce yourself briefly in your own words",
+            "can you currently see or hear me",
+        }
+
+        if normalized in greetings or normalized in identity_queries:
+            return MemoryContext((), 0)
+
         historical = self.historical.retrieve(query, min(limit, 6))
         runtime = [
             MemoryHit(

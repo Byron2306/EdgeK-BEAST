@@ -1,0 +1,2523 @@
+{
+ "version": 1,
+ "_doc": "Ara photo preset library. Every prompt built from it is explicitly about Ara: a fictional, clearly adult woman in her mid-20s. Aliases are regex fragments matched with word boundaries, case-insensitive. Edit freely, then: systemctl --user restart ara-bridge ara-mcp (the file is also re-read automatically when it changes).",
+ "anatomy": {
+  "vulva": "bare pussy fully visible, detailed labia majora and labia minora, clitoris, glistening pink inner labia, a neat patch of trimmed copper-red pubic hair",
+  "anus": "visible detailed puckered anus",
+  "breasts": "bare medium natural breasts with nipples visible",
+  "breasts_covered": "medium natural breasts with their natural shape visible",
+  "figure": "slim waist, gently curved hips"
+ },
+ "groups": {
+  "standing": {
+   "label": "standing",
+   "aliases": [
+    "standing",
+    "stand(?:s)? up"
+   ]
+  },
+  "mirror": {
+   "label": "mirror selfie",
+   "aliases": [
+    "mirror(?: selfies?| pics?)?",
+    "full[- ]length mirror"
+   ]
+  },
+  "sitting": {
+   "label": "sitting",
+   "aliases": [
+    "sitting",
+    "seated",
+    "sits?"
+   ]
+  },
+  "kneeling": {
+   "label": "kneeling",
+   "aliases": [
+    "kneeling",
+    "on (?:her |your )?knees",
+    "kneels?"
+   ]
+  },
+  "all_fours": {
+   "label": "on all fours",
+   "aliases": [
+    "all fours",
+    "on (?:her |your )?hands and knees",
+    "doggy(?:[- ]?style)?",
+    "dog(?:gy)? pose",
+    "hands and knees"
+   ]
+  },
+  "bent_over": {
+   "label": "bent over",
+   "aliases": [
+    "bent over",
+    "bending over",
+    "bend(?:s)? over",
+    "bent forward"
+   ]
+  },
+  "lying": {
+   "label": "lying down",
+   "aliases": [
+    "lying(?: down)?",
+    "laying(?: down)?",
+    "reclin(?:ing|ed)",
+    "on (?:her |your )?back",
+    "spread[- ]?eagle"
+   ]
+  },
+  "side_lying": {
+   "label": "lying on her side",
+   "aliases": [
+    "side[- ]?lying",
+    "lying on (?:her |your )?side",
+    "on (?:her |your )?side",
+    "spooning pose"
+   ]
+  },
+  "squatting": {
+   "label": "squatting",
+   "aliases": [
+    "squat(?:ting|s)?",
+    "crouch(?:ing)?"
+   ]
+  },
+  "straddle": {
+   "label": "straddling",
+   "aliases": [
+    "straddl(?:e|ing)",
+    "cowgirl",
+    "on top"
+   ]
+  }
+ },
+ "poses": {
+  "standing_front": {
+   "group": "standing",
+   "label": "standing facing the camera",
+   "aliases": [
+    "standing (?:facing )?front",
+    "facing (?:the )?camera",
+    "front view"
+   ],
+   "view": "front",
+   "reveals": [],
+   "face": true,
+   "size": [
+    448,
+    896
+   ],
+   "frame": "full",
+   "weight": 3,
+   "acts": [],
+   "text": "standing facing the camera with her weight on one hip, one hand running through her hair, relaxed confident pose"
+  },
+  "standing_side": {
+   "group": "standing",
+   "label": "standing in profile",
+   "aliases": [
+    "profile",
+    "side view",
+    "standing side(?:ways)?",
+    "from the side"
+   ],
+   "view": "side",
+   "reveals": [],
+   "face": true,
+   "size": [
+    448,
+    896
+   ],
+   "frame": "full",
+   "weight": 2,
+   "acts": [],
+   "text": "standing in side profile with her back slightly arched, chest forward, looking over at the camera, her breasts and the curve of her buttocks visible in silhouette"
+  },
+  "standing_lookback": {
+   "group": "standing",
+   "label": "standing, looking back over her shoulder",
+   "aliases": [
+    "look(?:ing)? back",
+    "over (?:her |the |your )?shoulder",
+    "standing from behind",
+    "back view"
+   ],
+   "view": "rear",
+   "reveals": [],
+   "face": true,
+   "size": [
+    448,
+    896
+   ],
+   "frame": "full",
+   "weight": 3,
+   "acts": [],
+   "text": "standing with her back to the camera, hips tilted, looking back over her shoulder at the viewer, her high wavy ponytail falling over her freckled back, buttocks and thighs"
+  },
+  "standing_arms_up": {
+   "group": "standing",
+   "label": "standing, arms raised",
+   "aliases": [
+    "arms (?:up|raised)",
+    "stretch(?:ing)?",
+    "hands behind (?:her |your )?head"
+   ],
+   "view": "front",
+   "reveals": [],
+   "face": true,
+   "size": [
+    448,
+    896
+   ],
+   "frame": "full",
+   "weight": 2,
+   "acts": [],
+   "text": "standing facing the camera with both arms raised and hands behind her head, chest lifted, ribs and waist showing"
+  },
+  "standing_leg_up": {
+   "group": "standing",
+   "label": "standing with one leg raised",
+   "aliases": [
+    "leg up",
+    "one leg up",
+    "foot (?:up )?on (?:the )?(?:chair|bed|counter|sink|tub)",
+    "leg raised"
+   ],
+   "view": "front",
+   "reveals": [
+    "vulva"
+   ],
+   "face": true,
+   "size": [
+    448,
+    896
+   ],
+   "frame": "full",
+   "weight": 2,
+   "acts": [
+    "finger",
+    "finger_clit",
+    "dildo",
+    "wand"
+   ],
+   "text": "standing facing the camera with one foot propped up on a chair so her thighs are wide apart, hips pushed forward, one hand resting on her thigh"
+  },
+  "standing_wall_lean": {
+   "group": "standing",
+   "label": "leaning on a wall, ass out",
+   "aliases": [
+    "wall lean",
+    "against (?:a |the )?wall",
+    "leaning (?:on|against) (?:a |the )?wall",
+    "hands on (?:the )?wall"
+   ],
+   "view": "rear",
+   "reveals": [
+    "anus",
+    "vulva"
+   ],
+   "face": true,
+   "size": [
+    512,
+    768
+   ],
+   "frame": "full",
+   "weight": 2,
+   "acts": [
+    "finger",
+    "finger_clit",
+    "finger_anal",
+    "dildo",
+    "plug",
+    "wand"
+   ],
+   "text": "standing with her back to the camera, both hands flat on a wall, legs apart and her ass pushed out behind her, arched back, looking back over her shoulder"
+  },
+  "standing_spread": {
+   "group": "standing",
+   "label": "standing with legs wide apart",
+   "aliases": [
+    "standing (?:with )?legs (?:wide |far )?(?:apart|open|spread)",
+    "legs apart standing",
+    "wide stance"
+   ],
+   "view": "front",
+   "reveals": [
+    "vulva"
+   ],
+   "face": true,
+   "size": [
+    448,
+    896
+   ],
+   "frame": "full",
+   "weight": 2,
+   "acts": [
+    "finger",
+    "finger_clit",
+    "dildo",
+    "wand"
+   ],
+   "text": "standing facing the camera with her feet wide apart and knees slightly bent, hips tilted forward so her crotch is clearly open to the camera, one hand on her hip"
+  },
+  "mirror_selfie": {
+   "group": "mirror",
+   "label": "mirror selfie",
+   "aliases": [
+    "mirror selfies?",
+    "selfie in (?:the |a )?mirror",
+    "bathroom selfie",
+    "bedroom mirror"
+   ],
+   "view": "front",
+   "reveals": [],
+   "face": true,
+   "size": [
+    512,
+    768
+   ],
+   "frame": "full",
+   "weight": 4,
+   "acts": [
+    "finger",
+    "finger_clit",
+    "wand"
+   ],
+   "text": "full-length mirror selfie, she stands in front of a large mirror holding her phone at chest height in one hand, her whole reflection from head to knees visible with one hip cocked, her face with thin round glasses visible in the mirror"
+  },
+  "mirror_selfie_rear": {
+   "group": "mirror",
+   "label": "mirror selfie from behind",
+   "aliases": [
+    "mirror selfie from behind",
+    "rear mirror selfie",
+    "mirror (?:selfie )?(?:ass|butt|booty)",
+    "back mirror selfie"
+   ],
+   "view": "rear",
+   "reveals": [],
+   "face": true,
+   "size": [
+    512,
+    768
+   ],
+   "frame": "full",
+   "weight": 2,
+   "acts": [],
+   "text": "mirror selfie with her back to the mirror, phone held up, looking back over her shoulder at the camera, her buttocks, back and ponytail clearly visible, her face and glasses seen in the mirror"
+  },
+  "sit_bed_edge": {
+   "group": "sitting",
+   "label": "sitting on the edge of the bed",
+   "aliases": [
+    "edge of (?:the |a )?bed",
+    "sitting on (?:the |a )?bed",
+    "bed edge"
+   ],
+   "view": "front",
+   "reveals": [],
+   "face": true,
+   "size": [
+    512,
+    768
+   ],
+   "frame": "full",
+   "weight": 3,
+   "acts": [],
+   "text": "sitting on the edge of a bed with her knees together and leaning slightly forward, hands resting on the mattress either side of her hips, looking up at the camera"
+  },
+  "sit_chair_open": {
+   "group": "sitting",
+   "label": "sitting on a chair with legs open",
+   "aliases": [
+    "chair",
+    "sitting (?:on a |in a |on the )?chair",
+    "legs over (?:the )?(?:armrests?|arms)",
+    "armchair"
+   ],
+   "view": "front",
+   "reveals": [
+    "vulva"
+   ],
+   "face": true,
+   "size": [
+    512,
+    768
+   ],
+   "frame": "full",
+   "weight": 2,
+   "acts": [
+    "finger",
+    "finger_clit",
+    "dildo",
+    "wand",
+    "ride"
+   ],
+   "text": "sitting back in an armchair with her thighs wide apart and her knees hooked over the armrests, leaning back, facing the camera"
+  },
+  "sit_floor_open": {
+   "group": "sitting",
+   "label": "sitting on the floor with legs spread",
+   "aliases": [
+    "sitting on (?:the )?floor",
+    "seated on (?:the )?floor",
+    "on the floor",
+    "floor sit(?:ting)?",
+    "legs spread sitting"
+   ],
+   "view": "front",
+   "reveals": [
+    "vulva"
+   ],
+   "face": true,
+   "size": [
+    576,
+    704
+   ],
+   "frame": "full",
+   "weight": 3,
+   "acts": [
+    "finger",
+    "finger_clit",
+    "finger_anal",
+    "dildo",
+    "plug",
+    "dildo_anal",
+    "wand",
+    "ride"
+   ],
+   "text": "sitting on the floor leaning back on one straight arm, knees bent and thighs wide apart, feet flat on the floor, facing the camera with her pussy clearly open to the viewer"
+  },
+  "sit_couch_lean": {
+   "group": "sitting",
+   "label": "reclining on the couch",
+   "aliases": [
+    "couch",
+    "sofa",
+    "on the couch",
+    "on the sofa",
+    "lounging"
+   ],
+   "view": "front",
+   "reveals": [
+    "vulva"
+   ],
+   "face": true,
+   "size": [
+    576,
+    704
+   ],
+   "frame": "full",
+   "weight": 3,
+   "acts": [
+    "finger",
+    "finger_clit",
+    "dildo",
+    "wand",
+    "ride"
+   ],
+   "text": "sprawled back on a couch with one leg draped over the backrest and the other foot on the floor, thighs wide apart, head tilted, looking at the camera"
+  },
+  "sit_legs_crossed": {
+   "group": "sitting",
+   "label": "sitting cross-legged",
+   "aliases": [
+    "cross[- ]legged",
+    "legs crossed",
+    "crossed legs",
+    "indian style"
+   ],
+   "view": "front",
+   "reveals": [],
+   "face": true,
+   "size": [
+    512,
+    768
+   ],
+   "frame": "full",
+   "weight": 2,
+   "acts": [],
+   "text": "sitting cross-legged on the bed facing the camera, hands on her knees, shoulders back so her chest is clearly visible, playful smile"
+  },
+  "sit_lean_back_legs_up": {
+   "group": "sitting",
+   "label": "sitting leaning back, knees up and apart",
+   "aliases": [
+    "knees up and apart",
+    "leaning back knees up",
+    "propped up on (?:her |your )?(?:hands|arms|elbows)"
+   ],
+   "view": "front",
+   "reveals": [
+    "vulva"
+   ],
+   "face": true,
+   "size": [
+    576,
+    704
+   ],
+   "frame": "full",
+   "weight": 2,
+   "acts": [
+    "finger",
+    "finger_clit",
+    "dildo",
+    "wand",
+    "plug"
+   ],
+   "text": "sitting on the bed propped up on both hands behind her, knees raised and spread wide, feet flat on the sheets, head tilted back slightly, looking at the camera"
+  },
+  "kneel_upright": {
+   "group": "kneeling",
+   "label": "kneeling upright",
+   "aliases": [
+    "kneeling upright",
+    "upright kneel(?:ing)?",
+    "kneeling straight"
+   ],
+   "view": "front",
+   "reveals": [],
+   "face": true,
+   "size": [
+    512,
+    768
+   ],
+   "frame": "full",
+   "weight": 3,
+   "acts": [],
+   "text": "kneeling upright on the bed with her knees together, back straight, hands on her thighs, looking at the camera"
+  },
+  "kneel_open": {
+   "group": "kneeling",
+   "label": "kneeling with knees wide apart",
+   "aliases": [
+    "knees (?:wide )?(?:apart|open|spread)",
+    "kneeling (?:with )?(?:knees |legs )?(?:wide )?(?:apart|open|spread)",
+    "kneel(?:ing)? spread"
+   ],
+   "view": "front",
+   "reveals": [
+    "vulva"
+   ],
+   "face": true,
+   "size": [
+    512,
+    768
+   ],
+   "frame": "full",
+   "weight": 3,
+   "acts": [
+    "finger",
+    "finger_clit",
+    "dildo",
+    "wand",
+    "ride"
+   ],
+   "text": "kneeling upright on the bed with her knees spread wide apart, hips tilted forward so her crotch is open and visible to the camera, one hand on her inner thigh, looking at the viewer"
+  },
+  "kneel_rear_lookback": {
+   "group": "kneeling",
+   "label": "kneeling, seen from behind",
+   "aliases": [
+    "kneel(?:ing)? (?:from )?behind",
+    "kneeling rear",
+    "kneeling looking back"
+   ],
+   "view": "rear",
+   "reveals": [
+    "anus",
+    "vulva"
+   ],
+   "face": true,
+   "size": [
+    512,
+    768
+   ],
+   "frame": "full",
+   "weight": 3,
+   "acts": [
+    "finger",
+    "finger_clit",
+    "finger_anal",
+    "dildo",
+    "plug",
+    "dildo_anal",
+    "wand"
+   ],
+   "text": "kneeling on the bed facing away from the camera with her knees apart and her buttocks pushed back, torso upright and twisted so she looks back over her shoulder at the viewer"
+  },
+  "kneel_hands_behind_head": {
+   "group": "kneeling",
+   "label": "kneeling with hands behind her head",
+   "aliases": [
+    "hands behind (?:her |your )?head kneeling",
+    "kneeling hands behind head"
+   ],
+   "view": "front",
+   "reveals": [
+    "vulva"
+   ],
+   "face": true,
+   "size": [
+    512,
+    768
+   ],
+   "frame": "full",
+   "weight": 1,
+   "acts": [
+    "finger"
+   ],
+   "text": "kneeling upright with her knees apart and both hands clasped behind her head, chest pushed forward, hips open to the camera"
+  },
+  "all_fours_rear": {
+   "group": "all_fours",
+   "label": "on all fours, seen from behind",
+   "aliases": [
+    "all fours from behind",
+    "doggy from behind",
+    "on all fours from behind",
+    "presenting",
+    "ass up",
+    "ass in the air",
+    "ass high"
+   ],
+   "view": "rear",
+   "reveals": [
+    "anus",
+    "vulva"
+   ],
+   "face": false,
+   "size": [
+    576,
+    704
+   ],
+   "frame": "full",
+   "weight": 5,
+   "acts": [
+    "finger",
+    "finger_clit",
+    "finger_anal",
+    "dildo",
+    "plug",
+    "dildo_anal",
+    "wand"
+   ],
+   "text": "photo from directly behind her, on all fours on the bed with her knees apart and her ass raised high toward the camera, arched back, shoulders low, her head turned away out of frame"
+  },
+  "all_fours_front": {
+   "group": "all_fours",
+   "label": "on all fours facing the camera",
+   "aliases": [
+    "all fours (?:facing|towards?) (?:the )?camera",
+    "crawl(?:ing)?",
+    "on all fours (?:from the )?front",
+    "facing camera on all fours"
+   ],
+   "view": "front",
+   "reveals": [],
+   "face": true,
+   "size": [
+    576,
+    704
+   ],
+   "frame": "full",
+   "weight": 3,
+   "acts": [],
+   "text": "crawling on all fours towards the camera on the bed, shoulders low and head up, her breasts hanging naturally, seductive eye contact over the top of her glasses"
+  },
+  "all_fours_lookback": {
+   "group": "all_fours",
+   "label": "on all fours, looking back",
+   "aliases": [
+    "all fours looking back",
+    "doggy looking back",
+    "doggy (?:and )?look(?:ing)? back",
+    "looking back on all fours"
+   ],
+   "view": "rear",
+   "reveals": [
+    "anus",
+    "vulva"
+   ],
+   "face": true,
+   "size": [
+    576,
+    704
+   ],
+   "frame": "full",
+   "weight": 4,
+   "acts": [
+    "finger",
+    "finger_clit",
+    "finger_anal",
+    "dildo",
+    "plug",
+    "dildo_anal",
+    "wand"
+   ],
+   "text": "on all fours on the bed seen from behind and slightly to the side, ass raised, deeply arched back, her face turned back over her shoulder looking at the camera with her glasses on, high ponytail hanging"
+  },
+  "prone_ass_up": {
+   "group": "all_fours",
+   "label": "face down, ass up",
+   "aliases": [
+    "face down",
+    "face down ass up",
+    "prone (?:bone|ass up)?",
+    "chest down",
+    "cat stretch",
+    "frog (?:pose|position)"
+   ],
+   "view": "rear",
+   "reveals": [
+    "anus",
+    "vulva"
+   ],
+   "face": false,
+   "size": [
+    576,
+    704
+   ],
+   "frame": "full",
+   "weight": 3,
+   "acts": [
+    "finger",
+    "finger_clit",
+    "finger_anal",
+    "dildo",
+    "plug",
+    "dildo_anal",
+    "wand"
+   ],
+   "text": "photo from behind and slightly above, her chest and cheek resting on the bed with her arms stretched forward, knees apart and her ass lifted high in the air, deep arch in her lower back"
+  },
+  "bent_over_standing": {
+   "group": "bent_over",
+   "label": "bent over, seen from behind",
+   "aliases": [
+    "bent over from behind",
+    "bent over standing",
+    "bending over (?:in front of|for) (?:the )?camera",
+    "touch(?:ing)? (?:her |your )?toes"
+   ],
+   "view": "rear",
+   "reveals": [
+    "anus",
+    "vulva"
+   ],
+   "face": false,
+   "size": [
+    512,
+    768
+   ],
+   "frame": "full",
+   "weight": 4,
+   "acts": [
+    "finger",
+    "finger_clit",
+    "finger_anal",
+    "dildo",
+    "plug",
+    "dildo_anal",
+    "wand"
+   ],
+   "text": "standing with her back to the camera, bent forward at the waist with straight legs slightly apart and her hands on her ankles, her ass lifted toward the camera, back freckled, head hanging out of frame"
+  },
+  "bent_over_bed": {
+   "group": "bent_over",
+   "label": "bent over the bed",
+   "aliases": [
+    "bent over (?:the )?bed",
+    "over the bed",
+    "bed bend"
+   ],
+   "view": "rear",
+   "reveals": [
+    "anus",
+    "vulva"
+   ],
+   "face": true,
+   "size": [
+    512,
+    768
+   ],
+   "frame": "full",
+   "weight": 3,
+   "acts": [
+    "finger",
+    "finger_clit",
+    "finger_anal",
+    "dildo",
+    "plug",
+    "dildo_anal",
+    "wand"
+   ],
+   "text": "bent over the edge of a bed with her chest on the mattress and her feet on the floor, legs apart, ass pushed up and back toward the camera, looking back at the camera over her shoulder"
+  },
+  "bent_over_desk": {
+   "group": "bent_over",
+   "label": "bent over a desk",
+   "aliases": [
+    "bent over (?:a |the )?(?:desk|table|counter|bench|kitchen counter)",
+    "over (?:a |the )?(?:desk|table|counter)",
+    "desk bend",
+    "table bend",
+    "bench bend"
+   ],
+   "view": "rear",
+   "reveals": [
+    "anus",
+    "vulva"
+   ],
+   "face": true,
+   "size": [
+    512,
+    768
+   ],
+   "frame": "full",
+   "weight": 3,
+   "acts": [
+    "finger",
+    "finger_clit",
+    "finger_anal",
+    "dildo",
+    "plug",
+    "dildo_anal",
+    "wand"
+   ],
+   "text": "bent over a table with her elbows on its surface and her legs apart, ass presented to the camera behind her, arched back, glancing back at the camera over her shoulder"
+  },
+  "lie_back_spread": {
+   "group": "lying",
+   "label": "lying back with legs spread",
+   "aliases": [
+    "lying back (?:with )?(?:her )?legs (?:spread|open|apart|wide)",
+    "legs spread lying",
+    "lying (?:back )?spread",
+    "spread legs",
+    "legs (?:spread|open|apart|wide)",
+    "spread(?:ing)? (?:her |your )?legs",
+    "legs wide",
+    "on (?:her |your )?back spread",
+    "missionary"
+   ],
+   "view": "front",
+   "reveals": [
+    "vulva"
+   ],
+   "face": true,
+   "size": [
+    768,
+    576
+   ],
+   "frame": "full",
+   "weight": 6,
+   "acts": [
+    "finger",
+    "finger_clit",
+    "finger_anal",
+    "dildo",
+    "plug",
+    "dildo_anal",
+    "wand"
+   ],
+   "text": "lying on her back on the bed with her head propped on a pillow, her knees bent and legs spread wide apart toward the camera, feet on the sheets, shot from the foot of the bed looking up her body"
+  },
+  "lie_back_knees_up": {
+   "group": "lying",
+   "label": "lying on her back, knees up",
+   "aliases": [
+    "knees up",
+    "butterfly",
+    "lying knees up",
+    "frog legs"
+   ],
+   "view": "front",
+   "reveals": [
+    "vulva"
+   ],
+   "face": true,
+   "size": [
+    768,
+    576
+   ],
+   "frame": "full",
+   "weight": 3,
+   "acts": [
+    "finger",
+    "finger_clit",
+    "dildo",
+    "plug",
+    "wand"
+   ],
+   "text": "lying on her back with the soles of her feet together and her knees falling wide apart, pelvis tilted up, hands resting on her belly, looking at the camera"
+  },
+  "lie_legs_held_back": {
+   "group": "lying",
+   "label": "lying with her legs held back",
+   "aliases": [
+    "legs held back",
+    "legs back",
+    "holding (?:her |your )?(?:legs|knees) (?:back|up)",
+    "knees to chest",
+    "legs up",
+    "pull(?:ing)? (?:her |your )?legs back",
+    "mating press"
+   ],
+   "view": "front",
+   "reveals": [
+    "anus",
+    "vulva"
+   ],
+   "face": true,
+   "size": [
+    576,
+    704
+   ],
+   "frame": "full",
+   "weight": 4,
+   "acts": [
+    "finger",
+    "finger_clit",
+    "finger_anal",
+    "dildo",
+    "plug",
+    "dildo_anal",
+    "wand"
+   ],
+   "text": "lying on her back with her knees pulled up to her chest and her thighs held wide apart by her own hands behind her knees, hips lifted so her pussy and anus both face the camera, head back on the pillow"
+  },
+  "lie_back_arms_up": {
+   "group": "lying",
+   "label": "lying on her back, arms above her head",
+   "aliases": [
+    "arms above (?:her |your )?head",
+    "lying (?:back )?arms up",
+    "lying stretched",
+    "lying on the bed"
+   ],
+   "view": "front",
+   "reveals": [],
+   "face": true,
+   "size": [
+    768,
+    576
+   ],
+   "frame": "full",
+   "weight": 3,
+   "acts": [],
+   "text": "lying stretched out on her back on the bed with her arms above her head and her legs together, one knee bent, head turned toward the camera"
+  },
+  "lie_stomach": {
+   "group": "lying",
+   "label": "lying on her stomach",
+   "aliases": [
+    "on (?:her |your )?(?:stomach|belly|front)",
+    "lying on (?:her |your )?(?:stomach|belly)",
+    "feet up",
+    "tummy"
+   ],
+   "view": "rear",
+   "reveals": [],
+   "face": true,
+   "size": [
+    768,
+    576
+   ],
+   "frame": "full",
+   "weight": 3,
+   "acts": [],
+   "text": "lying on her stomach on the bed propped on her elbows with her ankles crossed in the air behind her, looking at the camera, her back and buttocks visible"
+  },
+  "lie_bridge": {
+   "group": "lying",
+   "label": "on her back, hips raised",
+   "aliases": [
+    "bridge",
+    "hips (?:raised|up|lifted)",
+    "arched back lying",
+    "arching (?:her |your )?back"
+   ],
+   "view": "front",
+   "reveals": [
+    "vulva"
+   ],
+   "face": true,
+   "size": [
+    768,
+    576
+   ],
+   "frame": "full",
+   "weight": 2,
+   "acts": [
+    "finger",
+    "finger_clit",
+    "dildo",
+    "wand"
+   ],
+   "text": "lying on her back with her feet planted on the bed and her hips lifted high in an arch, thighs apart, one hand reaching down between her legs, head back"
+  },
+  "side_lying_leg_up": {
+   "group": "side_lying",
+   "label": "lying on her side, top leg raised",
+   "aliases": [
+    "side[- ]?lying (?:with )?(?:top )?leg (?:up|raised|open)",
+    "one leg up lying",
+    "side lying open",
+    "side(?:ways)? spread"
+   ],
+   "view": "side",
+   "reveals": [
+    "vulva"
+   ],
+   "face": true,
+   "size": [
+    768,
+    576
+   ],
+   "frame": "full",
+   "weight": 4,
+   "acts": [
+    "finger",
+    "finger_clit",
+    "dildo",
+    "plug",
+    "wand",
+    "finger_anal"
+   ],
+   "text": "lying on her side on the bed facing the camera, her bottom leg straight and her top leg lifted high and held up by her hand under the knee, hips rolled slightly back so her pussy and anus are open to the camera, head propped on her other hand"
+  },
+  "side_lying_curled": {
+   "group": "side_lying",
+   "label": "curled up on her side",
+   "aliases": [
+    "curled up",
+    "side lying curled",
+    "fetal"
+   ],
+   "view": "side",
+   "reveals": [],
+   "face": true,
+   "size": [
+    768,
+    576
+   ],
+   "frame": "full",
+   "weight": 2,
+   "acts": [],
+   "text": "curled up on her side on the bed with her knees drawn up, an arm under the pillow, looking at the camera with a sleepy smile, her breasts and hip curve visible"
+  },
+  "side_lying_back_view": {
+   "group": "side_lying",
+   "label": "lying on her side, seen from behind",
+   "aliases": [
+    "side lying from behind",
+    "spooning (?:from )?behind",
+    "side lying back view"
+   ],
+   "view": "rear",
+   "reveals": [
+    "anus",
+    "vulva"
+   ],
+   "face": true,
+   "size": [
+    768,
+    576
+   ],
+   "frame": "full",
+   "weight": 2,
+   "acts": [
+    "finger",
+    "finger_clit",
+    "dildo",
+    "plug",
+    "wand"
+   ],
+   "text": "lying on her side with her back to the camera, her top knee bent forward and raised so her buttocks are parted, her face turned back toward the viewer over her shoulder"
+  },
+  "squat_front": {
+   "group": "squatting",
+   "label": "deep squat facing the camera",
+   "aliases": [
+    "squat(?:ting)? (?:facing|front)",
+    "deep squat",
+    "squatting spread",
+    "squat spread",
+    "crouch(?:ing)? spread"
+   ],
+   "view": "front",
+   "reveals": [
+    "vulva"
+   ],
+   "face": true,
+   "size": [
+    512,
+    768
+   ],
+   "frame": "full",
+   "weight": 4,
+   "acts": [
+    "finger",
+    "finger_clit",
+    "finger_anal",
+    "dildo",
+    "plug",
+    "wand",
+    "ride"
+   ],
+   "text": "low on her heels in a deep squat facing the camera with her knees spread very wide apart, hands on her knees, her pussy open and clearly visible between her thighs, face looking down at the camera"
+  },
+  "squat_rear": {
+   "group": "squatting",
+   "label": "squatting, seen from behind",
+   "aliases": [
+    "squat(?:ting)? (?:from )?behind",
+    "squat(?:ting)? rear",
+    "rear squat"
+   ],
+   "view": "rear",
+   "reveals": [
+    "anus",
+    "vulva"
+   ],
+   "face": true,
+   "size": [
+    512,
+    768
+   ],
+   "frame": "full",
+   "weight": 3,
+   "acts": [
+    "finger",
+    "finger_clit",
+    "finger_anal",
+    "dildo",
+    "plug",
+    "wand",
+    "ride"
+   ],
+   "text": "squatting low on her toes with her back to the camera and her knees wide apart, buttocks spread and hanging close to her heels, looking back over her shoulder"
+  },
+  "squat_ride": {
+   "group": "squatting",
+   "label": "squatting down on a toy",
+   "aliases": [
+    "squat(?:ting)? on (?:a |the )?(?:dildo|toy)",
+    "ride (?:a |the )?(?:dildo|toy) squatting",
+    "riding squat"
+   ],
+   "view": "front",
+   "reveals": [
+    "vulva"
+   ],
+   "face": true,
+   "size": [
+    512,
+    768
+   ],
+   "frame": "full",
+   "weight": 0,
+   "acts": [
+    "ride"
+   ],
+   "text": "in a deep squat facing the camera, hands on her thighs, lowering herself on an object on the floor between her thighs"
+  },
+  "cowgirl_front": {
+   "group": "straddle",
+   "label": "straddling the camera, cowgirl",
+   "aliases": [
+    "cowgirl",
+    "straddling (?:the )?camera",
+    "straddling",
+    "on top"
+   ],
+   "view": "front",
+   "reveals": [
+    "vulva"
+   ],
+   "face": true,
+   "size": [
+    512,
+    768
+   ],
+   "frame": "full",
+   "weight": 3,
+   "acts": [
+    "ride",
+    "finger",
+    "finger_clit",
+    "dildo",
+    "wand"
+   ],
+   "text": "low-angle shot looking up at her straddling the camera on her knees with her thighs wide, leaning forward on her hands, her breasts hanging, looking down at the viewer, her pussy clearly visible between her spread thighs"
+  },
+  "reverse_cowgirl": {
+   "group": "straddle",
+   "label": "reverse cowgirl, facing away",
+   "aliases": [
+    "reverse cowgirl",
+    "straddling facing away",
+    "reverse riding",
+    "riding (?:facing|looking) away"
+   ],
+   "view": "rear",
+   "reveals": [
+    "anus",
+    "vulva"
+   ],
+   "face": true,
+   "size": [
+    512,
+    768
+   ],
+   "frame": "full",
+   "weight": 2,
+   "acts": [
+    "ride",
+    "finger",
+    "dildo",
+    "plug",
+    "wand"
+   ],
+   "text": "squatting over the camera with her back to it, knees wide, her buttocks parted and pushed toward the lens, looking back over her shoulder, hands on her knees"
+  }
+ },
+ "frames": {
+  "full": {
+   "label": "full body",
+   "aliases": [
+    "full[- ]?body",
+    "full[- ]length",
+    "head to toe",
+    "wide shot",
+    "whole body"
+   ],
+   "face": null,
+   "size": null,
+   "text": {
+    "any": "full-length photo showing her whole body from head to feet"
+   }
+  },
+  "three_quarter": {
+   "label": "three-quarter body",
+   "aliases": [
+    "three[- ]quarter",
+    "thigh up",
+    "mid[- ]thigh",
+    "knees up shot"
+   ],
+   "face": true,
+   "size": [
+    512,
+    768
+   ],
+   "text": {
+    "any": "three-quarter body shot from head to mid-thigh with her full figure and breasts visible"
+   }
+  },
+  "waist": {
+   "label": "waist up",
+   "aliases": [
+    "waist up",
+    "upper body",
+    "half body",
+    "from the waist up"
+   ],
+   "face": true,
+   "size": [
+    512,
+    768
+   ],
+   "text": {
+    "any": "waist-up shot, her face, hair, shoulders and full natural breasts in frame"
+   }
+  },
+  "closeup": {
+   "label": "close-up",
+   "aliases": [
+    "close[- ]?up",
+    "closer",
+    "zoom(?:ed)?(?: in)?",
+    "up close",
+    "tight shot"
+   ],
+   "face": false,
+   "size": [
+    640,
+    576
+   ],
+   "text": {
+    "front": "close-up low-angle POV of her crotch and spread thighs, her belly and small medium breasts above in the background, no face in frame",
+    "rear": "close-up from directly behind of her buttocks, thighs and hips, her freckled lower back above, no face in frame",
+    "side": "close-up of her hips, thighs and crotch from the side, no face in frame"
+   }
+  },
+  "detail": {
+   "label": "extreme close-up",
+   "aliases": [
+    "extreme close[- ]?up",
+    "macro",
+    "detail shot",
+    "really close",
+    "as close as possible"
+   ],
+   "face": false,
+   "size": [
+    640,
+    576
+   ],
+   "text": {
+    "front": "extreme close-up of her bare pussy between her thighs, filling the frame, low-angle POV looking straight at her crotch, no face in frame",
+    "rear": "extreme close-up from directly behind of her pussy and anus between her parted buttocks, filling the frame, no face in frame",
+    "side": "extreme close-up of her crotch from the side, filling the frame, no face in frame"
+   }
+  }
+ },
+ "cameras": {
+  "eye": {
+   "label": "eye level",
+   "aliases": [
+    "eye[- ]level",
+    "straight on"
+   ],
+   "text": "camera at eye level"
+  },
+  "high": {
+   "label": "high angle",
+   "aliases": [
+    "high angle",
+    "from above",
+    "overhead",
+    "top[- ]down",
+    "looking down at (?:her|you)"
+   ],
+   "text": "high-angle shot looking down at her from above"
+  },
+  "low": {
+   "label": "low angle",
+   "aliases": [
+    "low angle",
+    "from below",
+    "worm'?s[- ]eye",
+    "looking up at (?:her|you)"
+   ],
+   "text": "low-angle shot looking up at her from below"
+  },
+  "pov": {
+   "label": "POV",
+   "aliases": [
+    "pov",
+    "point of view",
+    "first[- ]person"
+   ],
+   "text": "first-person POV shot as if the viewer is right in front of her"
+  },
+  "selfie": {
+   "label": "phone selfie",
+   "aliases": [
+    "phone selfie",
+    "selfie angle",
+    "arm'?s[- ]length"
+   ],
+   "text": "arm's-length phone selfie angle, slight high angle"
+  },
+  "side": {
+   "label": "from the side",
+   "aliases": [
+    "camera (?:from )?the side",
+    "shot from the side",
+    "side angle"
+   ],
+   "text": "shot from the side at hip height"
+  },
+  "dutch": {
+   "label": "tilted candid",
+   "aliases": [
+    "tilted",
+    "dutch angle"
+   ],
+   "text": "slightly tilted candid framing, as if snapped quickly"
+  }
+ },
+ "lights": {
+  "window": {
+   "label": "soft window light",
+   "aliases": [
+    "window light",
+    "daylight",
+    "morning light",
+    "natural light",
+    "sunlit",
+    "sunny"
+   ],
+   "text": "soft natural window light, gentle shadows"
+  },
+  "lamp": {
+   "label": "warm bedside lamp",
+   "aliases": [
+    "lamp",
+    "bedside lamp",
+    "warm light",
+    "cosy",
+    "cozy"
+   ],
+   "text": "warm dim bedside lamp light, amber glow"
+  },
+  "flash": {
+   "label": "on-camera flash",
+   "aliases": [
+    "flash",
+    "harsh flash",
+    "camera flash"
+   ],
+   "text": "harsh on-camera flash, bright and slightly overexposed highlights"
+  },
+  "golden": {
+   "label": "golden hour",
+   "aliases": [
+    "golden hour",
+    "sunset",
+    "sunrise"
+   ],
+   "text": "warm golden-hour sunlight streaming in, glowing skin"
+  },
+  "neon": {
+   "label": "neon",
+   "aliases": [
+    "neon",
+    "led (?:lights?|strip)",
+    "pink and blue lights?",
+    "club lights?"
+   ],
+   "text": "colourful neon glow in pink and blue across her skin"
+  },
+  "candle": {
+   "label": "candlelight",
+   "aliases": [
+    "candle(?:s|light)?",
+    "candle lit"
+   ],
+   "text": "flickering candlelight, warm low-key lighting"
+  },
+  "moody": {
+   "label": "dark and moody",
+   "aliases": [
+    "moody",
+    "dark room",
+    "low light",
+    "dim(?:ly lit)?",
+    "night"
+   ],
+   "text": "dim low-key moody lighting with deep shadows and soft highlights on her skin"
+  },
+  "vanity": {
+   "label": "bathroom vanity light",
+   "aliases": [
+    "vanity light",
+    "bathroom light",
+    "bright bathroom"
+   ],
+   "text": "bright flattering bathroom vanity lighting"
+  }
+ },
+ "settings": {
+  "bed": {
+   "label": "on the bed",
+   "aliases": [
+    "in bed",
+    "on (?:the |a |her |my )?bed",
+    "bedroom",
+    "sheets",
+    "bed"
+   ],
+   "text": "on a rumpled white-sheeted bed in a cosy bedroom"
+  },
+  "couch": {
+   "label": "on the couch",
+   "aliases": [
+    "living room",
+    "lounge"
+   ],
+   "text": "in a living room with a soft grey couch behind her"
+  },
+  "bathroom": {
+   "label": "in the bathroom",
+   "aliases": [
+    "bathroom",
+    "bathtub",
+    "bath",
+    "vanity"
+   ],
+   "text": "in a bright tiled bathroom with a large mirror"
+  },
+  "shower": {
+   "label": "in the shower",
+   "aliases": [
+    "shower",
+    "wet",
+    "soapy",
+    "steamy"
+   ],
+   "text": "in a glass shower, wet skin with water droplets running down her body, steam"
+  },
+  "floor": {
+   "label": "on the floor rug",
+   "aliases": [
+    "rug",
+    "carpet",
+    "bedroom floor",
+    "hardwood floor"
+   ],
+   "text": "on a soft fluffy rug on a wooden floor in a quiet room"
+  },
+  "kitchen": {
+   "label": "in the kitchen",
+   "aliases": [
+    "kitchen",
+    "kitchen counter"
+   ],
+   "text": "in a bright home kitchen with a counter behind her"
+  },
+  "desk": {
+   "label": "at the desk",
+   "aliases": [
+    "office",
+    "study",
+    "at (?:the |her |my )?desk"
+   ],
+   "text": "in a home office with a desk and a monitor glowing behind her"
+  },
+  "hotel": {
+   "label": "in a hotel room",
+   "aliases": [
+    "hotel(?: room)?",
+    "suite"
+   ],
+   "text": "in an upscale hotel room with crisp white linen and city lights in the window"
+  },
+  "balcony": {
+   "label": "on a private balcony",
+   "aliases": [
+    "balcony",
+    "terrace",
+    "patio"
+   ],
+   "text": "on a private balcony at dusk, plants and evening sky behind her"
+  },
+  "window": {
+   "label": "by the window",
+   "aliases": [
+    "by the window",
+    "at the window",
+    "window"
+   ],
+   "text": "standing beside a large window with sheer curtains"
+  },
+  "studio": {
+   "label": "plain backdrop",
+   "aliases": [
+    "studio",
+    "plain background",
+    "white background",
+    "backdrop"
+   ],
+   "text": "against a plain light grey studio backdrop"
+  },
+  "garden": {
+   "label": "private garden",
+   "aliases": [
+    "garden",
+    "outdoors",
+    "outside",
+    "backyard",
+    "woods",
+    "forest"
+   ],
+   "text": "in a private walled garden with green leaves and warm sun"
+  },
+  "beach": {
+   "label": "on the beach",
+   "aliases": [
+    "beach",
+    "seaside",
+    "ocean",
+    "sand",
+    "by the sea"
+   ],
+   "text": "on a secluded private beach with soft sand and the sea behind her"
+  },
+  "pool": {
+   "label": "by the pool",
+   "aliases": [
+    "pool(?:side)?",
+    "hot tub",
+    "jacuzzi",
+    "swimming pool"
+   ],
+   "text": "beside a private swimming pool with turquoise water and sun loungers behind her"
+  }
+ },
+ "outfits": {
+  "nude": {
+   "label": "completely naked",
+   "aliases": [
+    "nudes?",
+    "naked",
+    "nothing on",
+    "bare",
+    "unclothed",
+    "birthday suit",
+    "au naturel",
+    "fully nude",
+    "totally naked"
+   ],
+   "nude": true,
+   "palette": [],
+   "desc": "completely naked, wearing nothing",
+   "open": "completely naked, wearing nothing"
+  },
+  "lace_set": {
+   "label": "lace bra and thong",
+   "aliases": [
+    "lace(?: lingerie| set)?",
+    "lingerie",
+    "lingerie set",
+    "bra and (?:panties|thong|knickers)",
+    "matching set",
+    "bra and thong"
+   ],
+   "palette": [
+    "black",
+    "red",
+    "white",
+    "burgundy",
+    "dusty pink",
+    "navy blue"
+   ],
+   "desc": "wearing a {c} lace bra and matching lace thong, her breasts filling the lace cups",
+   "open": "wearing a {c} lace bra pulled down under her bare breasts so her nipples show, completely bare from the waist down"
+  },
+  "lace_bodysuit": {
+   "label": "lace bodysuit",
+   "aliases": [
+    "lace bodysuit",
+    "bodysuit",
+    "teddy",
+    "lace teddy"
+   ],
+   "palette": [
+    "black",
+    "red",
+    "white",
+    "wine"
+   ],
+   "desc": "wearing a {c} lace bodysuit with a plunging neckline, cut high on the hips",
+   "open": "wearing a {c} lace bodysuit pulled down to her waist, her bare breasts and nipples uncovered, completely bare from the waist down"
+  },
+  "sheer_babydoll": {
+   "label": "sheer babydoll",
+   "aliases": [
+    "baby ?doll",
+    "chemise",
+    "sheer(?: babydoll| nightie| nightgown)?",
+    "negligee",
+    "nightie",
+    "nightgown",
+    "see[- ]through"
+   ],
+   "palette": [
+    "black",
+    "white",
+    "pink",
+    "red",
+    "lavender"
+   ],
+   "desc": "wearing a {c} sheer babydoll nightie, translucent so her nipples and breast shape are clearly visible through the fabric, with a matching thong",
+   "open": "wearing a {c} sheer babydoll pushed up over her waist, her bare breasts and nipples uncovered, completely bare from the waist down"
+  },
+  "garter_stockings": {
+   "label": "garter belt and stockings",
+   "aliases": [
+    "garters?",
+    "garter belt",
+    "suspenders?",
+    "stockings",
+    "thigh[- ]?highs?",
+    "stockings and garters?",
+    "hold[- ]?ups?"
+   ],
+   "palette": [
+    "black",
+    "white",
+    "red",
+    "nude-tone"
+   ],
+   "desc": "wearing a {c} lace bra, a matching garter belt with straps clipped to sheer thigh-high stockings, and a thong",
+   "open": "wearing a {c} garter belt clipped to sheer thigh-high stockings, her bare breasts and nipples uncovered, completely bare between the garter straps"
+  },
+  "stockings_only": {
+   "label": "just stockings",
+   "aliases": [
+    "only stockings",
+    "just stockings",
+    "stockings only",
+    "topless in stockings",
+    "nothing but stockings",
+    "nude stockings",
+    "naked in stockings"
+   ],
+   "palette": [
+    "black",
+    "white",
+    "red"
+   ],
+   "desc": "naked except for {c} thigh-high stockings with lace tops",
+   "open": "naked except for {c} thigh-high stockings with lace tops",
+   "nude": true
+  },
+  "corset": {
+   "label": "corset",
+   "aliases": [
+    "corset",
+    "bustier",
+    "waist cincher",
+    "cincher"
+   ],
+   "palette": [
+    "black",
+    "red",
+    "burgundy",
+    "white"
+   ],
+   "desc": "wearing a {c} satin corset cinching her waist with her breasts lifted and visible above the cups, a matching thong and garters",
+   "open": "wearing a {c} satin corset cinching her waist, her bare breasts and nipples uncovered above the open cups, completely bare from the waist down"
+  },
+  "fishnet": {
+   "label": "fishnet bodystocking",
+   "aliases": [
+    "fishnets?",
+    "fishnet bodystocking",
+    "body ?stocking",
+    "mesh",
+    "net bodysuit"
+   ],
+   "palette": [
+    "black",
+    "white",
+    "red"
+   ],
+   "desc": "wearing a {c} fishnet bodystocking over her bare skin, her nipples and breast shape visible through the net",
+   "open": "wearing a {c} open-crotch fishnet bodystocking, her bare breasts and nipples visible through the net, completely bare between her thighs"
+  },
+  "harness": {
+   "label": "strappy harness lingerie",
+   "aliases": [
+    "harness",
+    "strappy",
+    "cage bra",
+    "strappy lingerie",
+    "bondage lingerie",
+    "straps"
+   ],
+   "palette": [
+    "black",
+    "red"
+   ],
+   "desc": "wearing {c} strappy elastic harness lingerie, straps crossing her bare breasts, hips and thighs",
+   "open": "wearing {c} strappy elastic harness lingerie, straps framing her bare breasts, hips and thighs, completely bare between her thighs"
+  },
+  "crotchless": {
+   "label": "crotchless set",
+   "aliases": [
+    "crotchless",
+    "open[- ]crotch",
+    "open[- ]cup",
+    "peek[- ]a[- ]boo"
+   ],
+   "palette": [
+    "black",
+    "red",
+    "white"
+   ],
+   "desc": "wearing a {c} crotchless lace set with an open-cup bra that leaves her nipples exposed and the crotch left open, her pussy exposed",
+   "open": "wearing a {c} crotchless lace set with an open-cup bra that leaves her nipples exposed and the crotch left open, her pussy and anus fully exposed"
+  },
+  "satin_slip": {
+   "label": "silk slip",
+   "aliases": [
+    "slip",
+    "silk slip",
+    "satin slip",
+    "silk",
+    "satin"
+   ],
+   "palette": [
+    "champagne",
+    "black",
+    "emerald green",
+    "red",
+    "ivory"
+   ],
+   "desc": "wearing a short {c} satin slip with thin straps, riding up her hips, no bra, her nipples faintly visible through the silk",
+   "open": "wearing a short {c} satin slip pulled up around her waist and the straps down, her bare breasts and nipples uncovered, completely bare from the waist down"
+  },
+  "robe": {
+   "label": "open robe",
+   "aliases": [
+    "robe",
+    "dressing gown",
+    "kimono",
+    "open robe",
+    "satin robe",
+    "bathrobe"
+   ],
+   "palette": [
+    "white",
+    "black",
+    "red",
+    "silk champagne"
+   ],
+   "desc": "wearing a loosely tied {c} satin robe hanging open to show her bare chest and belly, a thong underneath",
+   "open": "wearing a {c} satin robe hanging completely open and slipping off her shoulders, naked underneath, her bare breasts and nipples uncovered"
+  },
+  "micro_bikini": {
+   "label": "micro bikini",
+   "aliases": [
+    "micro bikini",
+    "bikini",
+    "swimsuit",
+    "string bikini",
+    "swimwear",
+    "thong bikini"
+   ],
+   "palette": [
+    "black",
+    "red",
+    "white",
+    "neon pink",
+    "orange"
+   ],
+   "desc": "wearing a tiny {c} string bikini, the triangle top barely covering her nipples and the thong bottoms tied at the hips",
+   "open": "wearing only a tiny {c} bikini top pushed up over her bare breasts, completely bare from the waist down"
+  },
+  "oversized_shirt": {
+   "label": "oversized shirt",
+   "aliases": [
+    "oversized shirt",
+    "boyfriend shirt",
+    "big shirt",
+    "button[- ]up",
+    "dress shirt",
+    "white shirt",
+    "t[- ]?shirt",
+    "tee",
+    "band tee"
+   ],
+   "palette": [
+    "white",
+    "black",
+    "grey"
+   ],
+   "desc": "wearing only an oversized unbuttoned {c} shirt hanging open over her bare breasts, no bra, tiny panties underneath",
+   "open": "wearing only an oversized unbuttoned {c} shirt hanging wide open and sliding off one shoulder, her bare breasts uncovered, completely bare from the waist down"
+  },
+  "tee_panties": {
+   "label": "tee and panties",
+   "aliases": [
+    "tee and panties",
+    "tank top and panties",
+    "sleep(?:wear| shirt)",
+    "pyjamas",
+    "pajamas",
+    "pjs",
+    "cotton panties",
+    "boy ?shorts"
+   ],
+   "palette": [
+    "white",
+    "pink",
+    "black",
+    "grey"
+   ],
+   "desc": "wearing a tight {c} cotton tank top with no bra, her nipples showing, and snug cotton panties",
+   "open": "wearing only a tight {c} cotton tank top pulled up over her bare breasts, completely bare from the waist down"
+  },
+  "wet_tee": {
+   "label": "wet white tee",
+   "aliases": [
+    "wet (?:white )?t[- ]?shirt",
+    "wet tee",
+    "wet shirt"
+   ],
+   "palette": [
+    "white"
+   ],
+   "desc": "wearing a soaked white t-shirt clinging to her skin and fully see-through, nipples and breasts clearly visible, tiny wet panties",
+   "open": "wearing only a soaked white t-shirt pulled up and clinging to her ribs, her bare wet breasts uncovered, completely bare from the waist down"
+  },
+  "sundress": {
+   "label": "sundress",
+   "aliases": [
+    "sun ?dress",
+    "dress",
+    "summer dress",
+    "short dress",
+    "mini ?dress",
+    "skirt"
+   ],
+   "palette": [
+    "floral",
+    "white",
+    "red",
+    "black"
+   ],
+   "desc": "wearing a short {c} summer dress with thin straps, no bra, the hem high on her thighs",
+   "open": "wearing a short {c} summer dress hiked up around her waist with the straps pulled down, her bare breasts uncovered, completely bare from the waist down"
+  },
+  "topless_jeans": {
+   "label": "topless in jeans",
+   "aliases": [
+    "jeans",
+    "topless in jeans",
+    "unbuttoned jeans",
+    "jeans unbuttoned",
+    "topless with jeans"
+   ],
+   "palette": [
+    "blue",
+    "black"
+   ],
+   "desc": "topless, wearing only unbuttoned low-rise {c} jeans, her bare breasts and nipples fully exposed",
+   "open": "wearing only {c} jeans pulled down around her knees, her bare breasts uncovered, completely bare between her thighs"
+  },
+  "towel": {
+   "label": "towel",
+   "aliases": [
+    "towel",
+    "wrapped in (?:a )?towel",
+    "just out of the shower",
+    "after (?:the )?shower"
+   ],
+   "palette": [
+    "white",
+    "grey"
+   ],
+   "desc": "wearing only a {c} towel wrapped loosely around her body, slipping down, damp skin",
+   "open": "a {c} towel fallen open beneath her, completely naked, damp skin"
+  },
+  "latex": {
+   "label": "latex set",
+   "aliases": [
+    "latex",
+    "pvc",
+    "leather(?: set| lingerie)?",
+    "vinyl"
+   ],
+   "palette": [
+    "black",
+    "red"
+   ],
+   "desc": "wearing a glossy {c} latex bra and tight latex shorts with shine highlights on the material",
+   "open": "wearing a glossy {c} latex bra pulled down under her bare breasts and latex shorts pulled down around her knees, completely bare between her thighs"
+  }
+ },
+ "colors": {
+  "black": [
+   "black"
+  ],
+  "red": [
+   "red",
+   "scarlet",
+   "crimson"
+  ],
+  "white": [
+   "white",
+   "ivory"
+  ],
+  "pink": [
+   "pink",
+   "blush",
+   "dusty pink"
+  ],
+  "blue": [
+   "blue",
+   "navy"
+  ],
+  "purple": [
+   "purple",
+   "lavender",
+   "violet"
+  ],
+  "green": [
+   "green",
+   "emerald"
+  ],
+  "burgundy": [
+   "burgundy",
+   "wine",
+   "maroon"
+  ],
+  "champagne": [
+   "champagne",
+   "gold",
+   "nude-tone"
+  ]
+ },
+ "toy_styles": {
+  "dildo": {
+   "pink": {
+    "aliases": [
+     "pink"
+    ],
+    "text": "a pink silicone dildo"
+   },
+   "purple": {
+    "aliases": [
+     "purple",
+     "violet"
+    ],
+    "text": "a purple glittery silicone dildo"
+   },
+   "black": {
+    "aliases": [
+     "black"
+    ],
+    "text": "a black realistic silicone dildo"
+   },
+   "glass": {
+    "aliases": [
+     "glass",
+     "clear",
+     "crystal",
+     "translucent"
+    ],
+    "text": "a clear glass dildo with a smooth curved shaft"
+   },
+   "flesh": {
+    "aliases": [
+     "flesh(?:-toned)?",
+     "realistic",
+     "skin[- ]toned?"
+    ],
+    "text": "a realistic flesh-toned veined silicone dildo"
+   },
+   "big": {
+    "aliases": [
+     "big",
+     "large",
+     "huge",
+     "thick"
+    ],
+    "text": "a thick realistic flesh-toned silicone dildo"
+   }
+  },
+  "plug": {
+   "steel_red": {
+    "aliases": [
+     "steel",
+     "metal",
+     "silver",
+     "jewel(?:led)?",
+     "red jewel"
+    ],
+    "text": "a polished steel butt plug with a round red jewel on its flared base"
+   },
+   "steel_blue": {
+    "aliases": [
+     "blue"
+    ],
+    "text": "a polished steel butt plug with a round blue jewel on its flared base"
+   },
+   "pink": {
+    "aliases": [
+     "pink"
+    ],
+    "text": "a pink silicone butt plug with a flared base"
+   },
+   "black": {
+    "aliases": [
+     "black"
+    ],
+    "text": "a black silicone butt plug with a flared base"
+   },
+   "gold": {
+    "aliases": [
+     "gold(?:en)?"
+    ],
+    "text": "a gold-coloured metal butt plug with a pink jewel on its flared base"
+   },
+   "tail": {
+    "aliases": [
+     "fox ?tail",
+     "tail",
+     "bunny tail",
+     "cat tail"
+    ],
+    "text": "a polished steel butt plug with a round jewel base attached to a fluffy copper-red fox tail trailing behind her"
+   }
+  }
+ },
+ "acts": {
+  "finger": {
+   "label": "fingering herself",
+   "aliases": [
+    "finger(?:s|ing|ed)?(?: herself| her pussy| your pussy| yourself)?",
+    "touch(?:es|ing)? (?:herself|yourself)",
+    "masturbat\\w+",
+    "playing with (?:her|your) pussy",
+    "two fingers",
+    "fingers inside",
+    "play(?:ing)? with (?:herself|yourself)",
+    "self[- ]?play"
+   ],
+   "text": {
+    "front": "her hand is between her spread thighs with two fingers pushed inside her wet pussy, the fingers and knuckles clearly visible on her pussy, her other hand spreading her labia",
+    "rear": "her hand reaches back between her thighs with two fingers pushed inside her wet pussy, the fingers clearly visible, her anus visible above",
+    "side": "her hand is between her thighs with two fingers pushed inside her wet pussy, the fingers and knuckles clearly visible"
+   }
+  },
+  "finger_clit": {
+   "label": "rubbing her clit",
+   "aliases": [
+    "rub(?:s|bing)? (?:her |your )?clit",
+    "clit (?:play|rubbing|touching)",
+    "touch(?:es|ing)? (?:her |your )?clit",
+    "rubbing (?:herself|yourself)",
+    "rubbing"
+   ],
+   "text": {
+    "front": "rubbing her clit with two fingertips in a circular motion, hand with five correctly shaped fingers clearly visible, her other hand spreading her labia open, glistening wet pussy",
+    "rear": "one hand reaching back between her thighs rubbing her clit with two fingertips, hand with five correctly shaped fingers clearly visible, her pussy and anus visible",
+    "side": "rubbing her clit with two fingertips, hand with five correctly shaped fingers clearly visible, glistening wet pussy"
+   }
+  },
+  "finger_anal": {
+   "label": "fingering her ass",
+   "aliases": [
+    "anal finger(?:ing)?",
+    "finger(?:ing|s)? (?:her |your )?(?:ass|anus|asshole|butt|butthole)",
+    "finger in (?:her |your )?(?:ass|butt)",
+    "ass play"
+   ],
+   "text": {
+    "front": "one finger pushed into her anus while her other hand holds her thigh, hand with five correctly shaped fingers clearly visible, her pussy glistening above",
+    "rear": "one hand reaching back with a finger pushed into her anus, hand with five correctly shaped fingers clearly visible, her other hand pulling her buttock aside, her pussy glistening below",
+    "side": "one finger pushed into her anus, hand with five correctly shaped fingers clearly visible"
+   }
+  },
+  "dildo": {
+   "label": "using a dildo",
+   "aliases": [
+    "dildos?",
+    "toy",
+    "toys",
+    "sex toy",
+    "fake cock",
+    "strap[- ]?on"
+   ],
+   "text": {
+    "front": "{toy} with a suction-cup base is held in her hand and pushed into her pussy, the dildo clearly visible between her spread thighs, her labia around it",
+    "rear": "{toy} with a suction-cup base is held in her hand reaching back and pushed into her pussy from behind, the dildo clearly visible between her thighs, her anus visible above it",
+    "side": "{toy} with a suction-cup base is held in her hand and pushed into her pussy, the dildo clearly visible between her thighs"
+   }
+  },
+  "dildo_anal": {
+   "label": "dildo in her ass",
+   "aliases": [
+    "anal dildo",
+    "dildo (?:in|up) (?:her |your )?(?:ass|anus|butt|asshole)",
+    "dildo anal"
+   ],
+   "text": {
+    "front": "{toy} with a suction-cup base is held in her hand and pushed into her anus, the dildo clearly visible, her pussy glistening above it",
+    "rear": "{toy} with a suction-cup base is held in her hand reaching back and pushed into her anus, the dildo clearly visible between her buttocks, her pussy glistening below it",
+    "side": "{toy} with a suction-cup base is held in her hand and pushed into her anus, the dildo clearly visible"
+   }
+  },
+  "plug": {
+   "label": "wearing a butt plug",
+   "aliases": [
+    "butt ?plugs?",
+    "anal plugs?",
+    "plug(?:ged)?",
+    "plugs",
+    "tail plug"
+   ],
+   "text": {
+    "front": "{plug} sits fully seated in her anus, its flared base clearly visible below her pussy",
+    "rear": "{plug} sits fully seated in her anus, its flared base clearly visible between her parted buttocks, her pussy below it",
+    "side": "{plug} sits fully seated in her anus, its flared base clearly visible"
+   }
+  },
+  "wand": {
+   "label": "using a vibrating wand",
+   "aliases": [
+    "wands?",
+    "vibrators?",
+    "magic wand",
+    "hitachi",
+    "vibrating",
+    "bullet vibrator"
+   ],
+   "text": {
+    "front": "a white magic-wand vibrator pressed against her clit held in her hand, the round head and handle clearly shaped, her other hand spreading her labia, glistening wet pussy",
+    "rear": "a white magic-wand vibrator held between her thighs against her clit from behind, the round head and handle clearly shaped, her pussy and anus visible",
+    "side": "a white magic-wand vibrator pressed against her clit, the round head and handle clearly shaped, glistening wet pussy"
+   }
+  },
+  "ride": {
+   "label": "riding a dildo",
+   "aliases": [
+    "rid(?:e|es|ing|den)(?: (?:a |the |your |her )?(?:\\w+ )?(?:dildo|toy|cock))?",
+    "suction (?:cup )?dildo",
+    "bounc(?:e|ing) on (?:a |the )?(?:dildo|toy)"
+   ],
+   "text": {
+    "front": "{toy} stuck upright by its suction-cup base to the surface between her knees, she lowers her pussy onto the dildo, half of it inside her, clearly visible",
+    "rear": "{toy} stuck upright by its suction-cup base to the surface below her, she lowers her pussy onto the dildo, half of it inside her, clearly visible from behind",
+    "side": "{toy} stuck upright by its suction-cup base, she lowers her pussy onto the dildo, half of it inside her, clearly visible"
+   }
+  }
+ },
+ "combos": [
+  {
+   "needs": [
+    "dildo",
+    "plug"
+   ],
+   "label": "dildo and butt plug together",
+   "text": {
+    "front": "a dildo pushed halfway into her pussy and at the same time a butt plug fully seated in her anus, {toy} held in one hand, {plug} with its flared base visible, both toys clearly visible as separate distinct objects, her hand with five correctly shaped fingers on the dildo, glistening wetness",
+    "rear": "{toy} held by one hand reaching back, pushed halfway into her pussy, and at the same time {plug} fully seated in her anus with its flared base visible, both toys clearly visible as separate distinct objects, her hand with five correctly shaped fingers on the dildo, glistening wetness",
+    "side": "{toy} pushed halfway into her pussy and {plug} fully seated in her anus, both toys clearly visible as separate distinct objects"
+   }
+  },
+  {
+   "needs": [
+    "finger",
+    "plug"
+   ],
+   "label": "fingering with a plug in",
+   "text": {
+    "front": "two fingers of one hand sliding inside her wet pussy, hand with five correctly shaped fingers clearly visible, while {plug} sits fully seated in her anus with the flared base visible below",
+    "rear": "one hand reaching back between her thighs with two fingers sliding inside her wet pussy, hand with five correctly shaped fingers clearly visible, while {plug} sits fully seated in her anus with its flared base visible",
+    "side": "two fingers sliding inside her wet pussy, hand with five correctly shaped fingers clearly visible, while {plug} sits fully seated in her anus"
+   }
+  },
+  {
+   "needs": [
+    "finger_clit",
+    "plug"
+   ],
+   "label": "rubbing her clit with a plug in",
+   "text": {
+    "front": "rubbing her clit with two fingertips, hand with five correctly shaped fingers clearly visible, while {plug} sits fully seated in her anus with the flared base visible",
+    "rear": "one hand reaching back between her thighs rubbing her clit with two fingertips, hand with five correctly shaped fingers clearly visible, while {plug} sits fully seated in her anus with the flared base visible",
+    "side": "rubbing her clit with two fingertips while {plug} sits fully seated in her anus"
+   }
+  },
+  {
+   "needs": [
+    "finger_clit",
+    "dildo"
+   ],
+   "label": "dildo in her pussy, rubbing her clit",
+   "text": {
+    "front": "{toy} pushed halfway into her pussy and held by one hand while the fingertips of her other hand, with five correctly shaped fingers, rub her clit, labia stretched around the shaft, the shaft one clean straight shape, only one dildo",
+    "rear": "{toy} held by one hand pushed halfway into her pussy from behind while her other hand reaches between her thighs rubbing her clit, hand with five correctly shaped fingers, the shaft one clean straight shape, only one dildo",
+    "side": "{toy} pushed halfway into her pussy while the fingertips of her other hand rub her clit, only one dildo"
+   }
+  },
+  {
+   "needs": [
+    "finger",
+    "finger_anal"
+   ],
+   "label": "fingering both holes",
+   "text": {
+    "front": "one hand with two fingers inside her pussy while a finger of her other hand is pushed into her anus, both hands with five correctly shaped fingers clearly visible, glistening wetness",
+    "rear": "one hand reaching back with two fingers inside her pussy while her other hand reaches back with a finger pushed into her anus, both hands with five correctly shaped fingers clearly visible, glistening wetness",
+    "side": "two fingers inside her pussy and a finger of her other hand in her anus, both hands with five correctly shaped fingers clearly visible"
+   }
+  },
+  {
+   "needs": [
+    "wand",
+    "plug"
+   ],
+   "label": "wand and butt plug",
+   "text": {
+    "front": "a white magic-wand vibrator pressed against her clit while {plug} sits fully seated in her anus with the flared base visible, both toys clearly shaped and distinct",
+    "rear": "a white magic-wand vibrator held between her thighs against her clit while {plug} sits fully seated in her anus with its flared base visible, both toys clearly shaped and distinct",
+    "side": "a white magic-wand vibrator pressed against her clit while {plug} sits fully seated in her anus, both toys clearly shaped and distinct"
+   }
+  },
+  {
+   "needs": [
+    "wand",
+    "dildo"
+   ],
+   "label": "wand and dildo",
+   "text": {
+    "front": "{toy} pushed halfway into her pussy and held by one hand while the other hand presses a white magic-wand vibrator against her clit, both toys clearly shaped and distinct, only one dildo",
+    "rear": "{toy} pushed halfway into her pussy from behind while a white magic-wand vibrator is pressed against her clit, both toys clearly shaped and distinct, only one dildo",
+    "side": "{toy} pushed halfway into her pussy while a white magic-wand vibrator presses against her clit, both toys clearly shaped and distinct"
+   }
+  },
+  {
+   "needs": [
+    "ride",
+    "plug"
+   ],
+   "label": "riding a dildo with a plug in",
+   "text": {
+    "front": "lowering herself onto {toy} stuck upright by its suction-cup base, about half inside her pussy, while {plug} sits fully seated in her anus, both toys clearly visible and distinct, only one dildo",
+    "rear": "lowering herself onto {toy} stuck upright by its suction-cup base, about half inside her pussy, while {plug} sits fully seated in her anus with its flared base visible, both toys clearly visible and distinct, only one dildo",
+    "side": "lowering herself onto {toy} stuck upright by its suction-cup base while {plug} sits fully seated in her anus, both toys clearly visible and distinct"
+   }
+  },
+  {
+   "needs": [
+    "dildo",
+    "dildo_anal"
+   ],
+   "label": "double dildo",
+   "text": {
+    "front": "one dildo pushed halfway into her pussy and a second smaller dildo pushed into her anus, both toys clearly visible as separate distinct objects, each held by one of her hands with five correctly shaped fingers",
+    "rear": "one dildo pushed halfway into her pussy and a second smaller dildo pushed into her anus, both toys clearly visible as separate distinct objects, each held by one of her hands with five correctly shaped fingers",
+    "side": "one dildo pushed halfway into her pussy and a second smaller dildo in her anus, both toys clearly visible as separate distinct objects"
+   }
+  }
+ ],
+ "random": {
+  "outfit_weights_no_act": {
+   "nude": 3,
+   "lace_set": 5,
+   "lace_bodysuit": 2,
+   "sheer_babydoll": 3,
+   "garter_stockings": 4,
+   "corset": 2,
+   "fishnet": 1,
+   "satin_slip": 2,
+   "robe": 1,
+   "oversized_shirt": 2,
+   "tee_panties": 1,
+   "micro_bikini": 1
+  },
+  "outfit_weights_act": {
+   "nude": 5,
+   "lace_set": 4,
+   "lace_bodysuit": 1,
+   "sheer_babydoll": 2,
+   "garter_stockings": 4,
+   "corset": 1,
+   "crotchless": 2,
+   "stockings_only": 2,
+   "harness": 1,
+   "satin_slip": 1
+  },
+  "setting_weights": {
+   "bed": 6,
+   "couch": 2,
+   "bathroom": 1,
+   "floor": 1,
+   "hotel": 1,
+   "window": 1,
+   "studio": 1
+  },
+  "light_weights": {
+   "window": 3,
+   "lamp": 4,
+   "flash": 2,
+   "golden": 1,
+   "moody": 2,
+   "candle": 1
+  }
+ },
+ "negatives": {
+  "anatomy": "bad anatomy, bad hands, extra fingers, missing fingers, fused fingers, too many fingers, malformed hands, extra arms, extra legs, extra breasts, flat chest, flattened chest, no breasts, deformed genitals, extra holes, fused labia, mutated body",
+  "toys": "malformed toy, deformed toy, broken toy, bent toy, floating toy, toy not connected to her body, two dildos, duplicate toy, melted toy, impossible toy, wrong shaped toy",
+  "nude": "clothed, clothes, dressed, underwear, panties, bra, lingerie",
+  "exposed": "censored, mosaic, blurred genitals, panties covering her pussy, fabric covering her crotch, covered genitals, clothed crotch",
+  "bodyonly": "portrait, headshot, face close-up, glasses, face",
+  "face": "cropped head, cropped feet, face out of frame"
+ },
+ "hints": {
+  "view": {
+   "rear": [
+    "from behind",
+    "rear view",
+    "from the back",
+    "back view",
+    "rear"
+   ],
+   "front": [
+    "from the front",
+    "front view"
+   ],
+   "side": [
+    "from the side",
+    "side view"
+   ]
+  },
+  "open": [
+   "spread(?:ing)?",
+   "open",
+   "wide",
+   "legs apart",
+   "exposed"
+  ],
+  "focus": {
+   "vulva": [
+    "pussy",
+    "pussies",
+    "vulva",
+    "vagina",
+    "cunt",
+    "clit(?:oris)?",
+    "labia",
+    "snatch",
+    "cooch",
+    "kitty",
+    "twat",
+    "crotch"
+   ],
+   "ass": [
+    "ass",
+    "asshole",
+    "anus",
+    "butt(?:hole)?",
+    "booty",
+    "bum",
+    "backside",
+    "rimming"
+   ]
+  },
+  "exposed_on": [
+   "pulled aside",
+   "panties aside",
+   "thong aside",
+   "pushed aside",
+   "exposed",
+   "bottomless",
+   "open version",
+   "show everything",
+   "uncovered"
+  ],
+  "exposed_off": [
+   "covered",
+   "keep it on",
+   "keep (?:them|it) on",
+   "clothed",
+   "dressed",
+   "non[- ]?explicit",
+   "sfw"
+  ]
+ },
+ "surfaces": {
+  "bed": "the bed",
+  "couch": "the couch",
+  "bathroom": "a thick bath mat on the tiles",
+  "shower": "the shower floor",
+  "floor": "the fluffy rug",
+  "kitchen": "the kitchen counter",
+  "desk": "the desk",
+  "hotel": "the hotel bed",
+  "balcony": "a cushioned lounger",
+  "window": "the window seat",
+  "studio": "a posing platform",
+  "garden": "a sun lounger",
+  "beach": "a beach towel on the sand",
+  "pool": "a sun lounger"
+ },
+ "casual_outfits": [
+  "sundress",
+  "tee_panties",
+  "oversized_shirt",
+  "towel",
+  "wet_tee",
+  "robe",
+  "topless_jeans"
+ ],
+ "setting_light": {
+  "shower": "vanity",
+  "bathroom": "vanity",
+  "balcony": "golden",
+  "hotel": "lamp",
+  "beach": "golden",
+  "pool": "window"
+ },
+ "controls": {
+  "sit_floor_open": {
+   "map": "explicit_seated_spread_front",
+   "strength": 0.85
+  },
+  "sit_lean_back_legs_up": {
+   "map": "explicit_seated_floor_open",
+   "strength": 0.85
+  },
+  "kneel_open": {
+   "map": "explicit_kneel_open_full",
+   "strength": 0.85
+  },
+  "kneel_rear_lookback": {
+   "map": "explicit_kneel_rear",
+   "strength": 0.85
+  },
+  "all_fours_lookback": {
+   "map": "explicit_lookback_spread",
+   "strength": 0.85
+  },
+  "prone_ass_up": {
+   "map": "explicit_prone_ass_up",
+   "strength": 0.85
+  },
+  "lie_back_spread": {
+   "map": "explicit_on_back_legs_open",
+   "strength": 0.9
+  },
+  "lie_back_knees_up": {
+   "map": "explicit_butterfly",
+   "strength": 0.85
+  },
+  "lie_legs_held_back": {
+   "map": "explicit_legs_held_back",
+   "strength": 0.9
+  },
+  "squat_front": {
+   "map": "explicit_squat_open",
+   "strength": 0.85
+  },
+  "squat_rear": {
+   "map": "photo_squatting_rear",
+   "strength": 0.85
+  },
+  "standing_spread": {
+   "map": "explicit_standing_spread",
+   "strength": 0.85
+  },
+  "standing_leg_up": {
+   "map": "explicit_one_leg_up_standing",
+   "strength": 0.85
+  },
+  "standing_wall_lean": {
+   "map": "explicit_wall_lean_spread",
+   "strength": 0.85
+  },
+  "cowgirl_front": {
+   "map": "explicit_cowgirl_front",
+   "strength": 0.85
+  },
+  "reverse_cowgirl": {
+   "map": "explicit_reverse_cowgirl",
+   "strength": 0.85
+  },
+  "side_lying_leg_up": {
+   "map": "side_recline_rear",
+   "strength": 0.8
+  }
+ }
+}

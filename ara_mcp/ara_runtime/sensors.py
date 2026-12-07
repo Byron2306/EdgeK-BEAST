@@ -59,7 +59,7 @@ class SensorService:
         retention_days: int = 7,
         pinned: Callable[[str], bool] | None = None,
     ):
-        self.media_root = Path(media_root).expanduser().resolve()
+        self.media_root = Path(media_root).expanduser().absolute()
         if transcriber is None:
             from ara_mcp.ara_common import transcribe
             transcriber = transcribe
@@ -70,6 +70,24 @@ class SensorService:
     @property
     def raw_root(self) -> Path:
         return self.media_root / "raw"
+
+    @staticmethod
+    def _refuse_symlink_components(path: Path) -> None:
+        current = Path(path.anchor)
+        for part in path.parts[1:]:
+            current = current / part
+            if current.exists() and current.is_symlink():
+                raise ValueError("MEDIA_ROOT_UNSAFE")
+
+    def _prepare_raw_root(self) -> None:
+        self._refuse_symlink_components(self.media_root)
+        self.media_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self._refuse_symlink_components(self.media_root)
+        if self.raw_root.is_symlink():
+            raise ValueError("MEDIA_ROOT_UNSAFE")
+        self.raw_root.mkdir(exist_ok=True, mode=0o700)
+        if self.raw_root.is_symlink() or not self.raw_root.is_dir():
+            raise ValueError("MEDIA_ROOT_UNSAFE")
 
     def _accept(self, data: bytes, mime: str, source: str, *, audio: bool) -> tuple[MediaReceipt, bool]:
         if not isinstance(data, bytes) or not data:
@@ -86,7 +104,7 @@ class SensorService:
         if not matches(data):
             raise ValueError("MIME_MAGIC_MISMATCH")
         digest = hashlib.sha256(data).hexdigest()
-        self.raw_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self._prepare_raw_root()
         path = self.raw_root / f"{digest}.{extension}"
         created = False
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
@@ -134,6 +152,9 @@ class SensorService:
         removed: list[str] = []
         preserved: list[str] = []
         refused: list[str] = []
+        self._refuse_symlink_components(self.media_root)
+        if self.raw_root.is_symlink():
+            raise ValueError("MEDIA_ROOT_UNSAFE")
         if not self.raw_root.is_dir():
             return CleanupReceipt((), (), ())
         cutoff = now - timedelta(days=self.retention_days)

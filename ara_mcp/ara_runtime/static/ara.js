@@ -76,3 +76,37 @@ $('#composer').addEventListener('submit', async (event) => {
 });
 
 window.addEventListener('pagehide', stopTracks);
+
+const portrait = $('#ara-portrait');
+const portraitState = $('#portrait-state');
+
+function updatePortrait() {
+  const ok = portrait.naturalWidth > 0;
+  portrait.hidden = !ok;
+  portraitState.textContent = ok
+    ? 'Verified canonical portrait'
+    : 'Verified portrait unavailable';
+}
+
+portrait.addEventListener('load', updatePortrait);
+portrait.addEventListener('error', updatePortrait);
+if (portrait.complete) updatePortrait();
+
+async function refreshRuntimeHealth() {
+  const status = $('#runtime-state');
+  try {
+    const response = await fetch('/health', {cache:'no-store'});
+    const result = await response.json();
+    const ok = response.ok && result.ok &&
+      result.identity_usable && result.event_chain_usable;
+    status.dataset.ok = String(Boolean(ok));
+    status.textContent = ok
+      ? 'Local runtime ready'
+      : 'Runtime degraded: check service health';
+  } catch {
+    status.dataset.ok = 'false';
+    status.textContent = 'Local runtime unavailable';
+  }
+}
+
+refreshRuntimeHealth();

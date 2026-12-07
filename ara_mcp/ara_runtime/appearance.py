@@ -256,7 +256,11 @@ class AppearanceService:
             pair = self._jobs.get(job_id)
             if pair is None or self._active != job_id or pair[1].state != "pending":
                 return False
-            response = self.http.post(f"{self.comfy_url}/interrupt", json={}, timeout=10)
+            response = self.http.post(
+                f"{self.comfy_url}/interrupt",
+                json={"prompt_id": pair[1].prompt_id},
+                timeout=10,
+            )
             response.raise_for_status()
             updated = RenderReceipt(job_id, pair[1].prompt_id, "cancelled")
             self._jobs[job_id] = (pair[0], updated)

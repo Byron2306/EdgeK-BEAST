@@ -12,14 +12,28 @@
       <div><span class="eyebrow">Local processing</span><h1>Ara</h1><p>Verified identity · explicit senses · protected memory</p></div>
       <div id="capabilities"><span>Identity</span><span>Memory</span><span>Vision</span><span>Voice</span><span>Comfy</span></div>
     </header>
-    <section id="transcript" aria-live="polite"></section>
+    <section class="presence-layout">
+      <aside id="ara-presence">
+        <img id="ara-portrait"
+             src="/api/identity/portrait"
+             alt="Ara's canonical identity portrait">
+        <div class="presence-caption">
+          <h2>Ara</h2>
+          <p id="portrait-state">Verifying portrait</p>
+          <p id="runtime-state" role="status">
+            Checking local runtime
+          </p>
+        </div>
+      </aside>
+      <section id="transcript" aria-live="polite"></section>
+    </section>
     <section id="render-card" hidden><h2>Non-canonical appearance candidate</h2><p id="render-status"></p><button id="cancel-render">Cancel render</button></section>
     <form id="composer">
       <textarea id="text" maxlength="4000" placeholder="Talk with Ara…"></textarea>
       <div class="controls">
         <button type="button" id="talk">Push to talk</button>
         <button type="button" id="camera">Camera snapshot</button>
-        <label><input id="speak" type="checkbox" checked> Speak reply</label>
+        <label><input id="speak" type="checkbox"> Speak reply</label>
         <label><input id="appearance" type="checkbox"> Let Ara propose her look</label>
         <button type="submit">Send</button>
       </div>

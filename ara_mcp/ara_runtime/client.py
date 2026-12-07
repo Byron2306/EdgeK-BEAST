@@ -50,8 +50,11 @@ class RuntimeClient:
         image: tuple[bytes, str, str] | None = None,
         speak: bool = False,
         allow_appearance: bool = True,
+        presentation_persona: str | None = None,
+        timeout: float | None = None,
+        recent_dialogue: list | None = None,
     ) -> dict[str, object]:
-        return self._post("/api/turn", {
+        payload: dict[str, object] = {
             "request_id": request_id,
             "session_id": session_id,
             "text": text,
@@ -59,7 +62,20 @@ class RuntimeClient:
             "image": self._media(image, 12 * 1024 * 1024),
             "speak": speak,
             "allow_appearance": allow_appearance,
-        })
+        }
+        if presentation_persona is not None:
+            payload["presentation_persona"] = presentation_persona
+        if recent_dialogue is not None:
+            payload["recent_dialogue"] = [{"role": d["role"], "content": d["content"]} for d in recent_dialogue]
+        return self._post("/api/turn", payload, timeout=timeout)
+
+    def recall(self, session_id: str, query: str, limit: int = 5, timeout: float = 20) -> dict[str, object]:
+        return self._post("/api/recall", {"session_id": session_id, "query": query, "limit": limit}, timeout=timeout)
+
+    def remember(self, session_id: str, request_id: str, user_text: str, reply: str, *, model: str = "",
+                 source: str = "cloud", timeout: float = 20) -> dict[str, object]:
+        return self._post("/api/remember", {"session_id": session_id, "request_id": request_id, "user_text": user_text,
+                                            "reply": reply, "model": model, "source": source}, timeout=timeout)
 
     def continue_session(self, source: str, target: str) -> dict[str, object]:
         return self._post("/api/session/continue", {"source": source, "target": target})
