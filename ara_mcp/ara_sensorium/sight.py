@@ -242,6 +242,8 @@ class SightPipeline:
             if _is_blank(frame.rgb):
                 semantic = "low-information blank frame"
                 uncertainty.add("blank_frame")
+                relative_depth = {}
+                attention_regions = ()
             else:
                 try:
                     result = self.semantic.observe(frame.rgb, frame.timestamp_s)
@@ -254,16 +256,16 @@ class SightPipeline:
                 except Exception:
                     semantic = "semantic observation unavailable"
                     uncertainty.add("semantic_vision_unavailable")
-            try:
-                relative_depth = dict(self.depth.observe(frame.rgb))
-            except Exception:
-                relative_depth = {}
-                uncertainty.add("relative_depth_unavailable")
-            try:
-                attention_regions = tuple(self.attention.observe(frame.rgb))
-            except Exception:
-                attention_regions = ()
-                uncertainty.add("attention_model_unavailable")
+                try:
+                    relative_depth = dict(self.depth.observe(frame.rgb))
+                except Exception:
+                    relative_depth = {}
+                    uncertainty.add("relative_depth_unavailable")
+                try:
+                    attention_regions = tuple(self.attention.observe(frame.rgb))
+                except Exception:
+                    attention_regions = ()
+                    uncertainty.add("attention_model_unavailable")
             observation = FrameObservation(
                 round(float(frame.timestamp_s), 6), semantic, relative_depth, attention_regions,
                 tuple(_bounded_text(text, 240) for text in visible_text if _bounded_text(text, 240)),

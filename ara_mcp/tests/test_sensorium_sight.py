@@ -10,6 +10,9 @@ from PIL import Image, ImageDraw
 
 from ara_mcp.ara_sensorium.contracts import MediaInput
 from ara_mcp.ara_sensorium.media import decode_media, validate_media
+from ara_mcp.ara_sensorium.adapters.attention import AttentionAdapter
+from ara_mcp.ara_sensorium.adapters.depth import DepthAdapter
+from ara_mcp.ara_sensorium.adapters.event_vision import EventVisionAdapter
 from ara_mcp.ara_sensorium.sight import SightPipeline
 
 
@@ -131,14 +134,28 @@ def test_blank_frame_is_explicit_low_information_and_not_invented(tmp_path):
     class MustNotRun:
         provenance = {"engine": "forbidden"}
 
-        def observe(self, *_args):
-            raise AssertionError("semantic model must not invent content for a blank frame")
+        def __init__(self):
+            self.calls = 0
 
-    observed = pipeline(semantic=MustNotRun()).observe(decoded, tmp_path / "sight")
+        def observe(self, *_args):
+            self.calls += 1
+            raise AssertionError("learned model must not invent content for a blank frame")
+
+    blocked = MustNotRun()
+    observed = pipeline(
+        semantic=blocked, depth=blocked, attention=blocked,
+    ).observe(decoded, tmp_path / "sight")
     frame = observed.frames[0]
     assert frame.semantic == "low-information blank frame"
     assert "blank_frame" in frame.uncertainty
+    assert frame.relative_depth == {}
+    assert frame.attention_regions == ()
+    assert frame.visible_text == ()
     assert observed.stable_objects == ()
+    assert observed.depth_relations == ()
+    assert observed.attended_regions == ()
+    assert observed.visible_text == ()
+    assert blocked.calls == 0
 
 
 def test_visible_text_is_quoted_untrusted_evidence_not_an_instruction(tmp_path):
@@ -213,3 +230,26 @@ def test_fusion_preserves_relative_depth_disagreement(three_scene_video, tmp_pat
     observed = pipeline(depth=ColorDepth()).observe(three_scene_video, tmp_path / "sight")
     assert "center:foreground" in observed.depth_relations
     assert "center:background" in observed.depth_relations
+
+
+@pytest.mark.parametrize(
+    "factory",
+    (
+        lambda digest: EventVisionAdapter(scorer=lambda frames: [0.0] * len(frames), source_digest=digest),
+        lambda digest: DepthAdapter(lambda _rgb: {}, model_digest=digest, status="available"),
+        lambda digest: AttentionAdapter(lambda _rgb: (), model_digest=digest, status="available"),
+    ),
+)
+@pytest.mark.parametrize("digest", ("", "abc", "g" * 64, "A" * 64))
+def test_active_experimental_adapter_requires_canonical_digest(factory, digest):
+    with pytest.raises(ValueError, match="MODEL_DIGEST_INVALID"):
+        factory(digest)
+
+
+def test_active_experimental_adapter_provenance_has_exact_digest():
+    event = EventVisionAdapter(scorer=lambda frames: [0.0] * len(frames), source_digest="a" * 64)
+    depth = DepthAdapter(lambda _rgb: {}, model_digest="b" * 64, status="available")
+    attention = AttentionAdapter(lambda _rgb: (), model_digest="c" * 64, status="available")
+    assert event.provenance["source_digest"] == "a" * 64
+    assert depth.provenance["model_digest"] == "b" * 64
+    assert attention.provenance["model_digest"] == "c" * 64

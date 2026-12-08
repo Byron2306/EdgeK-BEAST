@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from pathlib import Path
 from typing import Callable, Mapping
 
@@ -11,6 +12,7 @@ import numpy as np
 
 _POINTER = Path("/home/byron/sensorium-current-depth")
 _RELATIVE_TERMS = frozenset({"foreground", "midground", "background", "nearer", "farther", "same_relative_plane"})
+_DIGEST = re.compile(r"^[0-9a-f]{64}$")
 
 
 class DepthAdapter:
@@ -22,6 +24,10 @@ class DepthAdapter:
         status: str = "unavailable",
         source_pointer_digest: str = "",
     ):
+        if observer is not None and (not callable(observer) or not _DIGEST.fullmatch(model_digest)):
+            raise ValueError("MODEL_DIGEST_INVALID")
+        if model_digest and not _DIGEST.fullmatch(model_digest):
+            raise ValueError("MODEL_DIGEST_INVALID")
         self._observer = observer
         self.provenance = {
             "engine": "monocular_relative_depth" if observer is not None else "unavailable",

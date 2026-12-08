@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import re
 from typing import Callable, Mapping, Sequence
 
 import numpy as np
+
+
+_DIGEST = re.compile(r"^[0-9a-f]{64}$")
 
 
 class AttentionAdapter:
@@ -15,6 +19,10 @@ class AttentionAdapter:
         model_digest: str = "",
         status: str = "unavailable",
     ):
+        if observer is not None and (not callable(observer) or not _DIGEST.fullmatch(model_digest)):
+            raise ValueError("MODEL_DIGEST_INVALID")
+        if model_digest and not _DIGEST.fullmatch(model_digest):
+            raise ValueError("MODEL_DIGEST_INVALID")
         self._observer = observer
         self.provenance = {
             "engine": "visual_attention_model" if observer is not None else "unavailable",

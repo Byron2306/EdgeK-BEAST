@@ -9,6 +9,7 @@ identified as a baseline rather than synthetic DVS events.
 from __future__ import annotations
 
 import hashlib
+import re
 from pathlib import Path
 from typing import Callable, Sequence
 
@@ -19,6 +20,7 @@ from ..contracts import DecodedFrame
 
 _POINTER = Path("/home/byron/sensorium-current-v2e")
 _REFERENCE = Path("/home/byron/sensorium-reference-sources/v2e")
+_DIGEST = re.compile(r"^[0-9a-f]{64}$")
 
 
 def _source_digest(path: Path) -> str | None:
@@ -43,13 +45,17 @@ class EventVisionAdapter:
         *,
         scorer: Callable[[Sequence[DecodedFrame]], Sequence[float]] | None = None,
         source_digest: str | None = None,
-        source_status: str = "unavailable",
+        source_status: str | None = None,
     ):
+        if scorer is not None and (not callable(scorer) or not _DIGEST.fullmatch(source_digest or "")):
+            raise ValueError("MODEL_DIGEST_INVALID")
+        if source_digest and not _DIGEST.fullmatch(source_digest):
+            raise ValueError("MODEL_DIGEST_INVALID")
         self._scorer = scorer
         self.degradation = None if scorer is not None else "event_vision_unavailable"
         self.provenance = {
             "engine": "v2e" if scorer is not None else "frame_difference_baseline",
-            "source_status": source_status,
+            "source_status": source_status or ("configured" if scorer is not None else "unavailable"),
             "source_digest": source_digest or "",
             "measurement": "relative_frame_change",
         }
