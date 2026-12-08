@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from time import monotonic, sleep
 from types import MappingProxyType
-from typing import Mapping
+from typing import Literal, Mapping
 
 
 ZERO_HASH = "0" * 64
@@ -83,6 +83,7 @@ class RuntimeMemoryHit:
     session_id: str
     excerpt: str
     score: float
+    role: Literal["user", "assistant"] | None = None
 
 
 class EventStore:
@@ -385,16 +386,21 @@ class EventStore:
         predicate = ""
         if session_ids is not None:
             placeholders = ",".join("?" for _ in session_ids)
-            predicate = f"AND session_id IN ({placeholders}) "
+            predicate = f"AND search.session_id IN ({placeholders}) "
         with self._connect() as connection:
             rows = connection.execute(
-                "SELECT event_seq, session_id, content, bm25(runtime_event_search) AS rank "
-                "FROM runtime_event_search WHERE runtime_event_search MATCH ? "
+                "SELECT search.event_seq, search.session_id, search.content, events.kind, "
+                "bm25(runtime_event_search) AS rank FROM runtime_event_search AS search "
+                "JOIN runtime_events AS events ON events.seq=search.event_seq "
+                "WHERE runtime_event_search MATCH ? "
                 f"{predicate}ORDER BY rank LIMIT ?",
                 (expression, *(session_ids or ()), min(limit, 100)),
             ).fetchall()
+        roles = {"user_message": "user", "assistant_message": "assistant"}
         return [
-            RuntimeMemoryHit(row["event_seq"], row["session_id"], row["content"], -float(row["rank"]))
+            RuntimeMemoryHit(
+                row["event_seq"], row["session_id"], row["content"], -float(row["rank"]), roles.get(row["kind"]),
+            )
             for row in rows
         ]
 

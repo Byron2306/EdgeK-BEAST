@@ -121,5 +121,10 @@ def test_scoped_memory_keeps_historical_recall_and_excludes_unlinked_runtime(sto
     assert {hit.memory_id for hit in scoped.hits} == {
         "historical:1", f"runtime:{telegram.seq}", f"runtime:{dashboard.seq}",
     }
+    assert {hit.memory_id: hit.role for hit in scoped.hits} == {
+        "historical:1": "user",
+        f"runtime:{telegram.seq}": "user",
+        f"runtime:{dashboard.seq}": "assistant",
+    }
     unscoped = memory.retrieve("orchid", DASHBOARD)
     assert f"runtime:{acceptance.seq}" in {hit.memory_id for hit in unscoped.hits}

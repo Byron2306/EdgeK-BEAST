@@ -29,7 +29,8 @@ _HISTORY_LIMIT = 28
 _TEXT_LIMIT = 4000
 _REPLY_LIMIT = 8000
 _MEMORY_LIMIT = 5
-LocalTurnStatus = Literal["pending", "completed", "failed"]
+TurnWriteStatus = Literal["pending", "completed", "failed"]
+_WriteRoute = Literal["event_store", "cloud", "local"]
 
 
 @dataclass(frozen=True)
@@ -57,6 +58,26 @@ class ConversationResult:
     degraded: tuple[str, ...]
     memory_refs: tuple[str, ...]
     event_head: str | None
+
+
+@dataclass(frozen=True)
+class _PendingWrite:
+    route: _WriteRoute
+    channel: str
+    request_id: str
+
+    @classmethod
+    def read(cls, path: Path) -> _PendingWrite:
+        marker = json.loads(path.read_text(encoding="utf-8"))
+        if len(marker) == 2:
+            # Existing markers came exclusively from the local runtime.
+            return cls("local", *marker)
+        return cls(*marker)
+
+    def save(self, path: Path) -> None:
+        staging = path.with_suffix(".pending.tmp")
+        staging.write_text(json.dumps((self.route, self.channel, self.request_id)), encoding="utf-8")
+        staging.replace(path)
 
 
 def _persistence_id(request: ConversationRequest) -> str:
@@ -140,9 +161,9 @@ def _completed_result(completed: EventRecord) -> ConversationResult:
 class ConversationService:
     """Answer linked turns with cloud inference and a runtime-owned local fallback.
 
-    Adapters using the same event store share a lock directory. The local turn
-    port records its completion in that store. Its status port honors the
-    supplied timeout and reports failure only once further writes are impossible.
+    Adapters using the same event store share a lock directory. Both write
+    ports record completion in that store. Status ports honor the supplied
+    timeout and report failure only once further writes are impossible.
     """
 
     def __init__(
@@ -152,20 +173,27 @@ class ConversationService:
         scope_session: str,
         cloud_chat: Callable[[list[dict[str, str]]], tuple[str, Mapping[str, object]]] | None,
         local_turn: Callable[..., Mapping[str, object]],
-        local_status: Callable[..., LocalTurnStatus],
+        local_status: Callable[..., TurnWriteStatus],
         recall: Callable[..., Mapping[str, object]],
         lock_root: Path,
         style_path: Path,
         notes: Callable[[], Sequence],
         clock: Callable[[], datetime],
         remember: Callable[..., object] | None = None,
+        remember_status: Callable[..., TurnWriteStatus] | None = None,
+        remember_resolution_timeout: float = 30.0,
         local_resolution_timeout: float = 30.0,
     ):
         if not math.isfinite(local_resolution_timeout) or local_resolution_timeout <= 0:
             raise ValueError("INVALID_LOCAL_RESOLUTION_TIMEOUT")
+        if not math.isfinite(remember_resolution_timeout) or remember_resolution_timeout <= 0:
+            raise ValueError("INVALID_REMEMBER_RESOLUTION_TIMEOUT")
         self.events = events
         self.scope_session = scope_session
         self.remember = remember if remember is not None else events.append_external_turn_once
+        self.remember_status = remember_status
+        self.remember_resolution_timeout = remember_resolution_timeout
+        self._remember_route: _WriteRoute = "cloud" if remember is not None else "event_store"
         self.cloud_chat = cloud_chat
         self.local_turn = local_turn
         self.local_status = local_status
@@ -196,14 +224,15 @@ class ConversationService:
         scope = self.scope_session
         if channel == scope or channel not in self.events.linked_sessions(scope):
             raise ValueError("UNLINKED_CONVERSATION_CHANNEL")
-        if pending.exists():
-            pending_channel, pending_request_id = json.loads(pending.read_text(encoding="utf-8"))
-            self._resolve_local(pending_channel, pending_request_id, pending)
-
         request_id = _persistence_id(request)
         completed = self.events.completed_turn(channel, request_id)
         if completed is not None:
             return _completed_result(completed)
+        if pending.exists():
+            earlier = _PendingWrite.read(pending)
+            completed = self._resolve_write(earlier, pending)
+            if completed is not None and (earlier.channel, earlier.request_id) == (channel, request_id):
+                return _completed_result(completed)
         if self.events.has_request_dialogue(channel, request_id):
             raise RuntimeError("LOCAL_TURN_FAILED_INCOMPLETE")
 
@@ -230,56 +259,76 @@ class ConversationService:
             except Exception:
                 pass
             else:
-                self.remember(
-                    channel, request_id, text, reply, source="cloud", model=model,
-                    provenance=provenance, degraded=degraded, memory_refs=memory_refs,
+                return self._write_turn(
+                    _PendingWrite(self._remember_route, channel, request_id), pending,
+                    lambda: self.remember(
+                        channel, request_id, text, reply, source="cloud", model=model,
+                        provenance=provenance, degraded=degraded, memory_refs=memory_refs,
+                    ),
                 )
-                completed = self.events.completed_turn(channel, request_id)
-                if completed is None:
-                    raise RuntimeError("CLOUD_TURN_NOT_PERSISTED")
-                return _completed_result(completed)
 
-        # Record the dispatch before calling the runtime. If this process exits
-        # or resolution times out, the next holder must resolve the same turn.
-        staging = pending.with_suffix(".pending.tmp")
-        staging.write_text(json.dumps((channel, request_id)), encoding="utf-8")
-        staging.replace(pending)
-        try:
-            self.local_turn(
+        return self._write_turn(
+            _PendingWrite("local", channel, request_id), pending,
+            lambda: self.local_turn(
                 request_id, channel, text, scope_session=scope, recent_dialogue=recent,
                 presentation_persona=persona, speak=False, allow_appearance=False,
                 provenance=provenance, degraded=("cloud", *degraded),
-            )
+            ),
+        )
+
+    def _write_turn(self, write: _PendingWrite, pending: Path, dispatch: Callable[[], object]) -> ConversationResult:
+        # The marker survives process exit and uncertain remote writes.
+        write.save(pending)
+        try:
+            dispatch()
         except Exception:
-            completed = self._resolve_local(channel, request_id, pending)
+            completed = self._resolve_write(write, pending)
             if completed is None:
                 raise
         else:
-            completed = self._resolve_local(channel, request_id, pending)
+            completed = self._resolve_write(write, pending)
             if completed is None:
-                raise RuntimeError("LOCAL_TURN_NOT_PERSISTED")
+                error = "LOCAL_TURN_NOT_PERSISTED" if write.route == "local" else "CLOUD_TURN_NOT_PERSISTED"
+                raise RuntimeError(error)
         return _completed_result(completed)
 
-    def _resolve_local(self, channel: str, request_id: str, pending: Path) -> EventRecord | None:
-        deadline = monotonic() + self.local_resolution_timeout
+    def _resolve_write(self, write: _PendingWrite, pending: Path) -> EventRecord | None:
+        if write.route == "event_store":
+            # This append runs synchronously in the lock holder's process. Once
+            # it returns or that process exits, there is no writer left to wait for.
+            completed = self.events.completed_turn(write.channel, write.request_id)
+            pending.unlink()
+            return completed
+
+        if write.route == "local":
+            status_port = self.local_status
+            timeout = self.local_resolution_timeout
+            error = "LOCAL_TURN_RESOLUTION_TIMEOUT"
+        elif write.route == "cloud":
+            status_port = self.remember_status
+            timeout = self.remember_resolution_timeout
+            error = "CLOUD_WRITE_RESOLUTION_TIMEOUT"
+        else:
+            raise ValueError("INVALID_PENDING_WRITE")
+
+        deadline = monotonic() + timeout
         while True:
-            completed = self.events.completed_turn(channel, request_id)
+            completed = self.events.completed_turn(write.channel, write.request_id)
             if completed is not None:
                 pending.unlink()
                 return completed
             remaining = deadline - monotonic()
             if remaining <= 0:
-                raise TimeoutError("LOCAL_TURN_RESOLUTION_TIMEOUT")
-            try:
-                status = self.local_status(channel, request_id, timeout=remaining)
-            except Exception:
-                status = "pending"
-            if status == "failed":
-                pending.unlink()
-                return None
-            if status == "completed":
-                completed = self.events.completed_turn(channel, request_id)
-                if completed is not None:
+                raise TimeoutError(error)
+            status = "pending"
+            if status_port is not None:
+                try:
+                    status = status_port(write.channel, write.request_id, timeout=remaining)
+                except Exception:
+                    pass
+            if status in ("completed", "failed"):
+                completed = self.events.completed_turn(write.channel, write.request_id)
+                if completed is not None or status == "failed":
                     pending.unlink()
                     return completed
             sleep(min(0.1, max(0, deadline - monotonic())))
@@ -312,7 +361,7 @@ class ConversationService:
             result = self.recall(request.channel_session, query[:1000], limit=_MEMORY_LIMIT, scope_session=request.scope_session)
             for hit in islice(result.get("hits", ()), _MEMORY_LIMIT):
                 excerpt, ref = hit.get("excerpt"), hit.get("id")
-                if isinstance(excerpt, str) and (cleaned := clean_recollection(excerpt)):
+                if isinstance(excerpt, str) and (cleaned := clean_recollection(excerpt, hit.get("role"))):
                     memories.append(cleaned)
                     if isinstance(ref, str) and ref:
                         refs.append(ref)

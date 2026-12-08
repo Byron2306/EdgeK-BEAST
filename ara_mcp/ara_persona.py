@@ -77,8 +77,9 @@ def clean_history_reply(reply: str) -> str:
     return "" if is_bad_history_reply(cleaned) else cleaned
 
 
-def clean_recollection(excerpt: str) -> str:
-    return clean_history_reply(excerpt.removeprefix(_QUOTE_LABEL))
+def clean_recollection(excerpt: str, role: object) -> str:
+    text = excerpt.removeprefix(_QUOTE_LABEL).strip()
+    return clean_history_reply(text) if role == "assistant" else text
 
 
 def _one_line(value: object, limit: int) -> str:

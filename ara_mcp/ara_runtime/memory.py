@@ -79,6 +79,7 @@ class MemoryHit:
     conversation_id: str | None
     score: float
     retrieval_lanes: tuple[str, ...]
+    role: Literal["user", "assistant"] | None = None
 
 
 @dataclass(frozen=True)
@@ -296,6 +297,7 @@ class HistoricalMemory:
                     conversation_id=str(row["conversation_ordinal"]),
                     score=score,
                     retrieval_lanes=tuple(sorted(lane_ranks)),
+                    role={"human": "user", "user": "user", "assistant": "assistant"}.get(row["sender"]),
                 ))
                 total += len(excerpt)
                 if len(hits) >= min(limit, 6) or total >= 4800:
@@ -355,6 +357,7 @@ class MemoryService:
                 conversation_id=hit.session_id,
                 score=hit.score,
                 retrieval_lanes=("runtime_fts",),
+                role=hit.role,
             )
             for hit in runtime_hits
         ]
