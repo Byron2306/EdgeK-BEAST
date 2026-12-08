@@ -6,10 +6,12 @@ import hashlib
 import json
 import re
 import sqlite3
+import threading
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from time import monotonic, sleep
+from time import monotonic, sleep, time
 from types import MappingProxyType
 from typing import Literal, Mapping
 
@@ -18,6 +20,8 @@ ZERO_HASH = "0" * 64
 _DIALOGUE_KINDS = ("user_message", "assistant_message")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _SQLITE_BUSY_TIMEOUT_S = 30.0
+_LOCAL_LEASE_SECONDS = 12.0
+_LEGACY_CLAIM_GRACE_SECONDS = 900.0
 
 
 def _canonical(value: object) -> str:
@@ -146,6 +150,27 @@ class EventStore:
                     content,
                     tokenize='unicode61'
                 );
+                CREATE TABLE IF NOT EXISTS runtime_turn_leases(
+                    session_id TEXT NOT NULL,
+                    request_id TEXT NOT NULL,
+                    owner_token TEXT NOT NULL,
+                    expires_at REAL NOT NULL,
+                    PRIMARY KEY(session_id, request_id)
+                );
+                CREATE TRIGGER IF NOT EXISTS runtime_terminal_requires_owner
+                BEFORE INSERT ON runtime_events WHEN NEW.kind IN ('turn_completed','turn_failed')
+                AND EXISTS (
+                    SELECT 1 FROM runtime_turn_leases WHERE session_id=NEW.session_id
+                    AND request_id=json_extract(NEW.body, '$.request_id')
+                    AND owner_token IS NOT json_extract(NEW.body, '$.owner_token')
+                ) BEGIN
+                    SELECT RAISE(ABORT, 'REQUEST_OWNER_MISMATCH');
+                END;
+                CREATE TRIGGER IF NOT EXISTS runtime_terminal_releases_lease
+                AFTER INSERT ON runtime_events WHEN NEW.kind IN ('turn_completed','turn_failed') BEGIN
+                    DELETE FROM runtime_turn_leases WHERE session_id=NEW.session_id
+                    AND request_id=json_extract(NEW.body, '$.request_id');
+                END;
                 CREATE TRIGGER IF NOT EXISTS runtime_failed_request_closed
                 BEFORE INSERT ON runtime_events
                 WHEN json_extract(NEW.body, '$.request_id') IS NOT NULL AND EXISTS (
@@ -239,38 +264,108 @@ class EventStore:
         ).fetchone()
         return EventStore._record(row) if row is not None else None
 
+    @staticmethod
+    def _expired(connection: sqlite3.Connection, event: EventRecord) -> bool:
+        if event.kind != "turn_received":
+            return False
+        row = connection.execute(
+            "SELECT expires_at FROM runtime_turn_leases WHERE session_id=? AND request_id=?",
+            (event.session_id, event.body["request_id"]),
+        ).fetchone()
+        if row:
+            return time() >= row["expires_at"]
+        # A rolling upgrade can encounter a still-running, pre-lease worker.
+        return time() >= datetime.fromisoformat(event.timestamp).timestamp() + _LEGACY_CLAIM_GRACE_SECONDS
+
+    def _fence_expired(self, connection: sqlite3.Connection, event: EventRecord) -> EventRecord:
+        """Called with a write transaction. Expiry and the terminal fence are indivisible."""
+        if self._expired(connection, event):
+            metadata = {key: event.body[key] for key in ("request_id", "scope_session", "owner_token", "request_fingerprint")
+                        if key in event.body}
+            return self._append_in_transaction(connection, "turn_failed", {
+                **metadata, "reason": "LOCAL_CLAIM_EXPIRED",
+            }, event.session_id)
+        return event
+
     def request_status(self, session_id: str, request_id: str) -> Literal["pending", "completed", "failed"]:
         with self._connect() as connection:
-            row = connection.execute(
-                "SELECT kind FROM runtime_events WHERE session_id=? AND json_extract(body, '$.request_id')=? "
-                "AND kind IN ('turn_completed','turn_failed') ORDER BY seq LIMIT 1",
-                (session_id, request_id),
-            ).fetchone()
-        if row is None:
-            # A dispatch may still be in flight, even before its first event.
-            return "pending"
-        return "completed" if row["kind"] == "turn_completed" else "failed"
+            connection.execute("PRAGMA busy_timeout=100")
+            connection.execute("BEGIN")
+            event = self._request_event(connection, session_id, request_id)
+            if event is None:
+                # An unknown dispatch may still arrive.
+                return "pending"
+            if self._expired(connection, event):
+                connection.commit()
+                connection.execute("BEGIN IMMEDIATE")
+                event = self._request_event(connection, session_id, request_id)
+                event = self._fence_expired(connection, event)
+        return {"turn_completed": "completed", "turn_failed": "failed"}.get(event.kind, "pending")
 
     def begin_local_turn(self, session_id: str, body: dict) -> EventRecord | None:
-        """Claim the request atomically, or return the previous writer's event."""
+        """Claim this request, or return the existing writer's durable outcome."""
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             existing = self._request_event(connection, session_id, body["request_id"])
-            if existing is None:
-                self._append_in_transaction(connection, "turn_received", body, session_id)
-            return existing
+            if existing is not None:
+                if existing.body.get("scope_session", body.get("scope_session")) != body.get("scope_session"):
+                    raise ValueError("REQUEST_SCOPE_CONFLICT")
+                fingerprint = existing.body.get("request_fingerprint")
+                if fingerprint and fingerprint != body["request_fingerprint"]:
+                    raise ValueError("REQUEST_ID_CONFLICT")
+                return self._fence_expired(connection, existing)
+            expires_at = time() + _LOCAL_LEASE_SECONDS
+            self._append_in_transaction(connection, "turn_received", {**body, "lease_expires_at": expires_at}, session_id)
+            connection.execute(
+                "INSERT INTO runtime_turn_leases(session_id,request_id,owner_token,expires_at) VALUES(?,?,?,?)",
+                (session_id, body["request_id"], body["owner_token"], expires_at),
+            )
+            return None
+
+    @contextmanager
+    def maintain_local_lease(self, session_id: str, request_id: str, owner: str):
+        stop = threading.Event()
+
+        def heartbeat():
+            while not stop.wait(_LOCAL_LEASE_SECONDS / 3):
+                try:
+                    with self._connect() as connection:
+                        connection.execute("PRAGMA busy_timeout=100")
+                        now = time()
+                        changed = connection.execute(
+                            "UPDATE runtime_turn_leases SET expires_at=? WHERE session_id=? AND request_id=? "
+                            "AND owner_token=? AND expires_at>?",
+                            (now + _LOCAL_LEASE_SECONDS, session_id, request_id, owner, now),
+                        ).rowcount
+                    if not changed:
+                        return
+                except sqlite3.OperationalError:
+                    # A busy writer can delay a heartbeat. An expired lease cannot be renewed.
+                    continue
+
+        thread = threading.Thread(target=heartbeat, name="ara-turn-lease", daemon=True)
+        thread.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            thread.join()
 
     def record_request_failure(
-        self, session_id: str, request_id: str, reason: str, *, claimed_local: bool = False,
+        self, session_id: str, request_id: str, reason: str, *, owner: str | None = None, scope_session: str | None = None,
     ) -> None:
-        # A competing dispatch may have claimed or completed the request after rollback.
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             existing = self._request_event(connection, session_id, request_id)
-            if existing is None or (claimed_local and existing.kind == "turn_received"):
-                self._append_in_transaction(connection, "turn_failed", {
-                    "request_id": request_id, "reason": reason,
-                }, session_id)
+            metadata = {"request_id": request_id, "reason": reason}
+            if scope_session is not None:
+                metadata["scope_session"] = scope_session
+            if existing is not None:
+                if existing.kind != "turn_received" or owner is None or existing.body.get("owner_token") != owner:
+                    return
+                metadata.update({key: existing.body[key] for key in ("owner_token", "request_fingerprint", "scope_session")
+                                 if key in existing.body})
+            self._append_in_transaction(connection, "turn_failed", metadata, session_id)
 
     def append_external_turn_once(
         self,
@@ -285,7 +380,8 @@ class EventStore:
         degraded: tuple[str, ...] = (),
         memory_refs: tuple[str, ...] = (),
         dedupe_across_sessions: bool = False,
-        dedupe_by_request: bool = False,
+        dedupe_by_request: bool | None = None,
+        scope_session: str | None = None,
     ) -> tuple[EventRecord, bool]:
         """Append one exchange, honoring local claims and terminal failures.
 
@@ -294,11 +390,17 @@ class EventStore:
         """
         if not session_id or not request_id or not source or not reply.strip():
             raise ValueError("INVALID_EXTERNAL_TURN")
+        if dedupe_by_request is None:
+            dedupe_by_request = not dedupe_across_sessions
+        if scope_session is not None:
+            self.validate_scope(scope_session, session_id)
         metadata = {
             "request_id": request_id,
             "source": source,
             "provenance": {**(provenance or {}), "model": model, "source": source},
         }
+        if scope_session is not None:
+            metadata["scope_session"] = scope_session
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             claimed = self._request_event(connection, session_id, request_id)
@@ -306,6 +408,8 @@ class EventStore:
                 if claimed.kind != "turn_completed":
                     raise ValueError("REQUEST_FAILED" if claimed.kind == "turn_failed" else "REQUEST_PENDING")
                 if dedupe_by_request:
+                    if scope_session is not None and claimed.body.get("scope_session", scope_session) != scope_session:
+                        raise ValueError("REQUEST_SCOPE_CONFLICT")
                     return claimed, False
             if not dedupe_by_request:
                 existing = connection.execute(
@@ -426,6 +530,13 @@ class EventStore:
         with self._connect() as connection:
             connection.execute("BEGIN")
             return self._linked_sessions(connection, target)
+
+    def validate_scope(self, scope: str, channel: str | None = None) -> None:
+        if not isinstance(scope, str) or not re.fullmatch(r"companion:[A-Za-z0-9_.-]{1,118}", scope):
+            raise ValueError("INVALID_CONVERSATION_SCOPE")
+        linked = self.linked_sessions(scope)
+        if len(linked) < 2 or (channel is not None and (channel == scope or channel not in linked)):
+            raise ValueError("UNLINKED_CONVERSATION_CHANNEL")
 
     def companion_scopes(self, channel: str) -> tuple[str, ...]:
         """Find companion targets reachable from a channel, following outbound links."""

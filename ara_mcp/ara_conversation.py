@@ -143,8 +143,10 @@ def _turn_text(text: str, evidence: SensoryEvidence) -> str:
     return f"{user}\n\n{sensory}" if user else sensory
 
 
-def _completed_result(completed: EventRecord) -> ConversationResult:
+def _completed_result(completed: EventRecord, scope: str) -> ConversationResult:
     body = completed.body
+    if body.get("scope_session", scope) != scope:
+        raise ValueError("REQUEST_SCOPE_CONFLICT")
     reply = body["reply"]
     if not isinstance(reply, str) or not reply.strip() or is_persona_leak(reply):
         raise ValueError("INVALID_CONVERSATION_REPLY")
@@ -227,12 +229,12 @@ class ConversationService:
         request_id = _persistence_id(request)
         completed = self.events.completed_turn(channel, request_id)
         if completed is not None:
-            return _completed_result(completed)
+            return _completed_result(completed, self.scope_session)
         if pending.exists():
             earlier = _PendingWrite.read(pending)
             completed = self._resolve_write(earlier, pending)
             if completed is not None and (earlier.channel, earlier.request_id) == (channel, request_id):
-                return _completed_result(completed)
+                return _completed_result(completed, self.scope_session)
         if self.events.has_request_dialogue(channel, request_id):
             raise RuntimeError("LOCAL_TURN_FAILED_INCOMPLETE")
 
@@ -263,7 +265,7 @@ class ConversationService:
                     _PendingWrite(self._remember_route, channel, request_id), pending,
                     lambda: self.remember(
                         channel, request_id, text, reply, source="cloud", model=model,
-                        provenance=provenance, degraded=degraded, memory_refs=memory_refs,
+                        provenance=provenance, degraded=degraded, memory_refs=memory_refs, scope_session=scope,
                     ),
                 )
 
@@ -290,7 +292,7 @@ class ConversationService:
             if completed is None:
                 error = "LOCAL_TURN_NOT_PERSISTED" if write.route == "local" else "CLOUD_TURN_NOT_PERSISTED"
                 raise RuntimeError(error)
-        return _completed_result(completed)
+        return _completed_result(completed, self.scope_session)
 
     def _resolve_write(self, write: _PendingWrite, pending: Path) -> EventRecord | None:
         if write.route == "event_store":

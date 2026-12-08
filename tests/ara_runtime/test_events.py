@@ -112,3 +112,19 @@ def test_pin_media_is_auditable_and_validates_digest(tmp_path):
         assert db.execute("SELECT pinned FROM runtime_media WHERE sha256=?", (digest,)).fetchone()[0] == 1
     with pytest.raises(ValueError, match="INVALID_SHA256"):
         store.pin_media("../bad")
+
+
+def test_import_finds_legacy_nested_source_across_sessions(tmp_path):
+    events = EventStore(tmp_path / "db")
+    events.initialize()
+    events.append("turn_completed", {"request_id": "legacy", "reply": "different source",
+                                    "provenance": {"source": "cloud"}}, "local:one")
+    original = events.append("turn_completed", {"request_id": "legacy", "reply": "original",
+                             "provenance": {"source": "vita-r4-legacy"}}, "dashboard:original")
+    head = events.verify_chain()
+    record, added = events.append_external_turn_once(
+        "dashboard:replacement", "legacy", "question", "retry", source="vita-r4-legacy",
+        dedupe_across_sessions=True,
+    )
+    assert not added and record.hash == original.hash
+    assert events.verify_chain() == head

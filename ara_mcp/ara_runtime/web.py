@@ -232,6 +232,8 @@ def create_app(controller) -> Starlette:
                 "provenance": _jsonable(result.provenance),
                 "speech": _jsonable(getattr(result, "speech", None)),
             }
+            if getattr(result, "scope_session", None) is not None:
+                payload["scope_session"] = result.scope_session
             return JSONResponse(payload)
         except Exception as exc:
             return _error(exc)
@@ -250,18 +252,20 @@ def create_app(controller) -> Starlette:
     async def remember(request: Request):
         try:
             body = await _body(request)
-            allowed = {"session_id", "request_id", "user_text", "reply", "model", "source", "provenance", "degraded", "memory_refs"}
+            allowed = {"session_id", "request_id", "user_text", "reply", "model", "source", "provenance", "degraded", "memory_refs", "scope_session"}
             if not set(body) <= allowed:
                 raise ValueError("UNKNOWN_REMEMBER_FIELD")
             record = await run_in_threadpool(
                 controller.record_external_turn, body.get("session_id"), body.get("request_id"),
                 body.get("user_text", ""), body.get("reply"), str(body.get("model", "")), str(body.get("source", "cloud")),
                 provenance=body.get("provenance"), degraded=body.get("degraded", ()),
-                memory_refs=body.get("memory_refs", ()),
+                memory_refs=body.get("memory_refs", ()), scope_session=body.get("scope_session"),
             )
             result = {"event_head": record.hash}
-            if body.keys() & {"provenance", "degraded", "memory_refs"}:
+            if body.keys() & {"provenance", "degraded", "memory_refs", "scope_session"}:
                 provenance = record.body.get("provenance") or {}
+                if record.body.get("scope_session") is not None:
+                    result["scope_session"] = record.body["scope_session"]
                 result.update({
                     "provenance": {key: provenance[key] for key in ("channel_session", "channel_request_id", "source", "model")
                                    if key in provenance and isinstance(provenance[key], str)},

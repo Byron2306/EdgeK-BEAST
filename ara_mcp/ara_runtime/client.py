@@ -88,13 +88,16 @@ class RuntimeClient:
 
     def remember(self, session_id: str, request_id: str, user_text: str, reply: str, *, model: str = "",
                  source: str = "cloud", timeout: float = 20, provenance: dict[str, str] | None = None,
-                 degraded: tuple[str, ...] | None = None, memory_refs: tuple[str, ...] | None = None) -> dict[str, object]:
+                 degraded: tuple[str, ...] | None = None, memory_refs: tuple[str, ...] | None = None,
+                 scope_session: str | None = None) -> dict[str, object]:
         payload = {"session_id": session_id, "request_id": request_id, "user_text": user_text,
                    "reply": reply, "model": model, "source": source}
         if provenance is not None:
             payload["provenance"] = provenance
         if degraded is not None:
             payload["degraded"] = degraded
+        if scope_session is not None:
+            payload["scope_session"] = scope_session
         if memory_refs is not None:
             payload["memory_refs"] = memory_refs
         return self._post("/api/remember", payload, timeout=timeout)

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-import re
+import hashlib
+import json
 import threading
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from typing import Callable, Protocol
+from uuid import uuid4
 
 from .cognition import CognitionRequest, CognitionService
 from .events import EventRecord, EventStore
@@ -39,6 +41,16 @@ class TurnRequest:
     provenance: dict[str, str] | None = None
     degraded: tuple[str, ...] = ()
 
+    def fingerprint(self, scope: str | None) -> str:
+        payload = {field.name: getattr(self, field.name) for field in fields(self)}
+        payload["scope_session"] = scope
+        for field in ("audio", "image"):
+            if media := payload[field]:
+                data, mime, source = media
+                payload[field] = (hashlib.sha256(data).hexdigest(), mime, source)
+        encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+        return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
 
 @dataclass(frozen=True)
 class TurnResult:
@@ -52,6 +64,7 @@ class TurnResult:
     event_head: str
     provenance: dict[str, object]
     speech: object | None = None
+    scope_session: str | None = None
 
 
 @dataclass(frozen=True)
@@ -99,7 +112,7 @@ class RuntimeController:
         self.appearance = appearance
         self._locks_guard = threading.Lock()
         self._locks: dict[str, threading.Lock] = {}
-        self._results: dict[tuple[str, str], tuple[TurnRequest, TurnResult]] = {}
+        self._results: dict[tuple[str, str], tuple[str, TurnResult]] = {}
 
     def _session_lock(self, session_id: str) -> threading.Lock:
         with self._locks_guard:
@@ -117,16 +130,9 @@ class RuntimeController:
         if not request.text.strip() and request.audio is None and request.image is None:
             raise ValueError("EMPTY_TURN")
 
-    def _check_scope(self, scope: str, channel: str | None = None) -> None:
-        if not isinstance(scope, str) or not re.fullmatch(r"companion:[A-Za-z0-9_.-]{1,118}", scope):
-            raise ValueError("INVALID_CONVERSATION_SCOPE")
-        linked = self.events.linked_sessions(scope)
-        if len(linked) < 2 or (channel is not None and (channel == scope or channel not in linked)):
-            raise ValueError("UNLINKED_CONVERSATION_CHANNEL")
-
     def _channel_scope(self, session: str, scope: str | None) -> str | None:
         if scope is not None:
-            self._check_scope(scope, session)
+            self.events.validate_scope(scope, session)
         elif session.startswith("dashboard:"):
             scopes = self._dashboard_scopes(session)
             if len(scopes) != 1:
@@ -138,6 +144,8 @@ class RuntimeController:
         scopes = self.events.companion_scopes(session)
         if not scopes:
             raise ValueError("UNLINKED_CONVERSATION_CHANNEL")
+        for scope in scopes:
+            self.events.validate_scope(scope, session)
         return scopes
 
     @staticmethod
@@ -155,7 +163,7 @@ class RuntimeController:
                 raise ValueError("INVALID_TURN_METADATA")
 
     def dialogue(self, scope_session: str, limit: int = 28) -> list[dict]:
-        self._check_scope(scope_session)
+        self.events.validate_scope(scope_session)
         if not 1 <= limit <= 40:
             raise ValueError("INVALID_DIALOGUE_LIMIT")
         messages = []
@@ -220,20 +228,23 @@ class RuntimeController:
             self._validate(request)
             self._validate_metadata(request.session_id, request.provenance, request.degraded)
         except ValueError as exc:
-            self.events.record_request_failure(request.session_id, request.request_id, type(exc).__name__)
+            self.events.record_request_failure(request.session_id, request.request_id, type(exc).__name__, scope_session=scope)
             raise
         key = (request.session_id, request.request_id)
+        fingerprint = request.fingerprint(scope)
         with self._session_lock(request.session_id):
             cached = self._results.get(key)
             if cached is not None:
-                if cached[0] != request:
+                if cached[0] != fingerprint:
                     raise ValueError("REQUEST_ID_CONFLICT")
                 return cached[1]
-            metadata = {"request_id": request.request_id}
+            metadata = {"request_id": request.request_id, "scope_session": scope}
             if request.provenance is not None:
                 metadata["provenance"] = request.provenance
+            owner = uuid4().hex
+            claim_metadata = {"owner_token": owner, "request_fingerprint": fingerprint}
             existing = self.events.begin_local_turn(request.session_id, {
-                **metadata, "channel": request.channel,
+                **metadata, **claim_metadata, "channel": request.channel,
                 "has_audio": request.audio is not None, "has_image": request.image is not None,
             })
             if existing is not None:
@@ -244,18 +255,19 @@ class RuntimeController:
                     reply=body["reply"], transcript=body.get("transcript"), observation=body.get("observation"),
                     memory_refs=tuple(body.get("memory_refs", ())), visual_refs=tuple(body.get("visual_refs", ())),
                     appearance_job=None, degraded=tuple(body.get("degraded", ())), event_head=existing.hash,
-                    provenance=dict(body.get("provenance", {})),
+                    provenance=dict(body.get("provenance", {})), scope_session=body.get("scope_session"),
                 )
             try:
-                result = self._run_turn(request, scope, metadata)
+                with self.events.maintain_local_lease(request.session_id, request.request_id, owner):
+                    result = self._run_turn(request, scope, metadata, claim_metadata)
             except Exception as exc:
                 self.events.record_request_failure(request.session_id, request.request_id, type(exc).__name__,
-                                                   claimed_local=True)
+                                                   owner=owner, scope_session=scope)
                 raise
-            self._results[key] = (request, result)
+            self._results[key] = (fingerprint, result)
             return result
 
-    def _run_turn(self, request: TurnRequest, scope: str | None, metadata: dict) -> TurnResult:
+    def _run_turn(self, request: TurnRequest, scope: str | None, metadata: dict, claim_metadata: dict) -> TurnResult:
         try:
             identity = self.identity.verify()
         except Exception as exc:
@@ -367,7 +379,7 @@ class RuntimeController:
         }
         completed = self.events.append(
             "turn_completed",
-            {"request_id": request.request_id, "reply": cognition.reply, "transcript": transcript, "observation": observation, "memory_refs": list(cognition.memory_refs), "visual_refs": list(cognition.visual_refs), "degraded": sorted(set(degraded)), "provenance": provenance},
+            {**metadata, **claim_metadata, "reply": cognition.reply, "transcript": transcript, "observation": observation, "memory_refs": list(cognition.memory_refs), "visual_refs": list(cognition.visual_refs), "degraded": sorted(set(degraded)), "provenance": provenance},
             request.session_id,
         )
         return TurnResult(
@@ -380,7 +392,7 @@ class RuntimeController:
             degraded=tuple(sorted(set(degraded))),
             event_head=completed.hash,
             provenance=provenance,
-            speech=speech_output,
+            speech=speech_output, scope_session=scope,
         )
 
     def recall(self, query: str, session_id: str, limit: int = 5, *, scope_session: str | None = None) -> MemoryContext:
@@ -393,22 +405,21 @@ class RuntimeController:
 
     def record_external_turn(
         self, session_id: str, request_id: str, user_text: str, reply: str, model: str = "", source: str = "cloud",
-        *, provenance: dict | None = None, degraded: tuple = (), memory_refs: tuple = (),
+        *, provenance: dict | None = None, degraded: tuple = (), memory_refs: tuple = (), scope_session: str | None = None,
     ) -> EventRecord:
         """Persist or replay the single committed exchange for this request."""
         self._validate_address(session_id, request_id)
-        if session_id.startswith("dashboard:"):
-            self._dashboard_scopes(session_id)
+        scope = self._channel_scope(session_id, scope_session)
         try:
             self._validate_metadata(session_id, provenance, degraded, memory_refs)
             if not isinstance(user_text, str) or len(user_text) > 4000 or not isinstance(reply, str) or not reply.strip() or len(reply) > 8000:
                 raise ValueError("INVALID_EXTERNAL_TURN")
             record, _ = self.events.append_external_turn_once(
                 session_id, request_id, user_text, reply, model=model[:80], source=source[:32],
-                provenance=provenance, degraded=degraded, memory_refs=memory_refs, dedupe_by_request=True,
+                provenance=provenance, degraded=degraded, memory_refs=memory_refs, scope_session=scope,
             )
         except Exception as exc:
-            self.events.record_request_failure(session_id, request_id, type(exc).__name__)
+            self.events.record_request_failure(session_id, request_id, type(exc).__name__, scope_session=scope)
             raise
         return record
 

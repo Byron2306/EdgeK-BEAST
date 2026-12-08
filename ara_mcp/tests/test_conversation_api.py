@@ -167,7 +167,7 @@ def test_remember_is_atomic_idempotent_and_replays_original_provenance(runtime):
     assert runtime.client.remember_status(TG, "r", timeout=0.5) == "pending"
     assert runtime.events.verify_chain() == head
     event = runtime.events.completed_turn(DASH, "r")
-    assert first == {"event_head": event.hash, "provenance": {**PROVENANCE, "model": "cloud-model", "source": "cloud"},
+    assert first == {"event_head": event.hash, "scope_session": SCOPE, "provenance": {**PROVENANCE, "model": "cloud-model", "source": "cloud"},
                      "memory_refs": ["runtime:9"], "degraded": ["sensor"]}
     assert event.body["provenance"] == {**PROVENANCE, "model": "cloud-model", "source": "cloud"}
     assert event.body["degraded"] == ("sensor",)
@@ -284,3 +284,188 @@ def test_terminal_failure_also_fences_a_legacy_writer_using_plain_append(runtime
     with pytest.raises(sqlite3.IntegrityError, match="REQUEST_FAILED"):
         runtime.events.append("turn_completed", {"request_id": "r", "reply": "late"}, TG)
     assert runtime.events.completed_turn(TG, "r") is None
+
+
+def test_remote_remember_and_local_receipts_retain_validated_scope(runtime):
+    response = runtime.client.remember(TG, "cloud", "q", "a", scope_session=SCOPE)
+    assert response["scope_session"] == SCOPE
+    local = runtime.client.turn("local", TG, "q", scope_session=SCOPE)
+    assert local["scope_session"] == SCOPE
+    for rid in ("cloud", "local"):
+        rows = [row for row in runtime.events.session_context(TG, 60)
+                if row.kind in ("turn_received", "turn_completed") and row.body["request_id"] == rid]
+        assert len(rows) == 2
+        assert all(row.body["scope_session"] == SCOPE for row in rows)
+    assert runtime.reopen().client.turn("local", TG, "q", scope_session=SCOPE) == local
+
+
+@pytest.mark.parametrize("change", [{"text": "changed"}, {"speak": True}, {"recent_dialogue": [{"role": "user", "content": "x"}]},
+                                    {"presentation_persona": "changed"}, {"degraded": ["changed"]}])
+def test_reopened_local_controller_rejects_changed_payload(runtime, change):
+    body = {"session_id": TG, "request_id": "retry", "text": "original"}
+    assert runtime.web.post("/api/turn", json=body).status_code == 200
+    head = runtime.events.verify_chain()
+    retry = runtime.reopen().web.post("/api/turn", json={**body, **change})
+    assert retry.status_code == 422 and retry.json() == {"error": "REQUEST_ID_CONFLICT"}
+    assert runtime.events.verify_chain() == head
+
+
+@pytest.mark.parametrize("path", ["/api/turn", "/api/recall", "/api/remember", "/api/turn/status"])
+def test_implicit_dashboard_cannot_use_a_malformed_discovered_scope(runtime, path):
+    channel = "dashboard:malformed"
+    runtime.events.link_sessions(channel, "companion:bad:scope")
+    if path.endswith("/status"):
+        response = runtime.web.get(path, params={"session_id": channel, "request_id": "bad"})
+    else:
+        body = {"/api/turn": {"request_id": "bad", "text": "test"},
+                "/api/recall": {"query": "test"},
+                "/api/remember": {"request_id": "bad", "reply": "test"}}[path]
+        response = runtime.web.post(path, json={"session_id": channel, **body})
+    assert response.status_code == 422
+
+
+def test_recovery_fences_an_unresponsive_local_worker_before_reporting_failure(runtime, monkeypatch):
+    from ara_mcp.ara_runtime import events as event_module
+    entered, release = threading.Event(), threading.Event()
+    def paused(request):
+        entered.set()
+        assert release.wait(5)
+        return Cognition().respond(request)
+    runtime.controller.cognition.respond = paused
+    with ThreadPoolExecutor() as pool:
+        work = pool.submit(runtime.client.turn, "late", TG, "q", scope_session=SCOPE)
+        assert entered.wait(2)
+        try:
+            claim = runtime.events.session_context(TG, 20)[0]
+            assert claim.kind == "turn_received"
+            assert claim.body.get("owner_token") and claim.body.get("request_fingerprint")
+            assert claim.body.get("lease_expires_at") and claim.body["scope_session"] == SCOPE
+            for kind in ("turn_failed", "turn_completed"):
+                with pytest.raises(sqlite3.IntegrityError, match="OWNER"):
+                    runtime.events.append(kind, {"request_id": "late", "owner_token": "wrong"}, TG)
+            other = runtime.reopen().client
+            assert other.local_status(TG, "late", timeout=0.2) == "pending"
+            monkeypatch.setattr(event_module, "time", lambda: claim.body["lease_expires_at"] + 1)
+            assert other.local_status(TG, "late", timeout=0.2) == "failed"
+            head = runtime.events.verify_chain()
+        finally:
+            release.set()
+        with pytest.raises(httpx.HTTPStatusError):
+            work.result()
+    assert runtime.events.verify_chain() == head
+    assert runtime.events.completed_turn(TG, "late") is None
+
+
+def test_direct_writer_replays_completed_local_request_across_source(runtime):
+    done = runtime.client.turn("one", TG, "q", scope_session=SCOPE)
+    head = runtime.events.verify_chain()
+    event, added = runtime.events.append_external_turn_once(TG, "one", "q", "late", source="cloud")
+    assert not added and event.hash == done["event_head"]
+    assert runtime.events.verify_chain() == head
+
+
+def _service_for_restart_test(events, client, directory):
+    return ConversationService(
+        events=events, scope_session=SCOPE, cloud_chat=None, local_turn=client.turn,
+        local_status=client.local_status, recall=client.recall, local_resolution_timeout=0.5,
+        lock_root=directory / "locks", style_path=directory / "styles",
+        clock=lambda: datetime.now(timezone.utc), notes=lambda: [],
+    )
+
+
+def _crash_at_inference(database):
+    from os import _exit
+    events = EventStore(database)
+    controller = RuntimeController(SimpleNamespace(verify=lambda: SimpleNamespace(head="ok")),
+                                  MemoryService(Historical(), events), None, None,
+                                  SimpleNamespace(respond=lambda req: _exit(81)), events)
+    client = RuntimeClient(http=TestClient(create_app(controller)))
+    _service_for_restart_test(events, client, database.parent).respond(
+        ConversationRequest("lost", SCOPE, TG, "question", SensoryEvidence()))
+
+
+def test_restarted_service_resolves_crashed_process_marker_and_serves_next_channel(runtime, tmp_path, monkeypatch):
+    from multiprocessing import get_context
+    from ara_mcp.ara_runtime import events as event_module
+    worker = get_context("spawn").Process(target=_crash_at_inference, args=(runtime.events.database,))
+    worker.start()
+    worker.join(10)
+    try:
+        assert worker.exitcode == 81
+    finally:
+        if worker.is_alive():
+            worker.kill()
+            worker.join()
+    assert list((tmp_path / "locks").glob("*.pending"))
+    claim = runtime.events.session_context(TG, 30)[0]
+    assert "lease_expires_at" in claim.body
+    monkeypatch.setattr(event_module, "time", lambda: claim.body["lease_expires_at"] + 1)
+    restarted = _service_for_restart_test(EventStore(runtime.events.database), runtime.reopen().client, tmp_path)
+    result = restarted.respond(ConversationRequest("next", SCOPE, DASH, "next question", SensoryEvidence()))
+    assert result.reply == "A reply"
+    assert not list((tmp_path / "locks").glob("*.pending"))
+    assert runtime.client.local_status(TG, claim.body["request_id"]) == "failed"
+
+
+@pytest.mark.parametrize("cloud", [True, False])
+def test_shared_replay_rejects_same_channel_id_in_a_different_scope(runtime, tmp_path, cloud):
+    channel, alternate = TG, "companion:alternate"
+    runtime.events.link_sessions(channel, alternate)
+    engine = _service_for_restart_test(runtime.events, runtime.client, tmp_path)
+    if cloud:
+        engine.cloud_chat = lambda messages: ("cloud", {})
+    first = engine.respond(ConversationRequest("same", SCOPE, channel, "original", SensoryEvidence()))
+    assert first.reply
+    engine.scope_session = alternate
+    with pytest.raises(ValueError, match="SCOPE"):
+        engine.respond(ConversationRequest("same", alternate, channel, "original", SensoryEvidence()))
+
+
+def test_local_replay_of_a_remembered_request_respects_its_original_scope(runtime):
+    alternate = "companion:alternate"
+    runtime.events.link_sessions(TG, alternate)
+    runtime.client.remember(TG, "remembered", "q", "private", scope_session=SCOPE)
+    different = runtime.web.post("/api/turn", json={"session_id": TG, "request_id": "remembered",
+                                                    "text": "q", "scope_session": alternate})
+    assert different.status_code == 422 and "SCOPE" in different.json()["error"]
+
+
+def test_status_leaves_standalone_historical_dialogue_unchanged(runtime, monkeypatch):
+    from ara_mcp.ara_runtime import events as event_module
+    runtime.events.append("user_message", {"request_id": "standalone", "text": "older dialogue"}, TG)
+    head = runtime.events.verify_chain()
+    monkeypatch.setattr(event_module, "time", lambda: 9999999999)
+    assert runtime.client.local_status(TG, "standalone") == "pending"
+    assert runtime.events.verify_chain() == head
+
+
+def test_stale_prelease_claim_is_fenced_during_upgrade(runtime, monkeypatch):
+    from ara_mcp.ara_runtime import events as event_module
+    runtime.events.append("turn_received", {"request_id": "legacy", "channel": "telegram"}, TG)
+    assert runtime.client.local_status(TG, "legacy") == "pending"
+    monkeypatch.setattr(event_module, "time", lambda: 9999999999)
+    assert runtime.client.local_status(TG, "legacy") == "failed"
+    with pytest.raises(sqlite3.IntegrityError):
+        runtime.events.append("turn_completed", {"request_id": "legacy", "reply": "late"}, TG)
+
+
+def test_live_worker_renews_its_lease_past_the_original_deadline(runtime, monkeypatch):
+    from time import sleep, time
+    from ara_mcp.ara_runtime import events as event_module
+    monkeypatch.setattr(event_module, "_LOCAL_LEASE_SECONDS", 0.9)
+    entered, release = threading.Event(), threading.Event()
+    def paused(request):
+        entered.set()
+        assert release.wait(6)
+        return Cognition().respond(request)
+    runtime.controller.cognition.respond = paused
+    with ThreadPoolExecutor() as pool:
+        work = pool.submit(runtime.client.turn, "long", TG, "q", scope_session=SCOPE)
+        assert entered.wait(2)
+        try:
+            claim = runtime.events.session_context(TG, 20)[0]
+            sleep(max(0, claim.body["lease_expires_at"] - time()) + 0.1)
+            assert runtime.reopen().client.local_status(TG, "long", timeout=0.2) == "pending"
+        finally:
+            release.set()
+        assert work.result()["reply"] == "A reply"
