@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import math
 from urllib.parse import urlparse
 
 
@@ -53,6 +54,9 @@ class RuntimeClient:
         presentation_persona: str | None = None,
         timeout: float | None = None,
         recent_dialogue: list | None = None,
+        scope_session: str | None = None,
+        provenance: dict[str, str] | None = None,
+        degraded: tuple[str, ...] | None = None,
     ) -> dict[str, object]:
         payload: dict[str, object] = {
             "request_id": request_id,
@@ -67,15 +71,56 @@ class RuntimeClient:
             payload["presentation_persona"] = presentation_persona
         if recent_dialogue is not None:
             payload["recent_dialogue"] = [{"role": d["role"], "content": d["content"]} for d in recent_dialogue]
+        if scope_session is not None:
+            payload["scope_session"] = scope_session
+        if provenance is not None:
+            payload["provenance"] = provenance
+        if degraded is not None:
+            payload["degraded"] = degraded
         return self._post("/api/turn", payload, timeout=timeout)
 
-    def recall(self, session_id: str, query: str, limit: int = 5, timeout: float = 20) -> dict[str, object]:
-        return self._post("/api/recall", {"session_id": session_id, "query": query, "limit": limit}, timeout=timeout)
+    def recall(self, session_id: str, query: str, limit: int = 5, timeout: float = 20,
+               *, scope_session: str | None = None) -> dict[str, object]:
+        payload = {"session_id": session_id, "query": query, "limit": limit}
+        if scope_session is not None:
+            payload["scope_session"] = scope_session
+        return self._post("/api/recall", payload, timeout=timeout)
 
     def remember(self, session_id: str, request_id: str, user_text: str, reply: str, *, model: str = "",
-                 source: str = "cloud", timeout: float = 20) -> dict[str, object]:
-        return self._post("/api/remember", {"session_id": session_id, "request_id": request_id, "user_text": user_text,
-                                            "reply": reply, "model": model, "source": source}, timeout=timeout)
+                 source: str = "cloud", timeout: float = 20, provenance: dict[str, str] | None = None,
+                 degraded: tuple[str, ...] | None = None, memory_refs: tuple[str, ...] | None = None) -> dict[str, object]:
+        payload = {"session_id": session_id, "request_id": request_id, "user_text": user_text,
+                   "reply": reply, "model": model, "source": source}
+        if provenance is not None:
+            payload["provenance"] = provenance
+        if degraded is not None:
+            payload["degraded"] = degraded
+        if memory_refs is not None:
+            payload["memory_refs"] = memory_refs
+        return self._post("/api/remember", payload, timeout=timeout)
+
+    def dialogue(self, scope_session: str, limit: int = 28) -> dict[str, object]:
+        response = self.http.get(f"{self.base_url}/api/dialogue", params={"scope_session": scope_session, "limit": limit},
+                                 timeout=10)
+        response.raise_for_status()
+        return response.json()
+
+    def _status(self, path: str, session_id: str, request_id: str, timeout: float) -> str:
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError("INVALID_STATUS_TIMEOUT")
+        response = self.http.get(f"{self.base_url}{path}", params={"session_id": session_id, "request_id": request_id},
+                                 timeout=min(timeout, 5))
+        response.raise_for_status()
+        result = response.json()
+        if not isinstance(result, dict) or result.get("status") not in ("pending", "completed", "failed"):
+            raise ValueError("INVALID_RUNTIME_STATUS")
+        return result["status"]
+
+    def local_status(self, session_id: str, request_id: str, *, timeout: float = 5) -> str:
+        return self._status("/api/turn/status", session_id, request_id, timeout)
+
+    def remember_status(self, session_id: str, request_id: str, *, timeout: float = 5) -> str:
+        return self._status("/api/remember/status", session_id, request_id, timeout)
 
     def continue_session(self, source: str, target: str) -> dict[str, object]:
         return self._post("/api/session/continue", {"source": source, "target": target})

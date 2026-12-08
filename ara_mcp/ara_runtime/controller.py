@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import re
 import threading
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Callable, Protocol
 
@@ -33,6 +35,9 @@ class TurnRequest:
     allow_appearance: bool = False
     presentation_persona: str | None = None
     recent_dialogue: tuple = ()
+    scope_session: str | None = None
+    provenance: dict[str, str] | None = None
+    degraded: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -94,7 +99,7 @@ class RuntimeController:
         self.appearance = appearance
         self._locks_guard = threading.Lock()
         self._locks: dict[str, threading.Lock] = {}
-        self._results: dict[str, tuple[TurnRequest, TurnResult]] = {}
+        self._results: dict[tuple[str, str], tuple[TurnRequest, TurnResult]] = {}
 
     def _session_lock(self, session_id: str) -> threading.Lock:
         with self._locks_guard:
@@ -102,12 +107,6 @@ class RuntimeController:
 
     @staticmethod
     def _validate(request: TurnRequest) -> None:
-        if not request.request_id or len(request.request_id) > 128:
-            raise ValueError("INVALID_REQUEST_ID")
-        if request.channel not in {"local", "telegram"}:
-            raise ValueError("INVALID_CHANNEL")
-        if not request.session_id.startswith(f"{request.channel}:"):
-            raise ValueError("SESSION_CHANNEL_MISMATCH")
         if len(request.text) > 4000:
             raise ValueError("USER_TEXT_TOO_LONG")
         if request.presentation_persona is not None and (
@@ -117,6 +116,78 @@ class RuntimeController:
         _validate_dialogue(request.recent_dialogue)
         if not request.text.strip() and request.audio is None and request.image is None:
             raise ValueError("EMPTY_TURN")
+
+    def _check_scope(self, scope: str, channel: str | None = None) -> None:
+        if not isinstance(scope, str) or not re.fullmatch(r"companion:[A-Za-z0-9_.-]{1,118}", scope):
+            raise ValueError("INVALID_CONVERSATION_SCOPE")
+        linked = self.events.linked_sessions(scope)
+        if len(linked) < 2 or (channel is not None and (channel == scope or channel not in linked)):
+            raise ValueError("UNLINKED_CONVERSATION_CHANNEL")
+
+    def _channel_scope(self, session: str, scope: str | None) -> str | None:
+        if scope is not None:
+            self._check_scope(scope, session)
+        elif session.startswith("dashboard:"):
+            scopes = self._dashboard_scopes(session)
+            if len(scopes) != 1:
+                raise ValueError("EXPLICIT_SCOPE_REQUIRED")
+            scope = scopes[0]
+        return scope
+
+    def _dashboard_scopes(self, session: str) -> tuple[str, ...]:
+        scopes = self.events.companion_scopes(session)
+        if not scopes:
+            raise ValueError("UNLINKED_CONVERSATION_CHANNEL")
+        return scopes
+
+    @staticmethod
+    def _validate_metadata(session, provenance, degraded, memory_refs=()) -> None:
+        if provenance is not None and (
+            not isinstance(provenance, dict) or set(provenance) != {"channel_session", "channel_request_id"}
+            or provenance["channel_session"] != session or not isinstance(provenance["channel_request_id"], str)
+            or not provenance["channel_request_id"].strip() or len(provenance["channel_request_id"]) > 4000
+        ):
+            raise ValueError("INVALID_CHANNEL_PROVENANCE")
+        for values in (degraded, memory_refs):
+            if not isinstance(values, (list, tuple)) or len(values) > 32 or not all(
+                isinstance(value, str) and 0 < len(value) <= 256 for value in values
+            ):
+                raise ValueError("INVALID_TURN_METADATA")
+
+    def dialogue(self, scope_session: str, limit: int = 28) -> list[dict]:
+        self._check_scope(scope_session)
+        if not 1 <= limit <= 40:
+            raise ValueError("INVALID_DIALOGUE_LIMIT")
+        messages = []
+        for record in self.events.dialogue_context(scope_session, limit):
+            text = record.body.get("text")
+            if not isinstance(text, str) or not text.strip():
+                continue
+            provenance = record.body.get("provenance")
+            provenance = provenance if isinstance(provenance, Mapping) else {}
+            ids = (provenance.get("channel_request_id"), provenance.get("legacy_id"), record.body.get("request_id"))
+            messages.append({
+                "text": text,
+                "role": "user" if record.kind == "user_message" else "assistant",
+                "channel": record.session_id,
+                "request_id": next((value for value in ids if isinstance(value, str) and value), None),
+                "timestamp": record.timestamp,
+                "seq": record.seq,
+            })
+        return messages
+
+    def request_status(self, session_id: str, request_id: str) -> str:
+        self._validate_address(session_id, request_id)
+        if session_id.startswith("dashboard:"):
+            self._dashboard_scopes(session_id)
+        return self.events.request_status(session_id, request_id)
+
+    @staticmethod
+    def _validate_address(session_id: str, request_id: str) -> None:
+        if not isinstance(session_id, str) or not session_id.startswith(("local:", "telegram:", "dashboard:")):
+            raise ValueError("INVALID_SESSION_OR_REQUEST")
+        if not isinstance(request_id, str) or not request_id.strip() or len(request_id) > 128:
+            raise ValueError("INVALID_REQUEST_ID")
 
     def health(self) -> RuntimeHealth:
         identity_health = self.identity.health()
@@ -139,168 +210,207 @@ class RuntimeController:
         )
 
     def turn(self, request: TurnRequest) -> TurnResult:
-        self._validate(request)
-        lock = self._session_lock(request.session_id)
-        with lock:
-            cached = self._results.get(request.request_id)
+        self._validate_address(request.session_id, request.request_id)
+        if request.channel not in {"local", "telegram", "dashboard"}:
+            raise ValueError("INVALID_CHANNEL")
+        if not request.session_id.startswith(f"{request.channel}:"):
+            raise ValueError("SESSION_CHANNEL_MISMATCH")
+        scope = self._channel_scope(request.session_id, request.scope_session)
+        try:
+            self._validate(request)
+            self._validate_metadata(request.session_id, request.provenance, request.degraded)
+        except ValueError as exc:
+            self.events.record_request_failure(request.session_id, request.request_id, type(exc).__name__)
+            raise
+        key = (request.session_id, request.request_id)
+        with self._session_lock(request.session_id):
+            cached = self._results.get(key)
             if cached is not None:
                 if cached[0] != request:
                     raise ValueError("REQUEST_ID_CONFLICT")
                 return cached[1]
-            try:
-                identity = self.identity.verify()
-            except Exception as exc:
-                raise RuntimeError("IDENTITY_UNAVAILABLE") from exc
-
-            self.events.append(
-                "turn_received",
-                {"request_id": request.request_id, "channel": request.channel, "has_audio": request.audio is not None, "has_image": request.image is not None},
-                request.session_id,
-            )
-            degraded: list[str] = []
-            transcript = None
-            speech = None
-            if request.audio is not None:
-                self.events.append("audio_started", {"request_id": request.request_id}, request.session_id)
-                speech = self.sensors.accept_audio(*request.audio)
-                transcript = speech.transcript
-                self.events.append(
-                    "audio_received",
-                    {"request_id": request.request_id, "sha256": speech.receipt.sha256, "source": speech.receipt.source, "transcript": transcript},
-                    request.session_id,
+            metadata = {"request_id": request.request_id}
+            if request.provenance is not None:
+                metadata["provenance"] = request.provenance
+            existing = self.events.begin_local_turn(request.session_id, {
+                **metadata, "channel": request.channel,
+                "has_audio": request.audio is not None, "has_image": request.image is not None,
+            })
+            if existing is not None:
+                if existing.kind != "turn_completed":
+                    raise ValueError("REQUEST_FAILED" if existing.kind == "turn_failed" else "REQUEST_PENDING")
+                body = existing.body
+                return TurnResult(
+                    reply=body["reply"], transcript=body.get("transcript"), observation=body.get("observation"),
+                    memory_refs=tuple(body.get("memory_refs", ())), visual_refs=tuple(body.get("visual_refs", ())),
+                    appearance_job=None, degraded=tuple(body.get("degraded", ())), event_head=existing.hash,
+                    provenance=dict(body.get("provenance", {})),
                 )
-
-            receipt = None
-            visual = None
-            observation = None
-            if request.image is not None:
-                self.events.append("image_started", {"request_id": request.request_id}, request.session_id)
-                receipt = self.sensors.accept_image(*request.image)
-                self.events.append(
-                    "image_received",
-                    {"request_id": request.request_id, "sha256": receipt.sha256, "source": receipt.source},
-                    request.session_id,
-                )
-                self.events.append("vision_started", {"request_id": request.request_id, "sha256": receipt.sha256}, request.session_id)
-                try:
-                    visual = self.vision.observe(receipt)
-                    observation = visual.observation
-                    self.events.append("vision_completed", {"request_id": request.request_id, "frame_sha256": visual.frame_sha256, "observation": observation}, request.session_id)
-                except Exception as exc:
-                    degraded.append("vision")
-                    self.events.append("vision_failed", {"request_id": request.request_id, "error": type(exc).__name__}, request.session_id)
-
-            selected_text = request.text.strip()
-            if transcript:
-                selected_text = "\n".join(part for part in (selected_text, transcript) if part)
-            if selected_text:
-                self.events.append("user_message", {"request_id": request.request_id, "text": selected_text}, request.session_id)
             try:
-                memory = self.memory.retrieve(selected_text or observation or "current frame", request.session_id, limit=6)
-                self.events.append("memory_completed", {"request_id": request.request_id, "refs": [hit.memory_id for hit in memory.hits]}, request.session_id)
+                result = self._run_turn(request, scope, metadata)
             except Exception as exc:
-                degraded.append("memory")
-                memory = MemoryContext((), 0)
-                self.events.append("memory_failed", {"request_id": request.request_id, "error": type(exc).__name__}, request.session_id)
-
-            self.events.append("cognition_started", {"request_id": request.request_id}, request.session_id)
-            try:
-                cognition = self.cognition.respond(
-                    CognitionRequest(
-                        selected_text or "Please respond to the supplied visual evidence.",
-                        identity,
-                        memory,
-                        speech,
-                        visual,
-                        presentation_persona=request.presentation_persona,
-                        recent_dialogue=request.recent_dialogue,
-                    )
-                )
-            except Exception as exc:
-                try:
-                    self.events.append(
-                        "cognition_failed",
-                        {"request_id": request.request_id, "reason": type(exc).__name__, "detail": str(exc)[:200]},
-                        request.session_id,
-                    )
-                except Exception:
-                    pass
+                self.events.record_request_failure(request.session_id, request.request_id, type(exc).__name__,
+                                                   claimed_local=True)
                 raise
-            self.events.append(
-                "assistant_message",
-                {"request_id": request.request_id, "text": cognition.reply, "memory_refs": list(cognition.memory_refs), "visual_refs": list(cognition.visual_refs), "model": cognition.model, "model_digest": cognition.model_digest},
-                request.session_id,
-            )
-
-            speech_output = None
-            if request.speak and self.tts is not None:
-                self.events.append("tts_started", {"request_id": request.request_id}, request.session_id)
-                try:
-                    speech_output = self.tts(cognition.reply)
-                    self.events.append("tts_completed", {"request_id": request.request_id}, request.session_id)
-                except Exception as exc:
-                    degraded.append("tts")
-                    self.events.append("tts_failed", {"request_id": request.request_id, "error": type(exc).__name__}, request.session_id)
-
-            appearance_job = None
-            if request.allow_appearance and cognition.appearance is not None and self.appearance is not None:
-                self.events.append("appearance_started", {"request_id": request.request_id}, request.session_id)
-                try:
-                    appearance_job = self.appearance.enqueue(cognition.appearance)
-                    self.events.append("appearance_submitted", {"request_id": request.request_id, "job": appearance_job}, request.session_id)
-                except Exception as exc:
-                    degraded.append("appearance")
-                    self.events.append("appearance_failed", {"request_id": request.request_id, "error": type(exc).__name__}, request.session_id)
-
-            provenance = {
-                "request_id": request.request_id,
-                "identity_head": identity.head,
-                "model": cognition.model,
-                "model_digest": cognition.model_digest,
-                "packet_sha256": cognition.packet_sha256,
-            }
-            completed = self.events.append(
-                "turn_completed",
-                {"request_id": request.request_id, "reply": cognition.reply, "transcript": transcript, "observation": observation, "memory_refs": list(cognition.memory_refs), "visual_refs": list(cognition.visual_refs), "degraded": sorted(set(degraded)), "provenance": provenance},
-                request.session_id,
-            )
-            result = TurnResult(
-                reply=cognition.reply,
-                transcript=transcript,
-                observation=observation,
-                memory_refs=cognition.memory_refs,
-                visual_refs=cognition.visual_refs,
-                appearance_job=appearance_job,
-                degraded=tuple(sorted(set(degraded))),
-                event_head=completed.hash,
-                provenance=provenance,
-                speech=speech_output,
-            )
-            self._results[request.request_id] = (request, result)
+            self._results[key] = (request, result)
             return result
 
-    def recall(self, query: str, session_id: str, limit: int = 5) -> MemoryContext:
+    def _run_turn(self, request: TurnRequest, scope: str | None, metadata: dict) -> TurnResult:
+        try:
+            identity = self.identity.verify()
+        except Exception as exc:
+            raise RuntimeError("IDENTITY_UNAVAILABLE") from exc
+
+        degraded = list(request.degraded)
+        transcript = None
+        speech = None
+        if request.audio is not None:
+            self.events.append("audio_started", {"request_id": request.request_id}, request.session_id)
+            speech = self.sensors.accept_audio(*request.audio)
+            transcript = speech.transcript
+            self.events.append(
+                "audio_received",
+                {"request_id": request.request_id, "sha256": speech.receipt.sha256, "source": speech.receipt.source, "transcript": transcript},
+                request.session_id,
+            )
+
+        receipt = None
+        visual = None
+        observation = None
+        if request.image is not None:
+            self.events.append("image_started", {"request_id": request.request_id}, request.session_id)
+            receipt = self.sensors.accept_image(*request.image)
+            self.events.append(
+                "image_received",
+                {"request_id": request.request_id, "sha256": receipt.sha256, "source": receipt.source},
+                request.session_id,
+            )
+            self.events.append("vision_started", {"request_id": request.request_id, "sha256": receipt.sha256}, request.session_id)
+            try:
+                visual = self.vision.observe(receipt)
+                observation = visual.observation
+                self.events.append("vision_completed", {"request_id": request.request_id, "frame_sha256": visual.frame_sha256, "observation": observation}, request.session_id)
+            except Exception as exc:
+                degraded.append("vision")
+                self.events.append("vision_failed", {"request_id": request.request_id, "error": type(exc).__name__}, request.session_id)
+
+        selected_text = request.text.strip()
+        if transcript:
+            selected_text = "\n".join(part for part in (selected_text, transcript) if part)
+        if selected_text:
+            self.events.append("user_message", {**metadata, "text": selected_text}, request.session_id)
+        try:
+            memory = self.memory.retrieve(selected_text or observation or "current frame", request.session_id, limit=6,
+                                          **({"scope_session": scope} if scope is not None else {}))
+            self.events.append("memory_completed", {"request_id": request.request_id, "refs": [hit.memory_id for hit in memory.hits]}, request.session_id)
+        except Exception as exc:
+            degraded.append("memory")
+            memory = MemoryContext((), 0)
+            self.events.append("memory_failed", {"request_id": request.request_id, "error": type(exc).__name__}, request.session_id)
+
+        self.events.append("cognition_started", {"request_id": request.request_id}, request.session_id)
+        try:
+            cognition = self.cognition.respond(
+                CognitionRequest(
+                    selected_text or "Please respond to the supplied visual evidence.",
+                    identity,
+                    memory,
+                    speech,
+                    visual,
+                    presentation_persona=request.presentation_persona,
+                    recent_dialogue=request.recent_dialogue,
+                )
+            )
+        except Exception as exc:
+            try:
+                self.events.append(
+                    "cognition_failed",
+                    {"request_id": request.request_id, "reason": type(exc).__name__, "detail": str(exc)[:200]},
+                    request.session_id,
+                )
+            except Exception:
+                pass
+            raise
+        self.events.append(
+            "assistant_message",
+            {**metadata, "text": cognition.reply, "memory_refs": list(cognition.memory_refs), "visual_refs": list(cognition.visual_refs), "model": cognition.model, "model_digest": cognition.model_digest},
+            request.session_id,
+        )
+
+        speech_output = None
+        if request.speak and self.tts is not None:
+            self.events.append("tts_started", {"request_id": request.request_id}, request.session_id)
+            try:
+                speech_output = self.tts(cognition.reply)
+                self.events.append("tts_completed", {"request_id": request.request_id}, request.session_id)
+            except Exception as exc:
+                degraded.append("tts")
+                self.events.append("tts_failed", {"request_id": request.request_id, "error": type(exc).__name__}, request.session_id)
+
+        appearance_job = None
+        if request.allow_appearance and cognition.appearance is not None and self.appearance is not None:
+            self.events.append("appearance_started", {"request_id": request.request_id}, request.session_id)
+            try:
+                appearance_job = self.appearance.enqueue(cognition.appearance)
+                self.events.append("appearance_submitted", {"request_id": request.request_id, "job": appearance_job}, request.session_id)
+            except Exception as exc:
+                degraded.append("appearance")
+                self.events.append("appearance_failed", {"request_id": request.request_id, "error": type(exc).__name__}, request.session_id)
+
+        provenance = {
+            **(request.provenance or {}),
+            "request_id": request.request_id,
+            "identity_head": identity.head,
+            "model": cognition.model,
+            "model_digest": cognition.model_digest,
+            "packet_sha256": cognition.packet_sha256,
+        }
+        completed = self.events.append(
+            "turn_completed",
+            {"request_id": request.request_id, "reply": cognition.reply, "transcript": transcript, "observation": observation, "memory_refs": list(cognition.memory_refs), "visual_refs": list(cognition.visual_refs), "degraded": sorted(set(degraded)), "provenance": provenance},
+            request.session_id,
+        )
+        return TurnResult(
+            reply=cognition.reply,
+            transcript=transcript,
+            observation=observation,
+            memory_refs=cognition.memory_refs,
+            visual_refs=cognition.visual_refs,
+            appearance_job=appearance_job,
+            degraded=tuple(sorted(set(degraded))),
+            event_head=completed.hash,
+            provenance=provenance,
+            speech=speech_output,
+        )
+
+    def recall(self, query: str, session_id: str, limit: int = 5, *, scope_session: str | None = None) -> MemoryContext:
         """Long-term memory lookup for adapters that answer without a local turn (Telegram cloud path)."""
         if not isinstance(query, str) or not query.strip() or len(query) > 2000:
             raise ValueError("INVALID_RECALL_QUERY")
-        return self.memory.retrieve(query, session_id, limit=max(1, min(int(limit), 6)))
+        scope = self._channel_scope(session_id, scope_session)
+        return self.memory.retrieve(query, session_id, limit=max(1, min(int(limit), 6)),
+                                    **({"scope_session": scope} if scope is not None else {}))
 
-    def record_external_turn(self, session_id: str, request_id: str, user_text: str, reply: str,
-                             model: str = "", source: str = "cloud") -> EventRecord:
-        """Persist an exchange answered outside the local model, so it becomes searchable memory."""
-        if not isinstance(session_id, str) or not session_id.startswith(("telegram:", "local:")):
-            raise ValueError("INVALID_SESSION_OR_REQUEST")
-        if not isinstance(request_id, str) or not request_id or len(request_id) > 128:
-            raise ValueError("INVALID_REQUEST_ID")
-        if not isinstance(user_text, str) or len(user_text) > 4000 or not isinstance(reply, str) or not reply.strip() or len(reply) > 8000:
-            raise ValueError("INVALID_EXTERNAL_TURN")
-        channel = session_id.split(":", 1)[0]
-        with self._session_lock(session_id):
-            self.events.append("turn_received", {"request_id": request_id, "channel": channel, "external": True, "source": str(source)[:32]}, session_id)
-            if user_text.strip():
-                self.events.append("user_message", {"request_id": request_id, "text": user_text}, session_id)
-            self.events.append("assistant_message", {"request_id": request_id, "text": reply, "model": str(model)[:80], "source": str(source)[:32]}, session_id)
-            return self.events.append("turn_completed", {"request_id": request_id, "reply": reply, "degraded": [], "provenance": {"model": str(model)[:80], "source": str(source)[:32]}}, session_id)
+    def record_external_turn(
+        self, session_id: str, request_id: str, user_text: str, reply: str, model: str = "", source: str = "cloud",
+        *, provenance: dict | None = None, degraded: tuple = (), memory_refs: tuple = (),
+    ) -> EventRecord:
+        """Persist or replay the single committed exchange for this request."""
+        self._validate_address(session_id, request_id)
+        if session_id.startswith("dashboard:"):
+            self._dashboard_scopes(session_id)
+        try:
+            self._validate_metadata(session_id, provenance, degraded, memory_refs)
+            if not isinstance(user_text, str) or len(user_text) > 4000 or not isinstance(reply, str) or not reply.strip() or len(reply) > 8000:
+                raise ValueError("INVALID_EXTERNAL_TURN")
+            record, _ = self.events.append_external_turn_once(
+                session_id, request_id, user_text, reply, model=model[:80], source=source[:32],
+                provenance=provenance, degraded=degraded, memory_refs=memory_refs, dedupe_by_request=True,
+            )
+        except Exception as exc:
+            self.events.record_request_failure(session_id, request_id, type(exc).__name__)
+            raise
+        return record
 
     def continue_session(self, source: str, target: str) -> EventRecord:
         return self.events.link_sessions(source, target)

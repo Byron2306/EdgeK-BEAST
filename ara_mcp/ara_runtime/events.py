@@ -120,6 +120,8 @@ class EventStore:
                     timestamp TEXT NOT NULL,
                     hash TEXT NOT NULL UNIQUE
                 );
+                CREATE INDEX IF NOT EXISTS runtime_request_idx
+                    ON runtime_events(session_id, json_extract(body, '$.request_id'), seq);
                 CREATE TABLE IF NOT EXISTS runtime_sessions(
                     session_id TEXT PRIMARY KEY,
                     created_at TEXT NOT NULL
@@ -144,6 +146,15 @@ class EventStore:
                     content,
                     tokenize='unicode61'
                 );
+                CREATE TRIGGER IF NOT EXISTS runtime_failed_request_closed
+                BEFORE INSERT ON runtime_events
+                WHEN json_extract(NEW.body, '$.request_id') IS NOT NULL AND EXISTS (
+                    SELECT 1 FROM runtime_events WHERE session_id=NEW.session_id
+                    AND json_extract(body, '$.request_id')=json_extract(NEW.body, '$.request_id')
+                    AND kind='turn_failed'
+                ) BEGIN
+                    SELECT RAISE(ABORT, 'REQUEST_FAILED');
+                END;
                 CREATE TRIGGER IF NOT EXISTS runtime_events_no_update
                 BEFORE UPDATE ON runtime_events BEGIN
                     SELECT RAISE(ABORT, 'RUNTIME_EVENTS_INSERT_ONLY');
@@ -218,6 +229,49 @@ class EventStore:
             connection.commit()
             return record
 
+    @staticmethod
+    def _request_event(connection: sqlite3.Connection, session_id: str, request_id: str) -> EventRecord | None:
+        row = connection.execute(
+            "SELECT * FROM runtime_events WHERE session_id=? AND json_extract(body, '$.request_id')=? "
+            "AND kind IN ('turn_received','user_message','assistant_message','turn_completed','turn_failed') "
+            "ORDER BY kind IN ('turn_completed','turn_failed') DESC, seq LIMIT 1",
+            (session_id, request_id),
+        ).fetchone()
+        return EventStore._record(row) if row is not None else None
+
+    def request_status(self, session_id: str, request_id: str) -> Literal["pending", "completed", "failed"]:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT kind FROM runtime_events WHERE session_id=? AND json_extract(body, '$.request_id')=? "
+                "AND kind IN ('turn_completed','turn_failed') ORDER BY seq LIMIT 1",
+                (session_id, request_id),
+            ).fetchone()
+        if row is None:
+            # A dispatch may still be in flight, even before its first event.
+            return "pending"
+        return "completed" if row["kind"] == "turn_completed" else "failed"
+
+    def begin_local_turn(self, session_id: str, body: dict) -> EventRecord | None:
+        """Claim the request atomically, or return the previous writer's event."""
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            existing = self._request_event(connection, session_id, body["request_id"])
+            if existing is None:
+                self._append_in_transaction(connection, "turn_received", body, session_id)
+            return existing
+
+    def record_request_failure(
+        self, session_id: str, request_id: str, reason: str, *, claimed_local: bool = False,
+    ) -> None:
+        # A competing dispatch may have claimed or completed the request after rollback.
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            existing = self._request_event(connection, session_id, request_id)
+            if existing is None or (claimed_local and existing.kind == "turn_received"):
+                self._append_in_transaction(connection, "turn_failed", {
+                    "request_id": request_id, "reason": reason,
+                }, session_id)
+
     def append_external_turn_once(
         self,
         session_id: str,
@@ -231,8 +285,13 @@ class EventStore:
         degraded: tuple[str, ...] = (),
         memory_refs: tuple[str, ...] = (),
         dedupe_across_sessions: bool = False,
+        dedupe_by_request: bool = False,
     ) -> tuple[EventRecord, bool]:
-        """Append once per session, source and request unless importing legacy history."""
+        """Append one exchange, honoring local claims and terminal failures.
+
+        Runtime adapters share one session/request key. Legacy imports keep
+        their source-specific keys and may deduplicate across sessions.
+        """
         if not session_id or not request_id or not source or not reply.strip():
             raise ValueError("INVALID_EXTERNAL_TURN")
         metadata = {
@@ -242,15 +301,22 @@ class EventStore:
         }
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
-            existing = connection.execute(
-                "SELECT * FROM runtime_events WHERE kind='turn_completed' "
-                "AND json_extract(body, '$.request_id')=? "
-                "AND coalesce(json_extract(body, '$.source'), json_extract(body, '$.provenance.source'))=? "
-                "AND (? OR session_id=?) ORDER BY seq LIMIT 1",
-                (request_id, source, dedupe_across_sessions, session_id),
-            ).fetchone()
-            if existing is not None:
-                return self._record(existing), False
+            claimed = self._request_event(connection, session_id, request_id)
+            if claimed is not None:
+                if claimed.kind != "turn_completed":
+                    raise ValueError("REQUEST_FAILED" if claimed.kind == "turn_failed" else "REQUEST_PENDING")
+                if dedupe_by_request:
+                    return claimed, False
+            if not dedupe_by_request:
+                existing = connection.execute(
+                    "SELECT * FROM runtime_events WHERE kind='turn_completed' "
+                    "AND json_extract(body, '$.request_id')=? "
+                    "AND coalesce(json_extract(body, '$.source'), json_extract(body, '$.provenance.source'))=? "
+                    "AND (? OR session_id=?) ORDER BY seq LIMIT 1",
+                    (request_id, source, dedupe_across_sessions, session_id),
+                ).fetchone()
+                if existing is not None:
+                    return self._record(existing), False
 
             self._append_in_transaction(
                 connection, "turn_received",
@@ -360,6 +426,18 @@ class EventStore:
         with self._connect() as connection:
             connection.execute("BEGIN")
             return self._linked_sessions(connection, target)
+
+    def companion_scopes(self, channel: str) -> tuple[str, ...]:
+        """Find companion targets reachable from a channel, following outbound links."""
+        with self._connect() as connection:
+            rows = connection.execute(
+                "WITH RECURSIVE targets(id) AS (VALUES(?) UNION "
+                "SELECT links.target_session FROM runtime_session_links AS links "
+                "JOIN targets ON links.source_session=targets.id) "
+                "SELECT id FROM targets WHERE id GLOB 'companion:?*' ORDER BY id",
+                (channel,),
+            )
+            return tuple(row[0] for row in rows)
 
     def dialogue_context(self, target: str, limit: int) -> list[EventRecord]:
         """Return the latest linked dialogue in chronological event order."""

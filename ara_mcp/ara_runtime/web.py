@@ -179,7 +179,8 @@ def create_app(controller) -> Starlette:
     async def turn(request: Request):
         try:
             body = await _body(request)
-            allowed = {"request_id", "session_id", "text", "audio", "image", "speak", "allow_appearance", "presentation_persona", "recent_dialogue"}
+            allowed = {"request_id", "session_id", "text", "audio", "image", "speak", "allow_appearance", "presentation_persona", "recent_dialogue",
+                       "scope_session", "provenance", "degraded"}
             if not set(body) <= allowed:
                 raise ValueError("UNKNOWN_TURN_FIELD")
             text = body.get("text", "")
@@ -195,6 +196,8 @@ def create_app(controller) -> Starlette:
                 raise ValueError("INVALID_SESSION_OR_REQUEST")
             if session.startswith("local:"):
                 channel = "local"
+            elif session.startswith("dashboard:"):
+                channel = "dashboard"
             elif session.startswith("telegram:"):
                 channel = "telegram"
             else:
@@ -212,6 +215,9 @@ def create_app(controller) -> Starlette:
                     allow_appearance=bool(body.get("allow_appearance", False)),
                     presentation_persona=persona,
                     recent_dialogue=dialogue,
+                    scope_session=body.get("scope_session"),
+                    provenance=body.get("provenance"),
+                    degraded=body.get("degraded", ()),
                 ),
             )
             payload = {
@@ -233,23 +239,52 @@ def create_app(controller) -> Starlette:
     async def recall(request: Request):
         try:
             body = await _body(request)
-            if not set(body) <= {"session_id", "query", "limit"} or not isinstance(body.get("session_id"), str):
+            if not set(body) <= {"session_id", "query", "limit", "scope_session"} or not isinstance(body.get("session_id"), str):
                 raise ValueError("INVALID_RECALL")
-            context = await run_in_threadpool(controller.recall, body.get("query"), body["session_id"], int(body.get("limit", 5)))
-            return JSONResponse({"hits": [{"id": h.memory_id, "source": h.source, "excerpt": h.excerpt} for h in context.hits]})
+            context = await run_in_threadpool(controller.recall, body.get("query"), body["session_id"], int(body.get("limit", 5)),
+                                              scope_session=body.get("scope_session"))
+            return JSONResponse({"hits": [{"id": h.memory_id, "source": h.source, "excerpt": h.excerpt, "role": h.role} for h in context.hits]})
         except Exception as exc:
             return _error(exc)
 
     async def remember(request: Request):
         try:
             body = await _body(request)
-            allowed = {"session_id", "request_id", "user_text", "reply", "model", "source"}
+            allowed = {"session_id", "request_id", "user_text", "reply", "model", "source", "provenance", "degraded", "memory_refs"}
             if not set(body) <= allowed:
                 raise ValueError("UNKNOWN_REMEMBER_FIELD")
             record = await run_in_threadpool(
                 controller.record_external_turn, body.get("session_id"), body.get("request_id"),
-                body.get("user_text", ""), body.get("reply"), str(body.get("model", "")), str(body.get("source", "cloud")))
-            return JSONResponse({"event_head": record.hash})
+                body.get("user_text", ""), body.get("reply"), str(body.get("model", "")), str(body.get("source", "cloud")),
+                provenance=body.get("provenance"), degraded=body.get("degraded", ()),
+                memory_refs=body.get("memory_refs", ()),
+            )
+            result = {"event_head": record.hash}
+            if body.keys() & {"provenance", "degraded", "memory_refs"}:
+                provenance = record.body.get("provenance") or {}
+                result.update({
+                    "provenance": {key: provenance[key] for key in ("channel_session", "channel_request_id", "source", "model")
+                                   if key in provenance and isinstance(provenance[key], str)},
+                    "degraded": list(record.body.get("degraded", ())),
+                    "memory_refs": list(record.body.get("memory_refs", ())),
+                })
+            return JSONResponse(result)
+        except Exception as exc:
+            return _error(exc)
+
+    async def dialogue(request: Request):
+        try:
+            params = request.query_params
+            messages = await run_in_threadpool(controller.dialogue, params.get("scope_session"), int(params.get("limit", 28)))
+            return JSONResponse({"messages": messages})
+        except Exception as exc:
+            return _error(exc)
+
+    async def request_status(request: Request):
+        try:
+            params = request.query_params
+            status = await run_in_threadpool(controller.request_status, params.get("session_id"), params.get("request_id"))
+            return JSONResponse({"status": status}, headers={"Cache-Control": "no-store"})
         except Exception as exc:
             return _error(exc)
 
@@ -303,6 +338,9 @@ def create_app(controller) -> Starlette:
         Route("/api/identity/portrait", portrait),
         Route("/api/session", new_session, methods=["POST"]),
         Route("/api/turn", turn, methods=["POST"]),
+        Route("/api/turn/status", request_status, methods=["GET"]),
+        Route("/api/remember/status", request_status, methods=["GET"]),
+        Route("/api/dialogue", dialogue, methods=["GET"]),
         Route("/api/recall", recall, methods=["POST"]),
         Route("/api/remember", remember, methods=["POST"]),
         Route("/api/media/{sha256:str}/pin", pin, methods=["POST"]),

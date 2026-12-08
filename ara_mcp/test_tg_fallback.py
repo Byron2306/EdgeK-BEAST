@@ -22,6 +22,7 @@ C.requests.get = _blocked
 import ara_bridge as B
 from ara_runtime.cognition import CognitionService, CognitionRequest, _persona_system, _dialogue_messages
 from ara_runtime.controller import RuntimeController, TurnRequest
+from ara_runtime.events import EventStore
 
 DIGEST = "a" * 64
 PERSONA = "You are Ara, Byron's warm, playful, flirty companion. Short natural texts."
@@ -211,29 +212,25 @@ class PhotoRefusalGuard(unittest.TestCase):
             CognitionService("http://x", "m", http=Refs()).respond(cog_request(None))
 
 
-class FakeEvents:
-    def __init__(self):
-        self.rows = []
-
-    def append(self, kind, body, session):
-        self.rows.append((kind, dict(body), session))
-        return types.SimpleNamespace(hash="h")
-
-
 class ControllerCognitionFailed(unittest.TestCase):
     def _controller(self, cognition):
         identity = types.SimpleNamespace(verify=lambda: types.SimpleNamespace(head="h", projection={"name": "Ara"}))
         memory = types.SimpleNamespace(retrieve=lambda *a, **k: types.SimpleNamespace(hits=(), total_characters=0))
-        return RuntimeController(identity, memory, None, None, cognition, FakeEvents())
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        events = EventStore(os.path.join(directory.name, "events.db"))
+        events.initialize()
+        return RuntimeController(identity, memory, None, None, cognition, events)
 
     def test_failure_appends_event_with_reason_and_reraises(self):
         cog = types.SimpleNamespace(respond=mock.Mock(side_effect=ValueError("REPLY_TOO_LONG")))
         c = self._controller(cog)
         with self.assertRaises(ValueError):
             c.turn(TurnRequest("r1", "telegram:1", "telegram", text="hi", presentation_persona=PERSONA))
-        kinds = [r[0] for r in c.events.rows]
+        rows = c.events.session_context("telegram:1", 100)
+        kinds = [r.kind for r in rows]
         self.assertIn("cognition_failed", kinds)
-        body = [r[1] for r in c.events.rows if r[0] == "cognition_failed"][0]
+        body = [r.body for r in rows if r.kind == "cognition_failed"][0]
         self.assertEqual(body["reason"], "ValueError")
         self.assertEqual(body["request_id"], "r1")
         self.assertIn("REPLY_TOO_LONG", body["detail"])
@@ -511,9 +508,10 @@ class ControllerV5(ControllerCognitionFailed):
     def test_record_external_turn_writes_dialogue_events(self):
         c = self._controller(types.SimpleNamespace(respond=mock.Mock()))
         c.record_external_turn("telegram:1", "tg-5", "send me a sneaky pic", "Mmm, one sec love.", model="grok", source="cloud")
-        kinds = [r[0] for r in c.events.rows]
+        rows = c.events.session_context("telegram:1", 100)
+        kinds = [r.kind for r in rows]
         self.assertEqual(kinds, ["turn_received", "user_message", "assistant_message", "turn_completed"])
-        self.assertEqual(c.events.rows[2][1]["text"], "Mmm, one sec love.")
+        self.assertEqual(rows[2].body["text"], "Mmm, one sec love.")
         with self.assertRaises(ValueError):
             c.record_external_turn("evil", "tg-5", "x", "y")
 
