@@ -282,6 +282,26 @@ def test_pipeline_without_media_returns_empty_evidence(tmp_path):
     assert res.degraded == () and res.artifacts == ()
 
 
+def test_decode_time_is_deducted_from_overall_pipeline_deadline(tmp_path):
+    class CapturingScheduler(StageScheduler):
+        received = None
+
+        def run(self, stages, fence, *, deadline_s=None):
+            self.received = deadline_s
+            return {}
+
+    ticks = iter((0.0, 0.0, 7.5, 7.5))
+    scheduler = CapturingScheduler()
+    decoded = _decoded(tmp_path, kind="audio")
+    pipeline = FullPerceptionPipeline(
+        hearing=FakeHearing(), sight=FakeSight(), scheduler=scheduler,
+        validate=lambda media: _receipt("audio", True), decode=lambda receipt, workdir: decoded,
+        clock=lambda: next(ticks),
+    )
+    pipeline.run(MediaInput(b"x", "audio/wav", "test"), "", tmp_path)
+    assert scheduler.received == pytest.approx(112.5)
+
+
 def test_pipeline_overlaps_hearing_and_holds_gpu_lease_for_sight(tmp_path):
     lease = GpuLease()
     seen = {}

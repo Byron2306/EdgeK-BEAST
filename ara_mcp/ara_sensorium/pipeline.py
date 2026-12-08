@@ -46,7 +46,8 @@ def _compact(value: Any) -> Any:
 class FullPerceptionPipeline:
     def __init__(self, *, hearing=None, sight=None, gpu_lease: GpuLease | None = None,
                  scheduler: StageScheduler | None = None, validate: Callable | None = None,
-                 decode: Callable | None = None, stage_timeouts: Mapping[str, float] | None = None) -> None:
+                 decode: Callable | None = None, stage_timeouts: Mapping[str, float] | None = None,
+                 clock: Callable[[], float] = time.monotonic) -> None:
         if hearing is None:
             from .hearing import HearingPipeline
             hearing = HearingPipeline()
@@ -61,9 +62,11 @@ class FullPerceptionPipeline:
         self.gpu_lease = gpu_lease or GpuLease()
         self.scheduler = scheduler or StageScheduler()
         self.validate, self.decode = validate, decode
+        self.clock = clock
         self.stage_timeouts = {**DEFAULT_STAGE_TIMEOUTS, **dict(stage_timeouts or {})}
 
     def run(self, media: MediaInput | None, text: str, workdir: Path) -> PerceptionResult:
+        pipeline_started = self.clock()
         if media is None:
             return PerceptionResult(SensoryEvidence(), (), {}, ())
         root = Path(workdir)
@@ -73,13 +76,13 @@ class FullPerceptionPipeline:
             receipt = self.validate(media)
         except ValueError as exc:
             return PerceptionResult(SensoryEvidence(), (f"media_invalid:{exc}",), {}, ())
-        t0 = time.monotonic()
+        t0 = self.clock()
         try:
             decoded: DecodedMedia = self.decode(receipt, root / "decode")
         except ValueError as exc:
             return PerceptionResult(SensoryEvidence(media=(receipt.compact(),)), (f"media_decode_failed:{exc}",),
-                                    {"decode": round(time.monotonic() - t0, 4)}, ())
-        timings["decode"] = round(time.monotonic() - t0, 4)
+                                    {"decode": round(self.clock() - t0, 4)}, ())
+        timings["decode"] = round(self.clock() - t0, 4)
         fence = ArtifactFence(root / "perception")
 
         def recorded(name, fn):
@@ -107,7 +110,8 @@ class FullPerceptionPipeline:
                 "sight_video_semantic" if decoded.kind == "video" else "sight_still_semantic"
             ]
             stages.append(Stage("sight", recorded("sight", see), semantic_timeout))
-        results = self.scheduler.run(stages, fence)
+        remaining_deadline = max(0.0, self.scheduler.deadline_s - (self.clock() - pipeline_started))
+        results = self.scheduler.run(stages, fence, deadline_s=remaining_deadline)
         for name, res in results.items():
             timings[name] = res.seconds if res.seconds is not None else 0.0
             if res.status == "timeout":

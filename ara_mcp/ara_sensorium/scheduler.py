@@ -212,8 +212,11 @@ class StageScheduler:
         self.max_workers = max(1, int(max_workers))
         self.clock = clock
 
-    def run(self, stages: Sequence[Stage], fence: ArtifactFence) -> Mapping[str, StageResult]:
+    def run(
+        self, stages: Sequence[Stage], fence: ArtifactFence, *, deadline_s: float | None = None,
+    ) -> Mapping[str, StageResult]:
         start = self.clock()
+        budget = self.deadline_s if deadline_s is None else min(self.deadline_s, max(0.0, float(deadline_s)))
         names = [s.name for s in stages]
         if len(set(names)) != len(names):
             raise ValueError("DUPLICATE_STAGE_NAME")
@@ -229,7 +232,7 @@ class StageScheduler:
                 res = results[stage.name]
                 submitted_at[stage.name] = time.monotonic()
                 futures[pool.submit(stage.fn, res.token, res.fence)] = stage
-            remaining_budget = self.deadline_s - (self.clock() - start)
+            remaining_budget = budget - (self.clock() - start)
             wall0 = time.monotonic()
             for stage in stages:
                 due[stage.name] = wall0 + max(0.0, min(float(stage.timeout_s), remaining_budget))
