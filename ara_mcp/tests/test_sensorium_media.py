@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import math
+import struct
 import subprocess
 import wave
+import zlib
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -34,6 +37,17 @@ def _tone_wav(path: Path, duration: float = 0.4, rate: int = 16_000) -> None:
         output.setsampwidth(2)
         output.setframerate(rate)
         output.writeframes(samples.tobytes())
+
+
+def _png_with_dimensions(width: int, height: int) -> bytes:
+    """A header-only PNG: sufficient to inspect IHDR, impossible to decode."""
+
+    payload = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    chunk = b"IHDR" + payload
+    ihdr = struct.pack(">I", len(payload)) + chunk + struct.pack(">I", zlib.crc32(chunk))
+    iend_chunk = b"IEND"
+    iend = struct.pack(">I", 0) + iend_chunk + struct.pack(">I", zlib.crc32(iend_chunk))
+    return b"\x89PNG\r\n\x1a\n" + ihdr + iend
 
 
 @pytest.fixture(scope="module")
@@ -159,6 +173,17 @@ def test_still_dimensions_are_bounded_before_rgb_decode(tmp_path):
         validate_media(MediaInput(too_wide.read_bytes(), "image/png", "uploaded"))
 
 
+def test_pixel_bomb_is_rejected_from_header_before_pixel_decode(monkeypatch):
+    media = MediaInput(_png_with_dimensions(6000, 6000), "image/png", "uploaded")
+
+    def forbidden_load(*_args, **_kwargs):
+        raise AssertionError("pixel decode must not be reached")
+
+    monkeypatch.setattr(Image.Image, "load", forbidden_load)
+    with pytest.raises(ValueError, match="IMAGE_DIMENSIONS_EXCEEDED"):
+        validate_media(media)
+
+
 def test_audio_decodes_to_mono_16khz_pcm(supported_media, tmp_path):
     receipt = validate_media(MediaInput(supported_media["audio/ogg"].read_bytes(), "audio/ogg", "recorded"))
     decoded = decode_media(receipt, tmp_path)
@@ -190,3 +215,25 @@ def test_one_attachment_schema_accepts_zero_or_one_and_rejects_two(supported_med
         validate_attachment_schema((image, audio))
     with pytest.raises(ValueError, match="INVALID_ATTACHMENT_SCHEMA"):
         validate_attachment_schema((object(),))
+
+
+@pytest.mark.parametrize(
+    "changes",
+    (
+        {"kind": "video"},
+        {"mime": "image/png"},
+        {"duration_s": 11.0},
+        {"has_audio": False},
+        {"has_video": True},
+        {"width": 123},
+        {"height": 456},
+        {"codecs": ("aac",)},
+        {"frame_rate": 60.0},
+    ),
+)
+def test_decode_rejects_forged_security_metadata(supported_media, tmp_path, changes):
+    receipt = validate_media(
+        MediaInput(supported_media["audio/ogg"].read_bytes(), "audio/ogg", "recorded")
+    )
+    with pytest.raises(ValueError, match="INVALID_MEDIA_RECEIPT"):
+        decode_media(replace(receipt, **changes), tmp_path / next(iter(changes)))

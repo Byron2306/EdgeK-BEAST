@@ -161,6 +161,12 @@ def _validate_image(media: MediaInput, digest: str) -> MediaReceipt:
             if actual != expected:
                 raise ValueError("MIME_MAGIC_MISMATCH")
             width, height = candidate.size
+            # Reject hostile compressed dimensions before verify() or load()
+            # can allocate the decoded pixel surface.
+            if width < 1 or height < 1 or width > MAX_IMAGE_DIMENSION or height > MAX_IMAGE_DIMENSION:
+                raise ValueError("IMAGE_DIMENSIONS_EXCEEDED")
+            if width * height > MAX_IMAGE_PIXELS:
+                raise ValueError("IMAGE_DIMENSIONS_EXCEEDED")
             candidate.verify()
         with Image.open(io.BytesIO(media.data)) as decoded:
             decoded.load()
@@ -168,10 +174,6 @@ def _validate_image(media: MediaInput, digest: str) -> MediaReceipt:
         raise
     except (Image.DecompressionBombError, OSError, UnidentifiedImageError) as exc:
         raise ValueError("CORRUPT_MEDIA") from exc
-    if width < 1 or height < 1 or width > MAX_IMAGE_DIMENSION or height > MAX_IMAGE_DIMENSION:
-        raise ValueError("IMAGE_DIMENSIONS_EXCEEDED")
-    if width * height > MAX_IMAGE_PIXELS:
-        raise ValueError("IMAGE_DIMENSIONS_EXCEEDED")
     return MediaReceipt(
         sha256=digest, mime=media.mime, source=media.source, filename=media.filename,
         kind="image", size=len(media.data), duration_s=0.0, width=width, height=height,
@@ -339,6 +341,17 @@ def decode_media(receipt: MediaReceipt, workdir: Path) -> DecodedMedia:
         raise ValueError("INVALID_MEDIA_RECEIPT")
     if len(receipt._data) != receipt.size or hashlib.sha256(receipt._data).hexdigest() != receipt.sha256:
         raise ValueError("INVALID_MEDIA_RECEIPT")
+    try:
+        reconstructed = validate_media(
+            MediaInput(receipt._data, receipt.mime, receipt.source, receipt.filename)
+        )
+    except ValueError as exc:
+        raise ValueError("INVALID_MEDIA_RECEIPT") from exc
+    # Raw bytes are compare=False; every security-relevant public field is
+    # compared here against a fresh decoder/ffprobe validation.
+    if receipt != reconstructed:
+        raise ValueError("INVALID_MEDIA_RECEIPT")
+    receipt = reconstructed
     root = _safe_workdir(workdir)
     if receipt.kind == "image":
         try:
