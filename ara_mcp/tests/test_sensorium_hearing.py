@@ -4,6 +4,7 @@ import math
 import json
 import os
 import subprocess
+import sys
 import time
 import wave
 from concurrent.futures import ThreadPoolExecutor
@@ -98,6 +99,35 @@ class _BlockedASR:
         Path(self.pid_file).write_text(f"{os.getpid()} {child.pid}", encoding="ascii")
         time.sleep(20)
         return "late invented speech"
+
+
+@dataclass(frozen=True)
+class _IgnoringTermDescendantASR:
+    pid_file: str
+    ready_file: str
+    mode: str
+
+    def __call__(self, path):
+        code = (
+            "import os,signal,time,pathlib;"
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN);"
+            f"pathlib.Path({self.ready_file!r}).write_text(str(os.getpid()));"
+            "time.sleep(20)"
+        )
+        child = subprocess.Popen([sys.executable, "-c", code])
+        ready = Path(self.ready_file)
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline and not ready.exists():
+            time.sleep(0.005)
+        if not ready.exists():
+            raise RuntimeError("descendant did not become ready")
+        Path(self.pid_file).write_text(f"{os.getpid()} {child.pid}", encoding="ascii")
+        if self.mode == "success":
+            return "contained success"
+        if self.mode == "error":
+            raise RuntimeError("contained error")
+        time.sleep(20)
+        return "late"
 
 
 def _waveform(kind: str, seconds: float = 0.5) -> np.ndarray:
@@ -273,6 +303,33 @@ def test_parent_known_group_kills_stalled_asr_and_ffmpeg_descendant(tmp_path):
     ):
         time.sleep(0.01)
     assert not Path(f"/proc/{worker_pid}").exists()
+    assert not Path(f"/proc/{descendant_pid}").exists()
+
+
+@pytest.mark.parametrize("mode,expected_status", [
+    ("success", "completed"),
+    ("error", "failed"),
+    ("watchdog", "timeout"),
+])
+def test_teardown_sigkills_term_ignoring_descendant_on_every_path(
+    tmp_path, mode, expected_status,
+):
+    decoded, _ = _spoken_decoded(tmp_path)
+    pid_file = tmp_path / f"{mode}-pids.txt"
+    ready_file = tmp_path / f"{mode}-ready.txt"
+    timeout = 0.15 if mode == "watchdog" else 0.5
+    observation = _pipeline(
+        transcriber=_IgnoringTermDescendantASR(str(pid_file), str(ready_file), mode),
+        asr_timeout_s=timeout,
+    ).observe(decoded, tmp_path / f"{mode}-cleanup-work")
+    assert observation.provenance["asr"]["status"] == expected_status
+    supervisor_pid, descendant_pid = map(int, pid_file.read_text(encoding="ascii").split())
+    deadline = time.monotonic() + 1
+    while time.monotonic() < deadline and (
+        Path(f"/proc/{supervisor_pid}").exists() or Path(f"/proc/{descendant_pid}").exists()
+    ):
+        time.sleep(0.01)
+    assert not Path(f"/proc/{supervisor_pid}").exists()
     assert not Path(f"/proc/{descendant_pid}").exists()
 
 

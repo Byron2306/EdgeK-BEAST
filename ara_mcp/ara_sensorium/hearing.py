@@ -199,12 +199,24 @@ def _terminate_group(process: multiprocessing.Process, group_id: int) -> None:
         if process.is_alive():
             process.terminate()
     process.join(0.25)
-    if process.is_alive():
+
+    # The leader can exit on SIGTERM while a model/ffmpeg descendant ignores
+    # it.  Probe the known group itself during immediate teardown; supervisor
+    # liveness is not evidence that the containment unit is gone.
+    try:
+        os.killpg(group_id, 0)
+    except ProcessLookupError:
+        group_exists = False
+    else:
+        group_exists = True
+    if group_exists:
         try:
             os.killpg(group_id, signal.SIGKILL)
         except ProcessLookupError:
-            process.kill()
-        process.join(0.5)
+            pass
+    elif process.is_alive():
+        process.kill()
+    process.join(0.5)
 
 
 def _normalize_asr_result(
