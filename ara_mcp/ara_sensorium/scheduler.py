@@ -1,0 +1,215 @@
+"""Bounded stage scheduling for Full Perception.
+
+CPU stages run concurrently on a bounded thread pool; GPU work is serialized by
+``GpuLease``.  Every submitted stage ends as ``ok``, ``failed`` or ``timeout``
+before ``StageScheduler.run`` returns.  A timed-out stage gets its cancel token
+set and its artifact fence closed, so a worker that keeps running cannot write
+artifacts after the scheduler has moved on.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import threading
+import time
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Iterator, Mapping, Sequence
+
+DEFAULT_DEADLINE_S = 120.0
+DEFAULT_MAX_WORKERS = 4
+
+
+class GpuLeaseTimeout(TimeoutError):
+    pass
+
+
+class LateWriteBlocked(RuntimeError):
+    pass
+
+
+class StageCancelled(RuntimeError):
+    pass
+
+
+class GpuLease:
+    """Process-local exclusive GPU lease; one GPU stage at a time."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.holder: str | None = None
+
+    @contextmanager
+    def acquire(self, stage: str, timeout_s: float) -> Iterator["GpuLease"]:
+        if not self._lock.acquire(timeout=max(0.0, float(timeout_s))):
+            raise GpuLeaseTimeout(f"GPU_LEASE_TIMEOUT:{stage}:held_by={self.holder}")
+        self.holder = stage
+        try:
+            yield self
+        finally:
+            self.holder = None
+            self._lock.release()
+
+
+class CancelToken:
+    def __init__(self) -> None:
+        self._event = threading.Event()
+
+    @property
+    def cancelled(self) -> bool:
+        return self._event.is_set()
+
+    def cancel(self) -> None:
+        self._event.set()
+
+    def check(self) -> None:
+        if self._event.is_set():
+            raise StageCancelled("STAGE_CANCELLED")
+
+
+class ArtifactFence:
+    """Atomic, root-confined artifact writer that can be closed against late writes."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = Path(root).absolute()
+        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self._lock = threading.Lock()
+        self._closed = False
+        self._committed: list[Path] = []
+
+    @property
+    def committed(self) -> tuple[Path, ...]:
+        with self._lock:
+            return tuple(self._committed)
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+
+    def child(self) -> "ArtifactFence":
+        """A per-stage fence sharing this root; closing it never closes the parent."""
+        fence = ArtifactFence.__new__(ArtifactFence)
+        fence.root, fence._lock, fence._closed, fence._committed = self.root, threading.Lock(), False, []
+        fence._parent = self
+        return fence
+
+    def _target(self, relative: str) -> Path:
+        target = (self.root / relative).absolute()
+        try:
+            target.resolve().relative_to(self.root.resolve())
+        except ValueError:
+            raise ValueError("ARTIFACT_PATH_ESCAPES_ROOT") from None
+        if ".." in Path(relative).parts or Path(relative).is_absolute():
+            raise ValueError("ARTIFACT_PATH_ESCAPES_ROOT")
+        return target
+
+    def write_bytes(self, relative: str, data: bytes) -> Path:
+        target = self._target(relative)
+        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with self._lock:
+            if self._closed:
+                raise LateWriteBlocked(f"LATE_WRITE_BLOCKED:{relative}")
+            fd, tmp = tempfile.mkstemp(prefix=".", suffix=".tmp", dir=target.parent)
+            try:
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(data)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(tmp, target)
+            except BaseException:
+                try:
+                    os.unlink(tmp)
+                except FileNotFoundError:
+                    pass
+                raise
+            self._committed.append(target)
+            parent = getattr(self, "_parent", None)
+        if parent is not None:
+            with parent._lock:
+                parent._committed.append(target)
+        return target
+
+    def write_json(self, relative: str, payload: Any) -> Path:
+        return self.write_bytes(relative, json.dumps(payload, sort_keys=True, default=str).encode())
+
+
+@dataclass(frozen=True)
+class Stage:
+    name: str
+    fn: Callable[[CancelToken, ArtifactFence], Any]
+    timeout_s: float
+
+
+@dataclass
+class StageResult:
+    name: str
+    status: str = "pending"          # ok | failed | timeout
+    value: Any = None
+    error: str | None = None
+    seconds: float | None = None
+    token: CancelToken = field(default_factory=CancelToken, repr=False)
+    fence: ArtifactFence | None = field(default=None, repr=False)
+
+
+class StageScheduler:
+    def __init__(self, *, deadline_s: float = DEFAULT_DEADLINE_S, max_workers: int = DEFAULT_MAX_WORKERS,
+                 clock: Callable[[], float] = time.monotonic) -> None:
+        self.deadline_s = float(deadline_s)
+        self.max_workers = max(1, int(max_workers))
+        self.clock = clock
+
+    def run(self, stages: Sequence[Stage], fence: ArtifactFence) -> Mapping[str, StageResult]:
+        start = self.clock()
+        names = [s.name for s in stages]
+        if len(set(names)) != len(names):
+            raise ValueError("DUPLICATE_STAGE_NAME")
+        results = {s.name: StageResult(s.name, fence=fence.child()) for s in stages}
+        if not stages:
+            return results
+        pool = ThreadPoolExecutor(max_workers=min(self.max_workers, len(stages)), thread_name_prefix="ara-perception")
+        futures: dict[Future, Stage] = {}
+        submitted_at: dict[str, float] = {}
+        due: dict[str, float] = {}
+        try:
+            for stage in stages:
+                res = results[stage.name]
+                submitted_at[stage.name] = time.monotonic()
+                futures[pool.submit(stage.fn, res.token, res.fence)] = stage
+            remaining_budget = self.deadline_s - (self.clock() - start)
+            wall0 = time.monotonic()
+            for stage in stages:
+                due[stage.name] = wall0 + max(0.0, min(float(stage.timeout_s), remaining_budget))
+            pending = set(futures)
+            while pending:
+                next_due = min(due[futures[f].name] for f in pending)
+                done, pending = wait(pending, timeout=max(0.0, next_due - time.monotonic()), return_when=FIRST_COMPLETED)
+                for fut in done:
+                    self._finish(results[futures[fut].name], fut, submitted_at)
+                now = time.monotonic()
+                for fut in list(pending):
+                    name = futures[fut].name
+                    if now >= due[name]:
+                        res = results[name]
+                        res.fence.close()
+                        res.token.cancel()
+                        fut.cancel()
+                        res.status, res.error = "timeout", "STAGE_TIMEOUT"
+                        res.seconds = round(now - submitted_at[name], 4)
+                        pending.discard(fut)
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+        return results
+
+    @staticmethod
+    def _finish(res: StageResult, fut: Future, submitted_at: Mapping[str, float]) -> None:
+        res.seconds = round(time.monotonic() - submitted_at[res.name], 4)
+        res.fence.close()
+        exc = fut.exception()
+        if exc is None:
+            res.status, res.value = "ok", fut.result()
+        else:
+            res.status, res.error = "failed", type(exc).__name__

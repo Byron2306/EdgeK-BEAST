@@ -66,6 +66,29 @@ class AcousticObservation:
         return SensoryEvidence(transcript=self.transcript, acoustic=self.to_compact())
 
 
+@dataclass(frozen=True)
+class CpuAcousticAnalysis:
+    duration_s: float
+    dominant_hz: float | None
+    spectral_range_hz: tuple[float, float] | None
+    onset_density: float
+    relative_dynamics: Mapping[str, object]
+    carfac_summary: Mapping[str, object]
+    nerve_summary: Mapping[str, object]
+    low_information: bool
+    degraded: tuple[str, ...]
+    provenance: Mapping[str, object]
+
+
+@dataclass(frozen=True)
+class AsrAnalysis:
+    transcript: str
+    speech_regions: tuple[tuple[float, float], ...]
+    provenance: Mapping[str, object]
+    degradation: str | None
+    timing_uncertainty: str | None
+
+
 def _read_pcm(path: Path) -> tuple[np.ndarray, int]:
     try:
         with wave.open(str(path), "rb") as source:
@@ -335,16 +358,40 @@ class HearingPipeline:
                 # well: a callable is not allowed to leave background children.
                 _terminate_group(supervisor, supervisor.pid)
 
-    def observe(self, decoded: DecodedMedia, workdir: Path) -> AcousticObservation:
+    @staticmethod
+    def _validated_signal(decoded: DecodedMedia) -> tuple[np.ndarray, int]:
         if not isinstance(decoded, DecodedMedia) or decoded.audio_path is None:
             raise ValueError("AUDIO_REQUIRED")
         signal, rate = _read_pcm(decoded.audio_path)
         if signal.size > rate * 12 or abs(signal.size / rate - decoded.duration_s) > 0.1:
             raise ValueError("INVALID_DECODED_AUDIO")
+        return signal, rate
+
+    def observe_cpu(self, decoded: DecodedMedia, workdir: Path) -> CpuAcousticAnalysis:
+        """Run bounded waveform/cochlear work independently from ASR."""
+
+        signal, rate = self._validated_signal(decoded)
         dominant, spectral, onset, dynamics, low_information = _basic_features(signal, rate)
         carfac = self.carfac.observe(signal, rate, Path(workdir) / "carfac")
         nerve = self.nerve.observe(signal, rate, Path(workdir) / "auditory-nerve")
         degraded = [item for item in (carfac.degradation, nerve.degradation) if item]
+        return CpuAcousticAnalysis(
+            round(signal.size / rate, 3), dominant, spectral, onset, dynamics,
+            dict(carfac.summary), dict(nerve.summary), low_information,
+            tuple(dict.fromkeys(degraded)), {
+                "audio_sha256": decoded.receipt.sha256,
+                "sample_rate_hz": rate,
+                "analysis_frame_ms": 10,
+                "carfac": dict(carfac.provenance),
+                "auditory_nerve": dict(nerve.provenance),
+            },
+        )
+
+    def observe_asr(self, decoded: DecodedMedia) -> AsrAnalysis:
+        """Run the killable ASR boundary, safe to call from an executor thread."""
+
+        signal, rate = self._validated_signal(decoded)
+        _, _, _, _, low_information = _basic_features(signal, rate)
         if low_information:
             transcript = ""
             speech_regions = ()
@@ -358,27 +405,34 @@ class HearingPipeline:
             asr_degradation = asr.get("status") == "timeout" and "asr_timeout" or (
                 "asr_unavailable" if asr.get("status") == "failed" else None
             )
-        if asr_degradation:
-            degraded.append(asr_degradation)
+        return AsrAnalysis(
+            transcript, speech_regions, asr, asr_degradation, timing_uncertainty,
+        )
+
+    def fuse(
+        self, cpu: CpuAcousticAnalysis, asr: AsrAnalysis,
+    ) -> AcousticObservation:
+        degraded = list(cpu.degraded)
+        if asr.degradation:
+            degraded.append(asr.degradation)
         uncertainty_items = []
-        if low_information:
+        if cpu.low_information:
             uncertainty_items.append("low_information")
-        elif not transcript:
+        elif not asr.transcript:
             uncertainty_items.append("speech_unconfirmed")
-        if timing_uncertainty:
-            uncertainty_items.append(timing_uncertainty)
+        if asr.timing_uncertainty:
+            uncertainty_items.append(asr.timing_uncertainty)
         uncertainty = tuple(uncertainty_items)
         provenance = {
-            "audio_sha256": decoded.receipt.sha256,
-            "sample_rate_hz": rate,
-            "analysis_frame_ms": 10,
-            "asr": asr,
-            "carfac": dict(carfac.provenance),
-            "auditory_nerve": dict(nerve.provenance),
+            **dict(cpu.provenance),
+            "asr": dict(asr.provenance),
             "degraded": tuple(dict.fromkeys(degraded)),
         }
         return AcousticObservation(
-            round(signal.size / rate, 3), transcript, speech_regions, dominant, spectral, onset,
-            dynamics, dict(carfac.summary), dict(nerve.summary), "relative_uncalibrated",
-            uncertainty, provenance,
+            cpu.duration_s, asr.transcript, asr.speech_regions, cpu.dominant_hz,
+            cpu.spectral_range_hz, cpu.onset_density, cpu.relative_dynamics,
+            cpu.carfac_summary, cpu.nerve_summary, "relative_uncalibrated", uncertainty, provenance,
         )
+
+    def observe(self, decoded: DecodedMedia, workdir: Path) -> AcousticObservation:
+        return self.fuse(self.observe_cpu(decoded, workdir), self.observe_asr(decoded))
