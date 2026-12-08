@@ -18,6 +18,7 @@ from typing import Literal, Mapping
 
 ZERO_HASH = "0" * 64
 _DIALOGUE_KINDS = ("user_message", "assistant_message")
+_COMPANION_SCOPE = re.compile(r"companion:[A-Za-z0-9_.-]{1,118}")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _SQLITE_BUSY_TIMEOUT_S = 30.0
 _LOCAL_LEASE_SECONDS = 12.0
@@ -532,7 +533,7 @@ class EventStore:
             return self._linked_sessions(connection, target)
 
     def validate_scope(self, scope: str, channel: str | None = None) -> None:
-        if not isinstance(scope, str) or not re.fullmatch(r"companion:[A-Za-z0-9_.-]{1,118}", scope):
+        if not isinstance(scope, str) or not _COMPANION_SCOPE.fullmatch(scope):
             raise ValueError("INVALID_CONVERSATION_SCOPE")
         linked = self.linked_sessions(scope)
         if len(linked) < 2 or (channel is not None and (channel == scope or channel not in linked)):
@@ -548,7 +549,7 @@ class EventStore:
                 "SELECT id FROM targets WHERE id GLOB 'companion:?*' ORDER BY id",
                 (channel,),
             )
-            return tuple(row[0] for row in rows)
+            return tuple(row[0] for row in rows if _COMPANION_SCOPE.fullmatch(row[0]))
 
     def dialogue_context(self, target: str, limit: int) -> list[EventRecord]:
         """Return the latest linked dialogue in chronological event order."""

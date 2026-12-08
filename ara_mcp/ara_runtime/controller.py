@@ -227,11 +227,11 @@ class RuntimeController:
         try:
             self._validate(request)
             self._validate_metadata(request.session_id, request.provenance, request.degraded)
+            fingerprint = request.fingerprint(scope)
         except ValueError as exc:
             self.events.record_request_failure(request.session_id, request.request_id, type(exc).__name__, scope_session=scope)
             raise
         key = (request.session_id, request.request_id)
-        fingerprint = request.fingerprint(scope)
         with self._session_lock(request.session_id):
             cached = self._results.get(key)
             if cached is not None:

@@ -262,11 +262,11 @@ def create_app(controller) -> Starlette:
                 memory_refs=body.get("memory_refs", ()), scope_session=body.get("scope_session"),
             )
             result = {"event_head": record.hash}
-            if body.keys() & {"provenance", "degraded", "memory_refs", "scope_session"}:
+            requested_scope = body.get("scope_session")
+            if requested_scope is not None and record.body.get("scope_session") == requested_scope:
                 provenance = record.body.get("provenance") or {}
-                if record.body.get("scope_session") is not None:
-                    result["scope_session"] = record.body["scope_session"]
                 result.update({
+                    "scope_session": requested_scope,
                     "provenance": {key: provenance[key] for key in ("channel_session", "channel_request_id", "source", "model")
                                    if key in provenance and isinstance(provenance[key], str)},
                     "degraded": list(record.body.get("degraded", ())),

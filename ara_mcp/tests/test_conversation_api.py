@@ -159,7 +159,8 @@ def test_failed_turn_is_durable_and_late_retries_are_fenced(runtime):
 
 def test_remember_is_atomic_idempotent_and_replays_original_provenance(runtime):
     args = (DASH, "r", "question", "original answer")
-    kwargs = dict(model="cloud-model", provenance=PROVENANCE, memory_refs=("runtime:9",), degraded=("sensor",))
+    kwargs = dict(scope_session=SCOPE, model="cloud-model", provenance=PROVENANCE,
+                  memory_refs=("runtime:9",), degraded=("sensor",))
     first = runtime.client.remember(*args, **kwargs)
     head = runtime.events.verify_chain()
     assert runtime.reopen().client.remember(*args, **kwargs) == first
@@ -373,7 +374,7 @@ def _service_for_restart_test(events, client, directory):
     )
 
 
-def _crash_at_inference(database):
+def _crash_at_inference(database, channel):
     from os import _exit
     events = EventStore(database)
     controller = RuntimeController(SimpleNamespace(verify=lambda: SimpleNamespace(head="ok")),
@@ -381,13 +382,18 @@ def _crash_at_inference(database):
                                   SimpleNamespace(respond=lambda req: _exit(81)), events)
     client = RuntimeClient(http=TestClient(create_app(controller)))
     _service_for_restart_test(events, client, database.parent).respond(
-        ConversationRequest("lost", SCOPE, TG, "question", SensoryEvidence()))
+        ConversationRequest("lost", SCOPE, channel, "question", SensoryEvidence()))
 
 
-def test_restarted_service_resolves_crashed_process_marker_and_serves_next_channel(runtime, tmp_path, monkeypatch):
+@pytest.mark.parametrize(("channel", "next_channel"), [(TG, DASH), (DASH, TG)])
+def test_restarted_service_resolves_crashed_process_marker_and_serves_next_channel(
+    runtime, tmp_path, monkeypatch, channel, next_channel,
+):
     from multiprocessing import get_context
     from ara_mcp.ara_runtime import events as event_module
-    worker = get_context("spawn").Process(target=_crash_at_inference, args=(runtime.events.database,))
+    if channel == DASH:
+        runtime.events.link_sessions(DASH, "companion:bad:scope")
+    worker = get_context("spawn").Process(target=_crash_at_inference, args=(runtime.events.database, channel))
     worker.start()
     worker.join(10)
     try:
@@ -397,14 +403,14 @@ def test_restarted_service_resolves_crashed_process_marker_and_serves_next_chann
             worker.kill()
             worker.join()
     assert list((tmp_path / "locks").glob("*.pending"))
-    claim = runtime.events.session_context(TG, 30)[0]
+    claim = runtime.events.session_context(channel, 30)[0]
     assert "lease_expires_at" in claim.body
     monkeypatch.setattr(event_module, "time", lambda: claim.body["lease_expires_at"] + 1)
     restarted = _service_for_restart_test(EventStore(runtime.events.database), runtime.reopen().client, tmp_path)
-    result = restarted.respond(ConversationRequest("next", SCOPE, DASH, "next question", SensoryEvidence()))
+    result = restarted.respond(ConversationRequest("next", SCOPE, next_channel, "next question", SensoryEvidence()))
     assert result.reply == "A reply"
     assert not list((tmp_path / "locks").glob("*.pending"))
-    assert runtime.client.local_status(TG, claim.body["request_id"]) == "failed"
+    assert runtime.client.local_status(channel, claim.body["request_id"]) == "failed"
 
 
 @pytest.mark.parametrize("cloud", [True, False])
@@ -469,3 +475,35 @@ def test_live_worker_renews_its_lease_past_the_original_deadline(runtime, monkey
         finally:
             release.set()
         assert work.result()["reply"] == "A reply"
+
+
+def test_malformed_secondary_link_keeps_valid_dashboard_status_and_implicit_scope(runtime):
+    runtime.events.link_sessions(DASH, "companion:bad:scope")
+    runtime.client.turn("explicit", DASH, "question", scope_session=SCOPE)
+    assert runtime.client.local_status(DASH, "explicit") == "completed"
+    assert runtime.client.remember_status(DASH, "unknown") == "pending"
+    assert runtime.client.turn("implicit", DASH, "question")["scope_session"] == SCOPE
+
+
+def test_admitted_surrogate_text_has_durable_terminal_status(runtime):
+    import json
+    payload = {"session_id": TG, "request_id": "invalid-unicode", "scope_session": SCOPE, "text": chr(0xd800)}
+    response = runtime.web.post("/api/turn", content=json.dumps(payload).encode("ascii"),
+                                headers={"content-type": "application/json"})
+    assert response.status_code == 422
+    assert runtime.reopen().client.local_status(TG, "invalid-unicode") == "failed"
+    assert runtime.events.dialogue_context(SCOPE, 10) == []
+    with pytest.raises(httpx.HTTPStatusError):
+        runtime.client.turn("invalid-unicode", TG, "retry", scope_session=SCOPE)
+
+
+@pytest.mark.parametrize("session", [TG, DASH])
+def test_remember_replay_omitting_scope_returns_only_legacy_event_head(runtime, session):
+    args = (session, "private", "question", "answer")
+    first = runtime.client.remember(*args, scope_session=SCOPE, memory_refs=("runtime:8",),
+                                    provenance={"channel_session": session, "channel_request_id": "original"})
+    assert first["scope_session"] == SCOPE and first["memory_refs"] == ["runtime:8"]
+    head = runtime.events.verify_chain()
+    for extra in ({}, {"memory_refs": []}, {"scope_session": None, "degraded": ["memory"]}):
+        assert runtime.client.remember(*args, **extra) == {"event_head": first["event_head"]}
+    assert runtime.events.verify_chain() == head
