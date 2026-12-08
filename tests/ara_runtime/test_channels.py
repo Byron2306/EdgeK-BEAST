@@ -4,6 +4,7 @@ import inspect
 
 import pytest
 
+from ara_mcp.ara_conversation import ConversationResult
 from ara_mcp.ara_runtime.client import RuntimeClient
 
 
@@ -34,10 +35,12 @@ def test_runtime_client_is_loopback_bounded_and_encodes_media():
 def test_bridge_routes_owner_to_runtime_without_cloud_spend(monkeypatch):
     bridge = importlib.import_module("ara_mcp.ara_bridge")
     sent, logged = [], []
-    class Local:
-        def turn(self, *args, **kwargs): return {"reply": "from local runtime", "degraded": []}
+    class Shared:
+        def respond(self, request):
+            assert (request.channel_session, request.scope_session) == ("telegram:42", "companion:byron")
+            return ConversationResult("from local runtime", "local", "local", ("cloud",), (), "head")
     monkeypatch.setattr(bridge, "OWNER", "42")
-    monkeypatch.setattr(bridge, "runtime_client", lambda: Local())
+    monkeypatch.setattr(bridge, "conversation_service", lambda: Shared())
     monkeypatch.setattr(bridge, "send_text", sent.append)
     monkeypatch.setattr(bridge.C, "log_message", lambda *a, **k: logged.append(a))
     monkeypatch.setattr(bridge.C, "tg", lambda *a, **k: {})
@@ -59,11 +62,18 @@ def test_bridge_ignores_non_owner_before_runtime(monkeypatch):
 
 def test_cloud_caps_remain_only_on_runtime_fallback(monkeypatch):
     bridge = importlib.import_module("ara_mcp.ara_bridge")
-    class Down:
-        def turn(self, *args, **kwargs): raise RuntimeError("down")
+    class Shared:
+        def respond(self, request):
+            try:
+                bridge._shared_cloud_chat([{"role": "system", "content": "persona"},
+                                           {"role": "user", "content": request.text}])
+            except bridge.CloudUnavailable:
+                return ConversationResult("local after cap", "local", "local", ("cloud",), (), "head")
+            raise AssertionError("cap bypassed")
     sent = []
     monkeypatch.setattr(bridge, "OWNER", "42")
-    monkeypatch.setattr(bridge, "runtime_client", lambda: Down())
+    monkeypatch.setattr(bridge, "conversation_service", lambda: Shared())
+    monkeypatch.setattr(bridge.C, "XAI_KEY", "test")
     monkeypatch.setattr(bridge.C, "log_message", lambda *a, **k: None)
     monkeypatch.setattr(bridge, "replies_last_hour", lambda: bridge.RATE_PER_HOUR)
     monkeypatch.setattr(bridge.C, "kv_get", lambda *a: "never")
@@ -71,7 +81,7 @@ def test_cloud_caps_remain_only_on_runtime_fallback(monkeypatch):
     monkeypatch.setattr(bridge, "send_text", sent.append)
     monkeypatch.setattr(bridge, "chat", lambda *a, **k: (_ for _ in ()).throw(AssertionError("cap bypassed")))
     bridge.handle({"update_id": 9, "message": {"chat": {"id": 42}, "text": "hello"}})
-    assert sent and "hourly cap" in sent[0]
+    assert sent == ["local after cap"]
 
 
 def test_bridge_remains_only_poller_and_mcp_tools_are_explicit():
