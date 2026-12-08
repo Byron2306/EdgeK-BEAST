@@ -324,6 +324,64 @@ def test_pipeline_overlaps_hearing_and_holds_gpu_lease_for_sight(tmp_path):
     assert all(Path(p).is_relative_to(tmp_path) for p in res.artifacts)
 
 
+def test_real_sight_components_get_individual_gpu_stages_deadlines_and_fusion(tmp_path):
+    lease = GpuLease()
+    holders = []
+
+    class Events:
+        provenance = {"engine": "test-events"}
+        degradation = None
+
+        def scores(self, frames):
+            return [0.0 for _ in frames]
+
+    class Semantic:
+        provenance = {"engine": "semantic", "model_digest": "1" * 64}
+
+        def observe(self, rgb, timestamp):
+            holders.append(("semantic", lease.holder))
+            return {"semantic": "a lamp", "objects": ("lamp",), "visible_text": (), "uncertainty": ()}
+
+    class Depth:
+        provenance = {"engine": "depth", "model_digest": "2" * 64}
+
+        def observe(self, rgb):
+            holders.append(("depth", lease.holder))
+            return {"center": "foreground"}
+
+    class Attention:
+        provenance = {"engine": "attention", "model_digest": "3" * 64}
+
+        def observe(self, rgb):
+            holders.append(("attention", lease.holder))
+            return ({"region": "center", "score_relative": 0.8, "box_norm": (0.1, 0.2, 0.7, 0.9)},)
+
+    class StagedSight:
+        semantic, depth, attention, events = Semantic(), Depth(), Attention(), Events()
+
+    rgb = np.zeros((4, 4, 3), np.uint8)
+    rgb[0, 0] = 255
+    decoded = DecodedMedia("image", 0.0, None, (DecodedFrame(0.0, rgb),), _receipt("image", False))
+    pipeline = FullPerceptionPipeline(
+        hearing=FakeHearing(), sight=StagedSight(), gpu_lease=lease,
+        validate=lambda media: _receipt("image", False), decode=lambda receipt, workdir: decoded,
+    )
+    result = pipeline.run(MediaInput(b"x", "image/png", "test"), "look", tmp_path)
+    assert holders == [
+        ("semantic", "sight_semantic"),
+        ("depth", "sight_depth"),
+        ("attention", "sight_attention"),
+    ]
+    assert {"sight_semantic", "sight_depth", "sight_attention", "sight_fusion"} <= set(result.timings)
+    visual = result.evidence.visual[0]
+    assert visual["stable_objects"] == ("lamp",)
+    assert visual["depth_relations"] == ("center:foreground",)
+    assert visual["attended_regions"][0]["box_norm"] == (0.1, 0.2, 0.7, 0.9)
+    assert sorted(path.name for path in result.artifacts) == [
+        "sight_attention.json", "sight_depth.json", "sight_fusion.json", "sight_semantic.json",
+    ]
+
+
 def test_pipeline_names_asr_timeout_and_keeps_cpu_acoustics(tmp_path):
     decoded = _decoded(tmp_path, kind="audio")
     res = _pipeline(tmp_path, hearing=FakeHearing(asr_delay=0.5), sight=FakeSight(), decoded=decoded,

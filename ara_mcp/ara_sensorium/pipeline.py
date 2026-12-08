@@ -43,6 +43,20 @@ def _compact(value: Any) -> Any:
     return value
 
 
+class _ReplayAdapter:
+    """Replay already bounded adapter results during the CPU fusion stage."""
+
+    def __init__(self, values: Mapping[int, object], provenance: Mapping[str, object]):
+        self.values = values
+        self.provenance = dict(provenance)
+
+    def observe(self, rgb, *_args):
+        try:
+            return self.values[id(rgb)]
+        except KeyError:
+            raise RuntimeError("STAGED_VISUAL_ADAPTER_UNAVAILABLE") from None
+
+
 class FullPerceptionPipeline:
     def __init__(self, *, hearing=None, sight=None, gpu_lease: GpuLease | None = None,
                  scheduler: StageScheduler | None = None, validate: Callable | None = None,
@@ -93,15 +107,62 @@ class FullPerceptionPipeline:
                 return value
             return run
 
-        stages = []
+        results = {}
+
+        def run_batch(stages):
+            if not stages:
+                return
+            remaining = max(0.0, self.scheduler.deadline_s - (self.clock() - pipeline_started))
+            results.update(self.scheduler.run(stages, fence, deadline_s=remaining))
+
+        first_stages = []
         if decoded.audio_path is not None:
-            stages.append(Stage("hearing_cpu", recorded(
+            first_stages.append(Stage("hearing_cpu", recorded(
                 "hearing_cpu", lambda tok, stage_root: self.hearing.observe_cpu(decoded, stage_root / "hearing")),
                 self.stage_timeouts["hearing_cpu"]))
-            stages.append(Stage("hearing_asr", recorded(
+            first_stages.append(Stage("hearing_asr", recorded(
                 "hearing_asr", lambda tok, stage_root: self.hearing.observe_asr(decoded)),
                 self.stage_timeouts["hearing_asr"]))
-        if decoded.frames:
+        staged_sight = decoded.frames and all(
+            hasattr(self.sight, name) for name in ("semantic", "depth", "attention", "events")
+        )
+        selected_indices = ()
+        is_blank = lambda _rgb: False
+        if staged_sight:
+            try:
+                from .sight import _is_blank, _select_indices
+                scores = self.sight.events.scores(decoded.frames)
+                selected_indices = _select_indices(decoded.frames, scores)
+                is_blank = _is_blank
+            except Exception:
+                degraded.append("sight_selection_failed")
+                staged_sight = False
+
+        def visual_adapter_stage(name, adapter, *, timestamp=False):
+            def observe(tok, _stage_root):
+                values = []
+                with self.gpu_lease.acquire(name, timeout_s=GPU_LEASE_WAIT_S):
+                    for index in selected_indices:
+                        tok.check()
+                        frame = decoded.frames[index]
+                        if is_blank(frame.rgb):
+                            continue
+                        value = adapter.observe(frame.rgb, frame.timestamp_s) if timestamp else adapter.observe(frame.rgb)
+                        values.append((index, value))
+                return tuple(values)
+            return observe
+
+        if staged_sight:
+            semantic_name = "sight_semantic"
+            semantic_timeout = self.stage_timeouts[
+                "sight_video_semantic" if decoded.kind == "video" else "sight_still_semantic"
+            ]
+            first_stages.append(Stage(
+                semantic_name,
+                recorded(semantic_name, visual_adapter_stage(semantic_name, self.sight.semantic, timestamp=True)),
+                semantic_timeout,
+            ))
+        elif decoded.frames and "sight_selection_failed" not in degraded:
             def see(tok, stage_root):
                 with self.gpu_lease.acquire("sight", timeout_s=GPU_LEASE_WAIT_S):
                     tok.check()
@@ -109,9 +170,40 @@ class FullPerceptionPipeline:
             semantic_timeout = self.stage_timeouts[
                 "sight_video_semantic" if decoded.kind == "video" else "sight_still_semantic"
             ]
-            stages.append(Stage("sight", recorded("sight", see), semantic_timeout))
-        remaining_deadline = max(0.0, self.scheduler.deadline_s - (self.clock() - pipeline_started))
-        results = self.scheduler.run(stages, fence, deadline_s=remaining_deadline)
+            first_stages.append(Stage("sight", recorded("sight", see), semantic_timeout))
+        run_batch(first_stages)
+
+        if staged_sight:
+            for name, adapter, timeout_key in (
+                ("sight_depth", self.sight.depth, "sight_depth"),
+                ("sight_attention", self.sight.attention, "sight_attention"),
+            ):
+                run_batch([Stage(
+                    name, recorded(name, visual_adapter_stage(name, adapter)), self.stage_timeouts[timeout_key],
+                )])
+
+            def replay_for(name, adapter):
+                result = results.get(name)
+                values = {}
+                if result is not None and result.status == "ok":
+                    values = {id(decoded.frames[index].rgb): value for index, value in result.value}
+                return _ReplayAdapter(values, getattr(adapter, "provenance", {}))
+
+            def fuse_sight(tok, stage_root):
+                from .sight import SightPipeline
+                tok.check()
+                staged = SightPipeline(
+                    semantic=replay_for("sight_semantic", self.sight.semantic),
+                    depth=replay_for("sight_depth", self.sight.depth),
+                    attention=replay_for("sight_attention", self.sight.attention),
+                    events=self.sight.events,
+                )
+                return staged.observe(decoded, stage_root / "sight")
+
+            run_batch([Stage(
+                "sight_fusion", recorded("sight_fusion", fuse_sight), self.stage_timeouts["sight_fusion"],
+            )])
+
         for name, res in results.items():
             timings[name] = res.seconds if res.seconds is not None else 0.0
             if res.status == "timeout":
@@ -130,7 +222,7 @@ class FullPerceptionPipeline:
             for item in (observation.provenance or {}).get("degraded", ()):
                 if item not in degraded:
                     degraded.append(item)
-        sight = results.get("sight")
+        sight = results.get("sight_fusion") or results.get("sight")
         if sight is not None and sight.status == "ok":
             visual = (sight.value.to_compact(),)
             for item in getattr(sight.value, "uncertainty", ()):
