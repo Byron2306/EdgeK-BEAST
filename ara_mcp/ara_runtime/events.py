@@ -229,8 +229,9 @@ class EventStore:
         provenance: Mapping[str, object] | None = None,
         degraded: tuple[str, ...] = (),
         memory_refs: tuple[str, ...] = (),
+        dedupe_across_sessions: bool = False,
     ) -> tuple[EventRecord, bool]:
-        """Return the completed event and whether this call appended the exchange."""
+        """Append once per session, source and request unless importing legacy history."""
         if not session_id or not request_id or not source or not reply.strip():
             raise ValueError("INVALID_EXTERNAL_TURN")
         metadata = {
@@ -244,8 +245,8 @@ class EventStore:
                 "SELECT * FROM runtime_events WHERE kind='turn_completed' "
                 "AND json_extract(body, '$.request_id')=? "
                 "AND coalesce(json_extract(body, '$.source'), json_extract(body, '$.provenance.source'))=? "
-                "ORDER BY seq LIMIT 1",
-                (request_id, source),
+                "AND (? OR session_id=?) ORDER BY seq LIMIT 1",
+                (request_id, source, dedupe_across_sessions, session_id),
             ).fetchone()
             if existing is not None:
                 return self._record(existing), False
@@ -276,6 +277,16 @@ class EventStore:
                 (session_id, request_id),
             ).fetchone()
         return self._record(row) if row is not None else None
+
+    def has_request_dialogue(self, session_id: str, request_id: str) -> bool:
+        """Check for a dialogue write even if the turn never completed."""
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT 1 FROM runtime_events WHERE session_id=? AND kind IN (?,?) "
+                "AND json_extract(body, '$.request_id')=? LIMIT 1",
+                (session_id, *_DIALOGUE_KINDS, request_id),
+            ).fetchone()
+        return row is not None
 
     def verify_chain(self) -> EventHead:
         previous = ZERO_HASH

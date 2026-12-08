@@ -11,13 +11,15 @@ from dataclasses import dataclass
 from datetime import datetime
 from itertools import islice
 from pathlib import Path
+from time import monotonic, sleep
 from typing import Literal
 
 from .ara_persona import (
     SPOKEN_REPLY_RULE,
     build_persona,
+    clean_history_reply,
+    clean_recollection,
     clean_reply,
-    is_bad_history_reply,
     is_persona_leak,
 )
 from .ara_runtime.events import EventRecord, EventStore
@@ -27,6 +29,7 @@ _HISTORY_LIMIT = 28
 _TEXT_LIMIT = 4000
 _REPLY_LIMIT = 8000
 _MEMORY_LIMIT = 5
+LocalTurnStatus = Literal["pending", "completed", "failed"]
 
 
 @dataclass(frozen=True)
@@ -138,24 +141,35 @@ class ConversationService:
     """Answer linked turns with cloud inference and a runtime-owned local fallback.
 
     Adapters using the same event store share a lock directory. The local turn
-    callable records its completion in that store before returning.
+    port records its completion in that store. Its status port honors the
+    supplied timeout and reports failure only once further writes are impossible.
     """
 
     def __init__(
         self,
         *,
         events: EventStore,
+        scope_session: str,
         cloud_chat: Callable[[list[dict[str, str]]], tuple[str, Mapping[str, object]]] | None,
         local_turn: Callable[..., Mapping[str, object]],
+        local_status: Callable[..., LocalTurnStatus],
         recall: Callable[..., Mapping[str, object]],
         lock_root: Path,
         style_path: Path,
         notes: Callable[[], Sequence],
         clock: Callable[[], datetime],
+        remember: Callable[..., object] | None = None,
+        local_resolution_timeout: float = 30.0,
     ):
+        if not math.isfinite(local_resolution_timeout) or local_resolution_timeout <= 0:
+            raise ValueError("INVALID_LOCAL_RESOLUTION_TIMEOUT")
         self.events = events
+        self.scope_session = scope_session
+        self.remember = remember if remember is not None else events.append_external_turn_once
         self.cloud_chat = cloud_chat
         self.local_turn = local_turn
+        self.local_status = local_status
+        self.local_resolution_timeout = local_resolution_timeout
         self.recall = recall
         self.lock_root = lock_root
         self.style_path = style_path
@@ -167,22 +181,31 @@ class ConversationService:
             request.request_id, request.scope_session, request.channel_session,
         )):
             raise ValueError("INVALID_CONVERSATION_REQUEST")
-        scope_lock = hashlib.sha256(request.scope_session.encode("utf-8")).hexdigest()
+        if request.scope_session != self.scope_session:
+            raise ValueError("INVALID_CONVERSATION_SCOPE")
+        scope_lock = hashlib.sha256(self.scope_session.encode("utf-8")).hexdigest()
         self.lock_root.mkdir(mode=0o700, parents=True, exist_ok=True)
         # Keep the lock file in place so concurrent processes always lock the same inode.
-        with (self.lock_root / f"{scope_lock}.lock").open("a") as lock:
+        lock_path = self.lock_root / f"{scope_lock}.lock"
+        with lock_path.open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            return self._respond_locked(request)
+            return self._respond_locked(request, lock_path.with_suffix(".pending"))
 
-    def _respond_locked(self, request: ConversationRequest) -> ConversationResult:
+    def _respond_locked(self, request: ConversationRequest, pending: Path) -> ConversationResult:
         channel = request.channel_session
-        scope = request.scope_session
+        scope = self.scope_session
         if channel == scope or channel not in self.events.linked_sessions(scope):
             raise ValueError("UNLINKED_CONVERSATION_CHANNEL")
+        if pending.exists():
+            pending_channel, pending_request_id = json.loads(pending.read_text(encoding="utf-8"))
+            self._resolve_local(pending_channel, pending_request_id, pending)
+
         request_id = _persistence_id(request)
         completed = self.events.completed_turn(channel, request_id)
         if completed is not None:
             return _completed_result(completed)
+        if self.events.has_request_dialogue(channel, request_id):
+            raise RuntimeError("LOCAL_TURN_FAILED_INCOMPLETE")
 
         text = _turn_text(request.text, request.evidence)
         if not text:
@@ -193,6 +216,7 @@ class ConversationService:
         if request.want_voice:
             persona = f"{persona}\n\n{SPOKEN_REPLY_RULE}"
 
+        provenance = {"channel_session": channel, "channel_request_id": request.request_id}
         if self.cloud_chat is not None:
             try:
                 messages = [{"role": "system", "content": persona}, *recent, {"role": "user", "content": text}]
@@ -206,27 +230,59 @@ class ConversationService:
             except Exception:
                 pass
             else:
-                completed, _ = self.events.append_external_turn_once(
+                self.remember(
                     channel, request_id, text, reply, source="cloud", model=model,
-                    provenance={"channel_session": channel, "channel_request_id": request.request_id},
-                    degraded=degraded, memory_refs=memory_refs,
+                    provenance=provenance, degraded=degraded, memory_refs=memory_refs,
                 )
+                completed = self.events.completed_turn(channel, request_id)
+                if completed is None:
+                    raise RuntimeError("CLOUD_TURN_NOT_PERSISTED")
                 return _completed_result(completed)
 
+        # Record the dispatch before calling the runtime. If this process exits
+        # or resolution times out, the next holder must resolve the same turn.
+        staging = pending.with_suffix(".pending.tmp")
+        staging.write_text(json.dumps((channel, request_id)), encoding="utf-8")
+        staging.replace(pending)
         try:
             self.local_turn(
                 request_id, channel, text, scope_session=scope, recent_dialogue=recent,
                 presentation_persona=persona, speak=False, allow_appearance=False,
+                provenance=provenance, degraded=("cloud", *degraded),
             )
         except Exception:
-            completed = self.events.completed_turn(channel, request_id)
+            completed = self._resolve_local(channel, request_id, pending)
             if completed is None:
                 raise
         else:
-            completed = self.events.completed_turn(channel, request_id)
+            completed = self._resolve_local(channel, request_id, pending)
             if completed is None:
                 raise RuntimeError("LOCAL_TURN_NOT_PERSISTED")
         return _completed_result(completed)
+
+    def _resolve_local(self, channel: str, request_id: str, pending: Path) -> EventRecord | None:
+        deadline = monotonic() + self.local_resolution_timeout
+        while True:
+            completed = self.events.completed_turn(channel, request_id)
+            if completed is not None:
+                pending.unlink()
+                return completed
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise TimeoutError("LOCAL_TURN_RESOLUTION_TIMEOUT")
+            try:
+                status = self.local_status(channel, request_id, timeout=remaining)
+            except Exception:
+                status = "pending"
+            if status == "failed":
+                pending.unlink()
+                return None
+            if status == "completed":
+                completed = self.events.completed_turn(channel, request_id)
+                if completed is not None:
+                    pending.unlink()
+                    return completed
+            sleep(min(0.1, max(0, deadline - monotonic())))
 
     def _dialogue(self, scope: str) -> list[dict[str, str]]:
         dialogue = []
@@ -235,9 +291,10 @@ class ConversationService:
             if not isinstance(text, str) or not text.strip():
                 continue
             role = "assistant" if event.kind == "assistant_message" else "user"
-            if role == "assistant" and is_bad_history_reply(text):
-                continue
-            dialogue.append({"role": role, "content": text[:1200]})
+            if role == "assistant":
+                text = clean_history_reply(text)
+            if text:
+                dialogue.append({"role": role, "content": text[:1200]})
         return dialogue
 
     def _recall(
@@ -255,8 +312,8 @@ class ConversationService:
             result = self.recall(request.channel_session, query[:1000], limit=_MEMORY_LIMIT, scope_session=request.scope_session)
             for hit in islice(result.get("hits", ()), _MEMORY_LIMIT):
                 excerpt, ref = hit.get("excerpt"), hit.get("id")
-                if isinstance(excerpt, str) and excerpt.strip():
-                    memories.append(excerpt)
+                if isinstance(excerpt, str) and (cleaned := clean_recollection(excerpt)):
+                    memories.append(cleaned)
                     if isinstance(ref, str) and ref:
                         refs.append(ref)
         except Exception:

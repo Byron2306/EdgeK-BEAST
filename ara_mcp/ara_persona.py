@@ -72,6 +72,15 @@ def is_bad_history_reply(reply: str) -> bool:
     return is_persona_leak(reply) or bool(_BAD_HISTORY_REPLY.search(reply))
 
 
+def clean_history_reply(reply: str) -> str:
+    cleaned = clean_reply(reply)
+    return "" if is_bad_history_reply(cleaned) else cleaned
+
+
+def clean_recollection(excerpt: str) -> str:
+    return clean_history_reply(excerpt.removeprefix(_QUOTE_LABEL))
+
+
 def _one_line(value: object, limit: int) -> str:
     return re.sub(r"\s+", " ", value[:limit]).strip() if isinstance(value, str) else ""
 

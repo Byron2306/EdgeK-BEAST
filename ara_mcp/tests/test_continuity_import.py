@@ -182,3 +182,15 @@ def test_cli_dry_run_and_apply_link_canonical_sessions(tmp_path, legacy_root):
     assert (second["proposed"], second["imported"], second["existing"]) == (2, 0, 2)
     assert events.verify_chain() == head
     assert _snapshot(legacy_root) == original
+
+
+def test_import_deduplicates_legacy_ids_even_if_target_session_changes(tmp_path, legacy_root):
+    events = EventStore(tmp_path / "events.sqlite")
+    assert import_vita_r4(events, legacy_root).imported == 2
+    head = events.verify_chain()
+
+    second = import_vita_r4(events, legacy_root, "dashboard:other")
+
+    assert (second.proposed, second.imported, second.existing) == (2, 0, 2)
+    assert events.dialogue_context("dashboard:other", limit=10) == []
+    assert events.verify_chain() == head

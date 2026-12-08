@@ -95,6 +95,7 @@ def import_vita_r4(events: EventStore, root: Path, session_id: str = _DASHBOARD_
     for turn in turns:
         _, appended = events.append_external_turn_once(
             session_id, f"vita-r4:{turn.legacy_id}", turn.user_text, turn.reply, source=_SOURCE,
+            dedupe_across_sessions=True,
             provenance={
                 "legacy_id": turn.legacy_id,
                 "legacy_timestamp": turn.timestamp,
