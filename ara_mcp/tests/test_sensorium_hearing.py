@@ -6,7 +6,8 @@ import os
 import subprocess
 import time
 import wave
-from dataclasses import fields
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, fields
 from pathlib import Path
 
 import numpy as np
@@ -20,6 +21,83 @@ from ara_mcp.ara_sensorium.hearing import HearingPipeline
 
 
 RATE = 16_000
+FIXTURE_PATH = Path(__file__).parent / "fixtures/audio/speech_like.json"
+
+
+def _empty_asr(path):
+    return ""
+
+
+def _must_not_run_asr(path):
+    raise AssertionError("silence must skip ASR")
+
+
+def _text_asr(path):
+    return "  Bring the blue folder.  "
+
+
+def _heard_words_asr(path):
+    return "heard words"
+
+
+def _slow_asr(path):
+    time.sleep(20)
+    return "invented late speech"
+
+
+def _failing_asr(path):
+    raise RuntimeError("fixture ASR failed")
+
+
+def _fixture_asr(path):
+    recipe = json.loads(FIXTURE_PATH.read_text(encoding="utf-8"))
+    with wave.open(path, "rb") as source:
+        samples = np.frombuffer(source.readframes(source.getnframes()), dtype="<i2")
+    assert np.count_nonzero(samples[: int(RATE * 0.05)]) == 0
+    assert np.count_nonzero(samples[int(RATE * 0.1): int(RATE * 0.3)]) > 100
+    return {
+        "text": recipe["expected_text"],
+        "segments": [
+            {"start_s": start, "end_s": end, "text": word}
+            for (start, end), word in zip(recipe["expected_regions"], recipe["expected_text"].split())
+        ],
+        "provenance": {"engine": "deterministic_fixture", "timestamps": "segment"},
+    }
+
+
+def _invalid_segments_asr(path):
+    return {
+        "text": "heard text",
+        "segments": [
+            {"start_s": 0.4, "end_s": 4.0},
+            {"start_s": float("nan"), "end_s": 0.5},
+        ],
+    }
+
+
+def _clamped_segments_asr(path):
+    return {
+        "text": "edge regions",
+        "segments": [
+            {"start_s": -0.2, "end_s": 0.2},
+            {"start_s": 0.6, "end_s": 9.0},
+        ],
+    }
+
+
+def _empty_segments_asr(path):
+    return {"text": "timing absent", "segments": []}
+
+
+@dataclass(frozen=True)
+class _BlockedASR:
+    pid_file: str
+
+    def __call__(self, path):
+        child = subprocess.Popen(["sleep", "20"])
+        Path(self.pid_file).write_text(f"{os.getpid()} {child.pid}", encoding="ascii")
+        time.sleep(20)
+        return "late invented speech"
 
 
 def _waveform(kind: str, seconds: float = 0.5) -> np.ndarray:
@@ -57,7 +135,7 @@ def _decoded(tmp_path: Path, kind: str, seconds: float = 0.5) -> DecodedMedia:
 
 def _spoken_decoded(tmp_path: Path) -> tuple[DecodedMedia, dict]:
     recipe = json.loads(
-        (Path(__file__).parent / "fixtures/audio/speech_like.json").read_text(encoding="utf-8")
+        FIXTURE_PATH.read_text(encoding="utf-8")
     )
     rate = recipe["sample_rate_hz"]
     duration = recipe["duration_s"]
@@ -93,7 +171,7 @@ class _Unavailable:
         return AdapterObservation({}, {"engine": self.name, "available": False}, (), f"{self.name}_unavailable")
 
 
-def _pipeline(*, transcriber=lambda path: "", asr_timeout_s: float = 0.2):
+def _pipeline(*, transcriber=_empty_asr, asr_timeout_s: float = 0.2):
     return HearingPipeline(
         carfac=_Unavailable("carfac"), nerve=_Unavailable("auditory_nerve"),
         transcriber=transcriber, asr_timeout_s=asr_timeout_s,
@@ -101,7 +179,7 @@ def _pipeline(*, transcriber=lambda path: "", asr_timeout_s: float = 0.2):
 
 
 def test_silence_is_explicit_low_information_not_speech(tmp_path):
-    observation = _pipeline(transcriber=lambda path: pytest.fail("silence must skip ASR")).observe(
+    observation = _pipeline(transcriber=_must_not_run_asr).observe(
         _decoded(tmp_path, "silence"), tmp_path / "work",
     )
     assert observation.transcript == ""
@@ -132,7 +210,7 @@ def test_literal_frequency_and_transient_features(tmp_path):
 
 
 def test_transcript_has_deadline_and_provenance(tmp_path):
-    spoken = _pipeline(transcriber=lambda path: "  Bring the blue folder.  ").observe(
+    spoken = _pipeline(transcriber=_text_asr).observe(
         _decoded(tmp_path, "tone"), tmp_path / "spoken-work",
     )
     assert spoken.transcript == "Bring the blue folder."
@@ -141,9 +219,9 @@ def test_transcript_has_deadline_and_provenance(tmp_path):
     assert spoken.provenance["asr"]["status"] == "completed"
     assert spoken.provenance["asr"]["deadline_s"] == 0.2
 
-    timed_out = _pipeline(
-        transcriber=lambda path: (time.sleep(0.03) or "invented late speech"), asr_timeout_s=0.001,
-    ).observe(_decoded(tmp_path, "tone"), tmp_path / "timeout-work")
+    timed_out = _pipeline(transcriber=_slow_asr, asr_timeout_s=0.03).observe(
+        _decoded(tmp_path, "tone"), tmp_path / "timeout-work",
+    )
     assert timed_out.transcript == ""
     assert timed_out.speech_regions == ()
     assert timed_out.provenance["asr"]["status"] == "timeout"
@@ -153,23 +231,7 @@ def test_transcript_has_deadline_and_provenance(tmp_path):
 def test_timestamped_spoken_fixture_preserves_only_reported_regions(tmp_path):
     decoded, recipe = _spoken_decoded(tmp_path)
 
-    def fixture_asr(path):
-        with wave.open(path, "rb") as source:
-            samples = np.frombuffer(source.readframes(source.getnframes()), dtype="<i2")
-        # This checked-in recipe is speech-like rather than a single tone: it
-        # has silence between two multi-formant, voiced envelopes.
-        assert np.count_nonzero(samples[: int(RATE * 0.05)]) == 0
-        assert np.count_nonzero(samples[int(RATE * 0.1): int(RATE * 0.3)]) > 100
-        return {
-            "text": recipe["expected_text"],
-            "segments": [
-                {"start_s": start, "end_s": end, "text": word}
-                for (start, end), word in zip(recipe["expected_regions"], recipe["expected_text"].split())
-            ],
-            "provenance": {"engine": "deterministic_fixture", "timestamps": "segment"},
-        }
-
-    observation = _pipeline(transcriber=fixture_asr).observe(decoded, tmp_path / "spoken-fixture-work")
+    observation = _pipeline(transcriber=_fixture_asr).observe(decoded, tmp_path / "spoken-fixture-work")
     assert observation.transcript == "bring folder"
     assert observation.speech_regions == ((0.08, 0.32), (0.44, 0.72))
     assert "speech_timing_unavailable" not in observation.uncertainty
@@ -178,13 +240,9 @@ def test_timestamped_spoken_fixture_preserves_only_reported_regions(tmp_path):
 
 def test_invalid_or_unordered_asr_segments_never_become_claimed_regions(tmp_path):
     decoded, _ = _spoken_decoded(tmp_path)
-    observation = _pipeline(transcriber=lambda path: {
-        "text": "heard text",
-        "segments": [
-            {"start_s": 0.4, "end_s": 4.0},
-            {"start_s": float("nan"), "end_s": 0.5},
-        ],
-    }).observe(decoded, tmp_path / "invalid-segments-work")
+    observation = _pipeline(transcriber=_invalid_segments_asr).observe(
+        decoded, tmp_path / "invalid-segments-work",
+    )
     assert observation.transcript == "heard text"
     assert observation.speech_regions == ()
     assert "speech_timing_invalid" in observation.uncertainty
@@ -192,28 +250,18 @@ def test_invalid_or_unordered_asr_segments_never_become_claimed_regions(tmp_path
 
 def test_finite_ordered_asr_segments_are_clamped_to_recording(tmp_path):
     decoded, _ = _spoken_decoded(tmp_path)
-    observation = _pipeline(transcriber=lambda path: {
-        "text": "edge regions",
-        "segments": [
-            {"start_s": -0.2, "end_s": 0.2},
-            {"start_s": 0.6, "end_s": 9.0},
-        ],
-    }).observe(decoded, tmp_path / "clamped-segments-work")
+    observation = _pipeline(transcriber=_clamped_segments_asr).observe(
+        decoded, tmp_path / "clamped-segments-work",
+    )
     assert observation.speech_regions == ((0.0, 0.2), (0.6, 0.8))
     assert "speech_timing_invalid" not in observation.uncertainty
 
 
-def test_asr_timeout_kills_and_reaps_worker_and_ffmpeg_descendant(tmp_path):
+def test_parent_known_group_kills_stalled_asr_and_ffmpeg_descendant(tmp_path):
     decoded, _ = _spoken_decoded(tmp_path)
     pid_file = tmp_path / "asr-pids.txt"
 
-    def blocked_asr(path):
-        child = subprocess.Popen(["sleep", "20"])
-        pid_file.write_text(f"{os.getpid()} {child.pid}", encoding="ascii")
-        time.sleep(20)
-        return "late invented speech"
-
-    observation = _pipeline(transcriber=blocked_asr, asr_timeout_s=0.08).observe(
+    observation = _pipeline(transcriber=_BlockedASR(str(pid_file)), asr_timeout_s=0.12).observe(
         decoded, tmp_path / "kill-work",
     )
     assert observation.transcript == ""
@@ -228,8 +276,35 @@ def test_asr_timeout_kills_and_reaps_worker_and_ffmpeg_descendant(tmp_path):
     assert not Path(f"/proc/{descendant_pid}").exists()
 
 
+def test_asr_spawn_boundary_is_safe_when_called_from_executor_thread(tmp_path):
+    decoded, _ = _spoken_decoded(tmp_path)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        observation = executor.submit(
+            _pipeline(transcriber=_text_asr).observe, decoded, tmp_path / "threaded-work",
+        ).result(timeout=5)
+    assert observation.transcript == "Bring the blue folder."
+    assert observation.provenance["asr"]["status"] == "completed"
+
+
+def test_injected_transcriber_must_be_spawn_picklable():
+    with pytest.raises(ValueError, match="ASR_TRANSCRIBER_NOT_SPAWN_SAFE"):
+        _pipeline(transcriber=lambda path: "unsafe closure")
+
+
+def test_callable_error_is_contained_and_empty_segments_mean_timing_unavailable(tmp_path):
+    decoded, _ = _spoken_decoded(tmp_path)
+    failed = _pipeline(transcriber=_failing_asr).observe(decoded, tmp_path / "failed-work")
+    assert failed.provenance["asr"]["status"] == "failed"
+    assert "asr_unavailable" in failed.provenance["degraded"]
+
+    untimed = _pipeline(transcriber=_empty_segments_asr).observe(decoded, tmp_path / "empty-segments")
+    assert untimed.transcript == "timing absent"
+    assert untimed.speech_regions == ()
+    assert "speech_timing_unavailable" in untimed.uncertainty
+
+
 def test_compact_evidence_contains_observation_not_arrays_or_paths(tmp_path):
-    observation = _pipeline(transcriber=lambda path: "heard words").observe(
+    observation = _pipeline(transcriber=_heard_words_asr).observe(
         _decoded(tmp_path, "tone"), tmp_path / "compact-work",
     )
     evidence = observation.to_sensory_evidence()

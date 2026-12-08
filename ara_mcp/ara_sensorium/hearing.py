@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import math
-import ctypes
 import multiprocessing
 import os
+import pickle
 import signal
 import time
 import wave
@@ -138,17 +138,6 @@ def _deadline_signal(signum, frame) -> None:
     raise _ASRDeadlineExceeded("ASR_DEADLINE")
 
 
-def _set_child_subreaper() -> None:
-    """Make an ASR supervisor adopt and reap orphaned ffmpeg descendants."""
-
-    try:
-        libc = ctypes.CDLL(None, use_errno=True)
-        if libc.prctl(36, 1, 0, 0, 0) != 0:  # PR_SET_CHILD_SUBREAPER
-            raise OSError(ctypes.get_errno(), "prctl(PR_SET_CHILD_SUBREAPER)")
-    except (AttributeError, OSError) as exc:
-        raise RuntimeError("ASR_SUBREAPER_UNAVAILABLE") from exc
-
-
 def _default_asr(path: str) -> Mapping[str, object]:
     """Timestamp-preserving local Whisper boundary for decoded PCM WAV."""
 
@@ -177,10 +166,16 @@ def _default_asr(path: str) -> Mapping[str, object]:
     }
 
 
-def _asr_callable_worker(transcriber, path: str, timeout_s: float, connection) -> None:
+def _asr_supervisor(transcriber, path: str, timeout_s: float, connection) -> None:
+    """Run ASR as one spawn-safe, externally killable process group.
+
+    The supervisor PID is also the session/process-group ID, known to the
+    parent as soon as ``Process.start`` returns.  Every ffmpeg/model child
+    inherits this group; no handshake is required for containment.
+    """
+
     try:
-        os.setpgid(0, 0)
-        connection.send(("ready", os.getpid()))
+        os.setsid()
         signal.signal(signal.SIGALRM, _deadline_signal)
         signal.setitimer(signal.ITIMER_REAL, timeout_s)
         result = transcriber(path)
@@ -212,84 +207,6 @@ def _terminate_group(process: multiprocessing.Process, group_id: int) -> None:
         process.join(0.5)
 
 
-def _reap_adopted_children(timeout_s: float = 0.5) -> None:
-    deadline = time.monotonic() + timeout_s
-    while time.monotonic() < deadline:
-        reaped = False
-        while True:
-            try:
-                child, _ = os.waitpid(-1, os.WNOHANG)
-            except ChildProcessError:
-                return
-            if child == 0:
-                break
-            reaped = True
-        if not reaped:
-            time.sleep(0.01)
-
-
-def _asr_supervisor(transcriber, path: str, timeout_s: float, connection) -> None:
-    worker = None
-    worker_group = None
-    try:
-        os.setsid()
-        _set_child_subreaper()
-        context = multiprocessing.get_context("fork")
-        receiver, sender = context.Pipe(duplex=False)
-        worker = context.Process(target=_asr_callable_worker, args=(transcriber, path, timeout_s, sender))
-        worker.start()
-        sender.close()
-        deadline = time.monotonic() + timeout_s
-        if not receiver.poll(max(0.0, deadline - time.monotonic())):
-            worker_group = worker.pid
-            connection.send(("ready", os.getpid(), worker_group))
-            _terminate_group(worker, worker_group)
-            _reap_adopted_children()
-            connection.send(("timeout", None))
-            return
-        ready = receiver.recv()
-        if ready[0] != "ready":
-            raise RuntimeError("ASR_WORKER_PROTOCOL")
-        worker_group = int(ready[1])
-        connection.send(("ready", os.getpid(), worker_group))
-        if receiver.poll(max(0.0, deadline - time.monotonic())):
-            message = receiver.recv()
-        else:
-            message = ("timeout", None)
-        if message[0] == "timeout":
-            _terminate_group(worker, worker_group)
-        else:
-            worker.join(0.25)
-            # A callable must not leave background ffmpeg/processes behind.
-            try:
-                os.killpg(worker_group, 0)
-            except ProcessLookupError:
-                pass
-            else:
-                _terminate_group(worker, worker_group)
-        _reap_adopted_children()
-        connection.send(message)
-    except BaseException as exc:
-        if worker is not None and worker_group is not None:
-            _terminate_group(worker, worker_group)
-            _reap_adopted_children()
-        try:
-            connection.send(("failed", type(exc).__name__))
-        except (BrokenPipeError, EOFError, OSError):
-            pass
-    finally:
-        connection.close()
-
-
-def _stop_supervisor(process: multiprocessing.Process, supervisor_group: int, worker_group: int | None) -> None:
-    if worker_group:
-        try:
-            os.killpg(worker_group, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-    _terminate_group(process, supervisor_group)
-
-
 def _normalize_asr_result(
     value: object, duration_s: float,
 ) -> tuple[str, tuple[tuple[float, float], ...], Mapping[str, object], str | None]:
@@ -312,6 +229,8 @@ def _normalize_asr_result(
         return text, (), provenance, "speech_timing_unavailable"
     if not isinstance(raw_segments, (list, tuple)) or len(raw_segments) > 32:
         return text, (), provenance, "speech_timing_invalid"
+    if not raw_segments:
+        return text, (), provenance, "speech_timing_unavailable"
     regions = []
     previous_end = 0.0
     for item in raw_segments:
@@ -348,36 +267,32 @@ class HearingPipeline:
         self.nerve = nerve if nerve is not None else ZilanyAdapter.discover()
         if transcriber is None:
             transcriber = _default_asr
+        try:
+            pickle.dumps(transcriber)
+        except Exception as exc:
+            raise ValueError("ASR_TRANSCRIBER_NOT_SPAWN_SAFE") from exc
         self.transcriber = transcriber
         self.asr_timeout_s = asr_timeout_s
 
     def _transcribe(
         self, path: Path, duration_s: float,
     ) -> tuple[str, tuple[tuple[float, float], ...], Mapping[str, object], str | None]:
-        context = multiprocessing.get_context("fork")
+        context = multiprocessing.get_context("spawn")
         receiver, sender = context.Pipe(duplex=False)
         supervisor = context.Process(
             target=_asr_supervisor,
             args=(self.transcriber, str(path), self.asr_timeout_s, sender),
             name="ara-asr-supervisor",
         )
-        worker_group = None
         started = False
         try:
             supervisor.start()
             started = True
             sender.close()
-            watchdog = time.monotonic() + self.asr_timeout_s + 1.0
-            if not receiver.poll(max(0.0, watchdog - time.monotonic())):
-                return "", (), {"status": "timeout", "deadline_s": self.asr_timeout_s}, "asr_timeout"
-            ready = receiver.recv()
-            if len(ready) != 3 or ready[0] != "ready":
-                raise RuntimeError("ASR_SUPERVISOR_PROTOCOL")
-            worker_group = int(ready[2])
+            watchdog = time.monotonic() + self.asr_timeout_s + 0.75
             if not receiver.poll(max(0.0, watchdog - time.monotonic())):
                 return "", (), {"status": "timeout", "deadline_s": self.asr_timeout_s}, "asr_timeout"
             status, value = receiver.recv()
-            supervisor.join(0.5)
             if status == "timeout":
                 return "", (), {"status": "timeout", "deadline_s": self.asr_timeout_s}, "asr_timeout"
             if status == "failed":
@@ -404,9 +319,9 @@ class HearingPipeline:
             sender.close()
             receiver.close()
             if started:
-                supervisor.join(0)
-                if supervisor.is_alive():
-                    _stop_supervisor(supervisor, supervisor.pid, worker_group)
+                # Always terminate the known group after receiving a result as
+                # well: a callable is not allowed to leave background children.
+                _terminate_group(supervisor, supervisor.pid)
 
     def observe(self, decoded: DecodedMedia, workdir: Path) -> AcousticObservation:
         if not isinstance(decoded, DecodedMedia) or decoded.audio_path is None:
