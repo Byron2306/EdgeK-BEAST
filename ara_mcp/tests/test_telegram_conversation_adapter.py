@@ -173,6 +173,23 @@ def test_voice_note_transcript_and_voice_reply_are_persisted(adapter):
     assert adapter.runtime.turn_calls[0][1]["audio"][0] == b"media"
 
 
+def test_runtime_hearing_repairs_inbound_row_when_bridge_transcription_fails(adapter, monkeypatch):
+    def unavailable(path):
+        raise RuntimeError("bridge whisper unavailable")
+
+    monkeypatch.setattr(common, "transcribe", unavailable)
+    adapter.runtime.turn_results = [{"reply": "I heard you", "transcript": "bring the blue folder"}]
+
+    bridge._handle(update(body={"voice": {"file_id": "note.ogg"}}))
+
+    assert adapter.voices == [("42", "I heard you", "bridge-local")]
+    assert adapter.runtime.turn_calls[0][1]["audio"][0] == b"media"
+    assert [(row[0], row[1], row[2]) for row in adapter.rows()] == [
+        ("in", "voice", "bring the blue folder"),
+        ("out", "voice", "I heard you"),
+    ]
+
+
 def test_cloud_failure_falls_back_to_local_without_notice(adapter, monkeypatch):
     monkeypatch.setattr(common, "XAI_KEY", "test-key")
     adapter.cloud["error"] = RuntimeError("cloud down")

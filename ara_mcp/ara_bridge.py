@@ -122,6 +122,17 @@ def _notes() -> list:
         return connection.execute("SELECT ts, priority, message FROM notes ORDER BY id DESC LIMIT 20").fetchall()
 
 
+def _set_inbound_text(update_id, text: str) -> None:
+    """Replace a provisional voice-note label with the transcript recovered by runtime hearing."""
+    if update_id is None or not text:
+        return
+    with C.db() as connection:
+        connection.execute(
+            "UPDATE messages SET text=? WHERE update_id=? AND direction='in' AND chat_id=?",
+            (text, update_id, OWNER),
+        )
+
+
 def _shared_cloud_chat(messages: list[dict]) -> tuple[str, dict]:
     """Cloud inference port for the shared core; transport media remains bridge-owned."""
     if not C.XAI_KEY:
@@ -442,6 +453,11 @@ def _handle(update: dict):
             evidence=evidence,
             want_voice=want_voice,
         ))
+        if kind == "voice" and result.transcript:
+            try:
+                _set_inbound_text(update.get("update_id"), result.transcript)
+            except Exception as exc:
+                log.warning("recovered transcript could not update Telegram history: %s", type(exc).__name__)
         reply = clean_reply(result.reply)
         _turn.source = result.source
     except Exception as e:

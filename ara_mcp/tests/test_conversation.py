@@ -133,7 +133,8 @@ def test_cloud_failure_falls_back_once_with_identical_persona_linked_history_and
         assert dialogue(events) == [(TELEGRAM, "assistant_message", "Let's meet at noon.")]
         events.append("user_message", {"request_id": rid, "text": text}, session)
         events.append("assistant_message", {"request_id": rid, "text": "At noon it is."}, session)
-        body = {"request_id": rid, "reply": "At noon it is.", "degraded": [*degraded, "vision"],
+        body = {"request_id": rid, "reply": "At noon it is.", "transcript": "noon",
+                "degraded": [*degraded, "vision"],
                 "memory_refs": ["historical:1"], "provenance": {**provenance, "model": "local-model"}}
         done = events.append("turn_completed", body, session)
         return {**body, "event_head": done.hash}
@@ -141,6 +142,7 @@ def test_cloud_failure_falls_back_once_with_identical_persona_linked_history_and
     req = request(channel=DASHBOARD, text="When?", evidence=evidence)
     result = service(events, cloud=cloud, local=local).respond(req)
     assert (result.reply, result.model, result.source) == ("At noon it is.", "local-model", "local")
+    assert result.transcript == "noon"
     assert set(result.degraded) == {"cloud", "vision"}
     assert result.memory_refs == ("historical:1",)
     assert result.event_head == events.verify_chain().hash

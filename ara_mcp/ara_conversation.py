@@ -58,6 +58,7 @@ class ConversationResult:
     degraded: tuple[str, ...]
     memory_refs: tuple[str, ...]
     event_head: str | None
+    transcript: str = ""
 
 
 @dataclass(frozen=True)
@@ -143,7 +144,7 @@ def _turn_text(text: str, evidence: SensoryEvidence) -> str:
     return f"{user}\n\n{sensory}" if user else sensory
 
 
-def _completed_result(completed: EventRecord, scope: str) -> ConversationResult:
+def _completed_result(completed: EventRecord, scope: str, dispatched: object = None) -> ConversationResult:
     body = completed.body
     if body.get("scope_session", scope) != scope:
         raise ValueError("REQUEST_SCOPE_CONFLICT")
@@ -154,10 +155,16 @@ def _completed_result(completed: EventRecord, scope: str) -> ConversationResult:
     degraded = tuple(body.get("degraded", ()))
     memory_refs = tuple(body.get("memory_refs", ()))
     model = str(provenance.get("model") or "")
+    transcript = body.get("transcript")
+    if not isinstance(transcript, str) and isinstance(dispatched, Mapping):
+        transcript = dispatched.get("transcript")
+    transcript = transcript.strip() if isinstance(transcript, str) else ""
     if body.get("source", provenance.get("source")) == "cloud":
-        return ConversationResult(reply, "cloud", model, degraded, memory_refs, completed.hash)
+        return ConversationResult(reply, "cloud", model, degraded, memory_refs, completed.hash, transcript)
     # A local completion under our namespaced request ID is always a cloud fallback.
-    return ConversationResult(reply, "local", model, tuple(dict.fromkeys(("cloud", *degraded))), memory_refs, completed.hash)
+    return ConversationResult(
+        reply, "local", model, tuple(dict.fromkeys(("cloud", *degraded))), memory_refs, completed.hash, transcript,
+    )
 
 
 class ConversationService:
@@ -281,8 +288,9 @@ class ConversationService:
     def _write_turn(self, write: _PendingWrite, pending: Path, dispatch: Callable[[], object]) -> ConversationResult:
         # The marker survives process exit and uncertain remote writes.
         write.save(pending)
+        dispatched = None
         try:
-            dispatch()
+            dispatched = dispatch()
         except Exception:
             completed = self._resolve_write(write, pending)
             if completed is None:
@@ -292,7 +300,7 @@ class ConversationService:
             if completed is None:
                 error = "LOCAL_TURN_NOT_PERSISTED" if write.route == "local" else "CLOUD_TURN_NOT_PERSISTED"
                 raise RuntimeError(error)
-        return _completed_result(completed, self.scope_session)
+        return _completed_result(completed, self.scope_session, dispatched)
 
     def _resolve_write(self, write: _PendingWrite, pending: Path) -> EventRecord | None:
         if write.route == "event_store":
