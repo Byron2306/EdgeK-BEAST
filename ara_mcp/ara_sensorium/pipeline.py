@@ -15,7 +15,15 @@ from .contracts import DecodedMedia, MediaInput
 from .hearing import AsrAnalysis
 from .scheduler import ArtifactFence, GpuLease, GpuLeaseTimeout, Stage, StageScheduler
 
-DEFAULT_STAGE_TIMEOUTS = {"hearing_cpu": 60.0, "hearing_asr": 90.0, "sight": 100.0}
+DEFAULT_STAGE_TIMEOUTS = {
+    "hearing_cpu": 30.0,
+    "hearing_asr": 45.0,
+    "sight_still_semantic": 45.0,
+    "sight_video_semantic": 90.0,
+    "sight_depth": 45.0,
+    "sight_attention": 45.0,
+    "sight_fusion": 45.0,
+}
 GPU_LEASE_WAIT_S = 30.0
 
 
@@ -76,7 +84,7 @@ class FullPerceptionPipeline:
 
         def recorded(name, fn):
             def run(token, stage_fence):
-                value = fn(token)
+                value = fn(token, stage_fence.root / "work")
                 token.check()
                 stage_fence.write_json(f"{name}.json", {"stage": name, "result": _compact(value)})
                 return value
@@ -85,16 +93,20 @@ class FullPerceptionPipeline:
         stages = []
         if decoded.audio_path is not None:
             stages.append(Stage("hearing_cpu", recorded(
-                "hearing_cpu", lambda tok: self.hearing.observe_cpu(decoded, root / "hearing")),
+                "hearing_cpu", lambda tok, stage_root: self.hearing.observe_cpu(decoded, stage_root / "hearing")),
                 self.stage_timeouts["hearing_cpu"]))
             stages.append(Stage("hearing_asr", recorded(
-                "hearing_asr", lambda tok: self.hearing.observe_asr(decoded)), self.stage_timeouts["hearing_asr"]))
+                "hearing_asr", lambda tok, stage_root: self.hearing.observe_asr(decoded)),
+                self.stage_timeouts["hearing_asr"]))
         if decoded.frames:
-            def see(tok):
+            def see(tok, stage_root):
                 with self.gpu_lease.acquire("sight", timeout_s=GPU_LEASE_WAIT_S):
                     tok.check()
-                    return self.sight.observe(decoded, root / "sight")
-            stages.append(Stage("sight", recorded("sight", see), self.stage_timeouts["sight"]))
+                    return self.sight.observe(decoded, stage_root / "sight")
+            semantic_timeout = self.stage_timeouts[
+                "sight_video_semantic" if decoded.kind == "video" else "sight_still_semantic"
+            ]
+            stages.append(Stage("sight", recorded("sight", see), semantic_timeout))
         results = self.scheduler.run(stages, fence)
         for name, res in results.items():
             timings[name] = res.seconds if res.seconds is not None else 0.0
@@ -117,5 +129,10 @@ class FullPerceptionPipeline:
         sight = results.get("sight")
         if sight is not None and sight.status == "ok":
             visual = (sight.value.to_compact(),)
+            for item in getattr(sight.value, "uncertainty", ()):
+                if isinstance(item, str) and (
+                    item.endswith("_unavailable") or item.endswith("_timeout")
+                ):
+                    degraded.append(item)
         evidence = SensoryEvidence(transcript=transcript, acoustic=acoustic, visual=visual, media=(receipt.compact(),))
         return PerceptionResult(evidence, tuple(dict.fromkeys(degraded)), timings, fence.committed)

@@ -11,9 +11,11 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import tempfile
 import threading
 import time
+import uuid
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -72,7 +74,15 @@ class CancelToken:
 
 
 class ArtifactFence:
-    """Atomic, root-confined artifact writer that can be closed against late writes."""
+    """Atomic artifact publisher with isolated per-stage generations.
+
+    A stage never receives the visible result directory.  It writes into a
+    sibling generation directory which is atomically renamed into ``root``
+    only after the future finishes successfully.  Closing a stage therefore
+    contains even a non-cooperative worker that bypasses ``write_bytes`` and
+    writes directly to the path it was given: it can mutate only an unpublished
+    generation, never the visible result or committed-path list.
+    """
 
     def __init__(self, root: Path) -> None:
         self.root = Path(root).absolute()
@@ -80,6 +90,9 @@ class ArtifactFence:
         self._lock = threading.Lock()
         self._closed = False
         self._committed: list[Path] = []
+        self._parent: ArtifactFence | None = None
+        self._stage_name: str | None = None
+        self._published = False
 
     @property
     def committed(self) -> tuple[Path, ...]:
@@ -90,12 +103,53 @@ class ArtifactFence:
         with self._lock:
             self._closed = True
 
-    def child(self) -> "ArtifactFence":
-        """A per-stage fence sharing this root; closing it never closes the parent."""
+    def child(self, stage_name: str = "stage") -> "ArtifactFence":
+        """Return an isolated generation which may later publish atomically."""
+        if not stage_name or any(character not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-" for character in stage_name):
+            raise ValueError("INVALID_ARTIFACT_STAGE")
         fence = ArtifactFence.__new__(ArtifactFence)
-        fence.root, fence._lock, fence._closed, fence._committed = self.root, threading.Lock(), False, []
+        staging = Path(tempfile.mkdtemp(
+            prefix=f".{stage_name}-{uuid.uuid4().hex}-", dir=self.root.parent,
+        )).absolute()
+        fence.root, fence._lock, fence._closed, fence._committed = staging, threading.Lock(), False, []
         fence._parent = self
+        fence._stage_name = stage_name
+        fence._published = False
         return fence
+
+    def publish(self) -> tuple[Path, ...]:
+        """Atomically expose a successful child generation through its parent."""
+        parent = self._parent
+        if parent is None:
+            self.close()
+            return self.committed
+        with self._lock:
+            if self._closed or self._published:
+                raise LateWriteBlocked("ARTIFACT_GENERATION_CLOSED")
+            relative = tuple(path.relative_to(self.root) for path in self._committed)
+            self._closed = True
+            stage_name = self._stage_name
+        target = parent.root / str(stage_name)
+        with parent._lock:
+            if parent._closed:
+                raise LateWriteBlocked("ARTIFACT_PARENT_CLOSED")
+            if target.exists():
+                raise FileExistsError(f"ARTIFACT_STAGE_EXISTS:{stage_name}")
+            os.replace(self.root, target)
+            published = tuple(target / path for path in relative)
+            parent._committed.extend(published)
+        with self._lock:
+            self._published = True
+        return published
+
+    def abort(self) -> None:
+        """Close and remove an unpublished generation; safe to call repeatedly."""
+        with self._lock:
+            self._closed = True
+            if self._parent is None or self._published:
+                return
+            root = self.root
+        shutil.rmtree(root, ignore_errors=True)
 
     def _target(self, relative: str) -> Path:
         target = (self.root / relative).absolute()
@@ -127,10 +181,6 @@ class ArtifactFence:
                     pass
                 raise
             self._committed.append(target)
-            parent = getattr(self, "_parent", None)
-        if parent is not None:
-            with parent._lock:
-                parent._committed.append(target)
         return target
 
     def write_json(self, relative: str, payload: Any) -> Path:
@@ -167,7 +217,7 @@ class StageScheduler:
         names = [s.name for s in stages]
         if len(set(names)) != len(names):
             raise ValueError("DUPLICATE_STAGE_NAME")
-        results = {s.name: StageResult(s.name, fence=fence.child()) for s in stages}
+        results = {s.name: StageResult(s.name, fence=fence.child(s.name)) for s in stages}
         if not stages:
             return results
         pool = ThreadPoolExecutor(max_workers=min(self.max_workers, len(stages)), thread_name_prefix="ara-perception")
@@ -194,9 +244,10 @@ class StageScheduler:
                     name = futures[fut].name
                     if now >= due[name]:
                         res = results[name]
-                        res.fence.close()
+                        res.fence.abort()
                         res.token.cancel()
                         fut.cancel()
+                        fut.add_done_callback(lambda _future, stage_fence=res.fence: stage_fence.abort())
                         res.status, res.error = "timeout", "STAGE_TIMEOUT"
                         res.seconds = round(now - submitted_at[name], 4)
                         pending.discard(fut)
@@ -207,9 +258,15 @@ class StageScheduler:
     @staticmethod
     def _finish(res: StageResult, fut: Future, submitted_at: Mapping[str, float]) -> None:
         res.seconds = round(time.monotonic() - submitted_at[res.name], 4)
-        res.fence.close()
         exc = fut.exception()
         if exc is None:
-            res.status, res.value = "ok", fut.result()
+            try:
+                res.fence.publish()
+            except Exception as publish_error:
+                res.fence.abort()
+                res.status, res.error = "failed", type(publish_error).__name__
+            else:
+                res.status, res.value = "ok", fut.result()
         else:
+            res.fence.abort()
             res.status, res.error = "failed", type(exc).__name__

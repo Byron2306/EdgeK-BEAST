@@ -13,6 +13,7 @@ from ara_mcp.ara_conversation import SensoryEvidence
 from ara_mcp.ara_sensorium.contracts import DecodedFrame, DecodedMedia, MediaInput, MediaReceipt
 from ara_mcp.ara_sensorium.hearing import AsrAnalysis, CpuAcousticAnalysis
 from ara_mcp.ara_sensorium.pipeline import FullPerceptionPipeline, PerceptionResult
+from ara_mcp.ara_sensorium.pipeline import DEFAULT_STAGE_TIMEOUTS
 from ara_mcp.ara_sensorium.scheduler import (
     DEFAULT_DEADLINE_S, ArtifactFence, GpuLease, GpuLeaseTimeout, LateWriteBlocked, Stage, StageScheduler,
 )
@@ -23,6 +24,15 @@ from ara_mcp.ara_sensorium.scheduler import (
 def test_overall_deadline_is_120_seconds():
     assert DEFAULT_DEADLINE_S == 120.0
     assert StageScheduler().deadline_s == 120.0
+    assert DEFAULT_STAGE_TIMEOUTS == {
+        "hearing_cpu": 30.0,
+        "hearing_asr": 45.0,
+        "sight_still_semantic": 45.0,
+        "sight_video_semantic": 90.0,
+        "sight_depth": 45.0,
+        "sight_attention": 45.0,
+        "sight_fusion": 45.0,
+    }
 
 
 def test_gpu_stages_serialize_while_cpu_stages_overlap(tmp_path):
@@ -105,6 +115,58 @@ def test_every_stage_finishes_fails_or_times_out_before_return_and_late_writes_a
     assert [p.name for p in fence.committed] == ["ok.json"]
 
 
+def test_timed_out_partial_and_malicious_late_writer_never_mutate_visible_artifacts(tmp_path):
+    release = threading.Event()
+    finished = threading.Event()
+    stage_root = {}
+
+    def malicious(token, fence):
+        stage_root["path"] = fence.root
+        fence.write_json("partial.json", {"must": "not publish"})
+        release.wait(2)
+        # Deliberately bypass ArtifactFence after timeout.  The worker knows only
+        # its isolated generation, never the visible result directory.
+        fence.root.mkdir(parents=True, exist_ok=True)
+        (fence.root / "malicious-late.json").write_text("late", encoding="utf-8")
+        finished.set()
+
+    visible = tmp_path / "visible"
+    fence = ArtifactFence(visible)
+    result = StageScheduler().run([Stage("malicious", malicious, 0.05)], fence)
+    assert result["malicious"].status == "timeout"
+    snapshot = tuple(visible.rglob("*"))
+    assert snapshot == ()
+    assert fence.committed == ()
+    release.set()
+    assert finished.wait(1)
+    # The future callback removes a generation recreated by the late writer.
+    for _ in range(100):
+        if not stage_root["path"].exists():
+            break
+        time.sleep(0.01)
+    assert tuple(visible.rglob("*")) == snapshot
+    assert fence.committed == ()
+    assert not stage_root["path"].exists()
+
+
+def test_failed_stage_partial_artifacts_are_cleaned_not_published(tmp_path):
+    staging = {}
+
+    def partial_then_fail(token, fence):
+        staging["path"] = fence.root
+        fence.write_json("partial.json", {"incomplete": True})
+        raise RuntimeError("stage failed after write")
+
+    visible = tmp_path / "visible"
+    fence = ArtifactFence(visible)
+    result = StageScheduler().run([Stage("failed", partial_then_fail, 1)], fence)
+    assert result["failed"].status == "failed"
+    assert result["failed"].error == "RuntimeError"
+    assert fence.committed == ()
+    assert tuple(visible.rglob("*")) == ()
+    assert not staging["path"].exists()
+
+
 def test_clock_controlled_deadline_caps_stage_budget(tmp_path):
     now = {"t": 0.0}
     ticks = iter([0.0, 119.95])   # run start, then the clock has nearly reached the overall deadline
@@ -185,7 +247,14 @@ class FakeHearing:
 @dataclass
 class FakeVisual:
     def to_compact(self):
-        return {"trust_boundary": "untrusted_quoted_data", "stable_objects": ("lamp",)}
+        return {
+            "trust_boundary": "untrusted_quoted_data",
+            "stable_objects": ("lamp",),
+            "attended_regions": ({
+                "region": "center", "score_relative": 0.8,
+                "box_norm": (0.1, 0.2, 0.7, 0.9),
+            },),
+        }
 
 
 class FakeSight:
@@ -225,6 +294,8 @@ def test_pipeline_overlaps_hearing_and_holds_gpu_lease_for_sight(tmp_path):
     assert ev.transcript == "hello ara"
     assert ev.acoustic and ev.acoustic["calibration"] == "relative_uncalibrated"
     assert ev.visual and ev.visual[0]["stable_objects"] == ("lamp",)
+    assert ev.visual[0]["attended_regions"][0]["box_norm"] == (0.1, 0.2, 0.7, 0.9)
+    assert "box_norm" in json.dumps(ev.visual)
     assert ev.media and ev.media[0]["sha256"] == "0" * 64
     assert res.degraded == ()
     assert {"decode", "hearing_cpu", "hearing_asr", "sight"} <= set(res.timings)
