@@ -122,7 +122,8 @@ def test_cloud_failure_falls_back_once_with_identical_persona_linked_history_and
         observed.append(messages)
         raise ConnectionError("offline")
 
-    def local(rid, session, text, *, scope_session, recent_dialogue, presentation_persona, speak, allow_appearance, provenance, degraded):
+    def local(rid, session, text, *, scope_session, recent_dialogue, presentation_persona, speak, allow_appearance,
+              provenance, degraded, conversation_fingerprint):
         assert scope_session == SCOPE and session == DASHBOARD
         assert [{"role": "system", "content": presentation_persona}, *recent_dialogue,
                 {"role": "user", "content": text}] == observed[0]
@@ -134,6 +135,7 @@ def test_cloud_failure_falls_back_once_with_identical_persona_linked_history_and
         events.append("user_message", {"request_id": rid, "text": text}, session)
         events.append("assistant_message", {"request_id": rid, "text": "At noon it is."}, session)
         body = {"request_id": rid, "reply": "At noon it is.", "transcript": "noon",
+                "conversation_fingerprint": conversation_fingerprint,
                 "degraded": [*degraded, "vision"],
                 "memory_refs": ["historical:1"], "provenance": {**provenance, "model": "local-model"}}
         done = events.append("turn_completed", body, session)
@@ -406,6 +408,7 @@ def test_unknown_local_status_survives_restart_and_blocks_overtaking(events):
 
     def local(rid, session, text, **kwargs):
         dispatched.append((session, rid, text))
+        events.append("turn_received", {"request_id": rid}, session)
         raise TimeoutError("HTTP client timed out")
 
     def pending(*args, **kwargs):
@@ -429,7 +432,9 @@ def test_unknown_local_status_survives_restart_and_blocks_overtaking(events):
     assert dialogue(events) == []
 
     session, rid, text = dispatched[0]
-    record, _ = events.append_external_turn_once(session, rid, text, "Recovered local reply", source="local")
+    events.append("user_message", {"request_id": rid, "text": text}, session)
+    events.append("assistant_message", {"request_id": rid, "text": "Recovered local reply"}, session)
+    record = events.append("turn_completed", {"request_id": rid, "reply": "Recovered local reply"}, session)
 
     def cloud(messages):
         assert {"role": "assistant", "content": "Recovered local reply"} in messages[1:-1]
@@ -439,6 +444,109 @@ def test_unknown_local_status_survives_restart_and_blocks_overtaking(events):
     assert restarted.respond(request()).event_head == record.hash
     assert restarted.respond(request(channel=DASHBOARD)).reply == "Subsequent reply"
     assert len(dialogue(events)) == 4
+
+
+def test_absent_local_dispatch_is_fenced_and_next_channel_can_proceed(events):
+    def missing_runtime(*args, **kwargs):
+        raise ConnectionError("runtime refused connection")
+
+    def pending(*args, **kwargs):
+        return "pending"
+
+    engine = service(
+        events, cloud=None, local=missing_runtime, local_status=pending, local_resolution_timeout=0.02,
+    )
+    with pytest.raises(ConnectionError, match="refused"):
+        engine.respond(request())
+
+    persistence_id = next(
+        record.body["request_id"] for record in events.session_context(TELEGRAM, 20)
+        if record.kind == "turn_failed"
+    )
+    with pytest.raises(ValueError, match="REQUEST_FAILED"):
+        events.append_external_turn_once(
+            TELEGRAM, persistence_id, "orchid", "late reply", source="local",
+        )
+    delayed_claim = events.begin_local_turn(TELEGRAM, {
+        "request_id": persistence_id, "scope_session": SCOPE,
+        "owner_token": "late-owner", "request_fingerprint": "f" * 64,
+    })
+    assert delayed_claim is not None and delayed_claim.kind == "turn_failed"
+    assert service(events, cloud=lambda messages: ("next reply", {"model": "grok"})).respond(
+        request(rid="next", channel=DASHBOARD)
+    ).reply == "next reply"
+
+
+def test_process_exit_before_runtime_claim_is_fenced_after_restart(events):
+    def disappear(*args, **kwargs):
+        _exit(29)
+
+    def start_turn():
+        service(events, cloud=None, local=disappear).respond(request())
+
+    worker = get_context("fork").Process(target=start_turn)
+    worker.start()
+    try:
+        worker.join(3)
+        assert worker.exitcode == 29
+    finally:
+        if worker.is_alive():
+            worker.kill()
+            worker.join()
+
+    restarted = service(
+        EventStore(events.database), cloud=lambda messages: ("next reply", {"model": "grok"}),
+        local_status=lambda *args, **kwargs: "pending", local_resolution_timeout=0.02,
+    )
+    assert restarted.respond(request(rid="next", channel=DASHBOARD)).reply == "next reply"
+    assert any(record.kind == "turn_failed" for record in events.session_context(TELEGRAM, 20))
+
+
+@pytest.mark.parametrize("route", ["cloud", "local"])
+def test_completed_request_rejects_changed_payload_after_restart(events, route):
+    def local(rid, session, text, *, conversation_fingerprint, **kwargs):
+        completed, _ = events.append_external_turn_once(
+            session, rid, text, "local reply", source="local",
+            conversation_fingerprint=conversation_fingerprint,
+        )
+        return {**completed.body, "event_head": completed.hash}
+
+    original = request(
+        rid=f"same-{route}", text="original",
+        evidence=SensoryEvidence(
+            transcript="heard", acoustic={"mime": "audio/ogg"},
+            media=({"sha256": "a" * 64, "mime": "audio/ogg", "source": "telegram"},),
+        ),
+    )
+    first_engine = service(
+        events,
+        cloud=(lambda messages: ("cloud reply", {"model": "grok"})) if route == "cloud" else None,
+        local=local,
+    )
+    first = first_engine.respond(original)
+    reopened = EventStore(events.database)
+    replay_engine = service(reopened, recall=unexpected)
+    assert replay_engine.respond(original) == first
+    with pytest.raises(ValueError, match="REQUEST_ID_CONFLICT"):
+        replay_engine.respond(ConversationRequest(
+            original.request_id, original.scope_session, original.channel_session,
+            "changed", original.evidence, original.want_voice,
+        ))
+    with pytest.raises(ValueError, match="REQUEST_ID_CONFLICT"):
+        replay_engine.respond(ConversationRequest(
+            original.request_id, original.scope_session, original.channel_session,
+            original.text,
+            SensoryEvidence(
+                transcript="heard", acoustic={"mime": "audio/ogg"},
+                media=({"sha256": "b" * 64, "mime": "audio/ogg", "source": "telegram"},),
+            ),
+            original.want_voice,
+        ))
+    with pytest.raises(ValueError, match="REQUEST_ID_CONFLICT"):
+        replay_engine.respond(ConversationRequest(
+            original.request_id, original.scope_session, original.channel_session,
+            original.text, original.evidence, not original.want_voice,
+        ))
 
 
 def test_process_exit_during_local_dispatch_leaves_a_recoverable_scope_marker(events):
@@ -486,7 +594,7 @@ def test_cloud_persistence_timeout_after_commit_returns_the_durable_reply(events
     assert len(dialogue(events)) == 2
 
 
-def test_unknown_cloud_write_blocks_later_turns_across_restart_and_replays_once(events):
+def test_unknown_cloud_write_is_fenced_and_cannot_arrive_late(events):
     dispatched = []
 
     def remember(*args, **metadata):
@@ -501,28 +609,18 @@ def test_unknown_cloud_write_blocks_later_turns_across_restart_and_replays_once(
         events, cloud=lambda m: ("Late cloud reply", {"model": "grok"}), remember=remember,
         remember_status=pending, remember_resolution_timeout=0.02,
     )
-    with pytest.raises(TimeoutError, match="CLOUD_WRITE_RESOLUTION_TIMEOUT"):
+    with pytest.raises(TimeoutError, match="remember is still running"):
         engine.respond(request())
 
     reopened = EventStore(events.database)
-    restarted = service(reopened, recall=unexpected, remember_resolution_timeout=0.02)
-    with pytest.raises(TimeoutError, match="CLOUD_WRITE_RESOLUTION_TIMEOUT"):
-        restarted.respond(request(channel=DASHBOARD))
+    restarted = service(reopened, cloud=lambda m: ("Later turn", {"model": "grok"}))
+    assert restarted.respond(request(channel=DASHBOARD)).reply == "Later turn"
     assert len(dispatched) == 1
-    assert dialogue(events) == []
+    assert len(dialogue(events)) == 2
 
     args, metadata = dispatched[0]
-    completed, _ = reopened.append_external_turn_once(*args, **metadata)
-    reply = restarted.respond(request())
-    assert (reply.reply, reply.event_head, reply.source) == ("Late cloud reply", completed.hash, "cloud")
-
-    def cloud(messages):
-        assert {"role": "assistant", "content": "Late cloud reply"} in messages[1:-1]
-        return "Later turn", {"model": "grok"}
-
-    assert service(reopened, cloud=cloud).respond(request(channel=DASHBOARD)).reply == "Later turn"
-    assert len(dispatched) == 1
-    assert len(dialogue(events)) == 4
+    with pytest.raises(ValueError, match="REQUEST_FAILED"):
+        reopened.append_external_turn_once(*args, **metadata)
 
 
 def test_cloud_status_holds_scope_until_late_remember_commit(events):
@@ -590,6 +688,7 @@ def test_completed_request_replays_without_waiting_for_an_unrelated_pending_turn
     original = service(events, cloud=lambda m: ("Original reply", {"model": "grok"})).respond(b)
 
     def local(*args, **kwargs):
+        events.append("turn_received", {"request_id": args[0]}, args[1])
         raise TimeoutError("local request still in progress")
 
     engine = service(

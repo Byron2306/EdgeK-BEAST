@@ -40,6 +40,7 @@ class TurnRequest:
     scope_session: str | None = None
     provenance: dict[str, str] | None = None
     degraded: tuple[str, ...] = ()
+    conversation_fingerprint: str | None = None
 
     def fingerprint(self, scope: str | None) -> str:
         payload = {field.name: getattr(self, field.name) for field in fields(self)}
@@ -129,6 +130,12 @@ class RuntimeController:
         _validate_dialogue(request.recent_dialogue)
         if not request.text.strip() and request.audio is None and request.image is None:
             raise ValueError("EMPTY_TURN")
+        fingerprint = request.conversation_fingerprint
+        if fingerprint is not None and (
+            not isinstance(fingerprint, str) or len(fingerprint) != 64
+            or any(character not in "0123456789abcdef" for character in fingerprint)
+        ):
+            raise ValueError("INVALID_CONVERSATION_FINGERPRINT")
 
     def _channel_scope(self, session: str, scope: str | None) -> str | None:
         if scope is not None:
@@ -239,6 +246,8 @@ class RuntimeController:
                     raise ValueError("REQUEST_ID_CONFLICT")
                 return cached[1]
             metadata = {"request_id": request.request_id, "scope_session": scope}
+            if request.conversation_fingerprint is not None:
+                metadata["conversation_fingerprint"] = request.conversation_fingerprint
             if request.provenance is not None:
                 metadata["provenance"] = request.provenance
             owner = uuid4().hex
@@ -406,6 +415,7 @@ class RuntimeController:
     def record_external_turn(
         self, session_id: str, request_id: str, user_text: str, reply: str, model: str = "", source: str = "cloud",
         *, provenance: dict | None = None, degraded: tuple = (), memory_refs: tuple = (), scope_session: str | None = None,
+        conversation_fingerprint: str | None = None,
     ) -> EventRecord:
         """Persist or replay the single committed exchange for this request."""
         self._validate_address(session_id, request_id)
@@ -417,6 +427,7 @@ class RuntimeController:
             record, _ = self.events.append_external_turn_once(
                 session_id, request_id, user_text, reply, model=model[:80], source=source[:32],
                 provenance=provenance, degraded=degraded, memory_refs=memory_refs, scope_session=scope,
+                conversation_fingerprint=conversation_fingerprint,
             )
         except Exception as exc:
             self.events.record_request_failure(session_id, request_id, type(exc).__name__, scope_session=scope)

@@ -57,6 +57,7 @@ class RuntimeClient:
         scope_session: str | None = None,
         provenance: dict[str, str] | None = None,
         degraded: tuple[str, ...] | None = None,
+        conversation_fingerprint: str | None = None,
     ) -> dict[str, object]:
         payload: dict[str, object] = {
             "request_id": request_id,
@@ -77,6 +78,8 @@ class RuntimeClient:
             payload["provenance"] = provenance
         if degraded is not None:
             payload["degraded"] = degraded
+        if conversation_fingerprint is not None:
+            payload["conversation_fingerprint"] = conversation_fingerprint
         return self._post("/api/turn", payload, timeout=timeout)
 
     def recall(self, session_id: str, query: str, limit: int = 5, timeout: float = 20,
@@ -89,7 +92,7 @@ class RuntimeClient:
     def remember(self, session_id: str, request_id: str, user_text: str, reply: str, *, model: str = "",
                  source: str = "cloud", timeout: float = 20, provenance: dict[str, str] | None = None,
                  degraded: tuple[str, ...] | None = None, memory_refs: tuple[str, ...] | None = None,
-                 scope_session: str | None = None) -> dict[str, object]:
+                 scope_session: str | None = None, conversation_fingerprint: str | None = None) -> dict[str, object]:
         payload = {"session_id": session_id, "request_id": request_id, "user_text": user_text,
                    "reply": reply, "model": model, "source": source}
         if provenance is not None:
@@ -100,6 +103,8 @@ class RuntimeClient:
             payload["scope_session"] = scope_session
         if memory_refs is not None:
             payload["memory_refs"] = memory_refs
+        if conversation_fingerprint is not None:
+            payload["conversation_fingerprint"] = conversation_fingerprint
         return self._post("/api/remember", payload, timeout=timeout)
 
     def dialogue(self, scope_session: str, limit: int = 28) -> dict[str, object]:

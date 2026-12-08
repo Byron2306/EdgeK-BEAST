@@ -274,6 +274,23 @@ def test_conversation_service_can_complete_and_replay_both_runtime_paths(runtime
     head = runtime.events.verify_chain()
     assert service.respond(request) == first
     assert runtime.events.verify_chain() == head
+    completed = runtime.events.completed_turn(channel, next(
+        row.body["request_id"] for row in runtime.events.session_context(channel, 20)
+        if row.kind == "turn_completed"
+    ))
+    assert completed is not None and len(completed.body["conversation_fingerprint"]) == 64
+    restarted = ConversationService(
+        events=EventStore(runtime.events.database), scope_session=scope,
+        cloud_chat=(lambda messages: ("Changed", {"model": "cloud-model"})) if cloud else None,
+        local_turn=runtime.reopen().client.turn, local_status=runtime.reopen().client.local_status,
+        recall=runtime.reopen().client.recall, remember=runtime.reopen().client.remember,
+        remember_status=runtime.reopen().client.remember_status,
+        local_resolution_timeout=0.3, remember_resolution_timeout=0.3,
+        lock_root=tmp_path / "locks", style_path=tmp_path / "style.json",
+        clock=lambda: datetime.now(timezone.utc), notes=lambda: [],
+    )
+    with pytest.raises(ValueError, match="REQUEST_ID_CONFLICT"):
+        restarted.respond(ConversationRequest("7", scope, channel, "changed", SensoryEvidence()))
     assert [m["request_id"] for m in client.dialogue(scope)["messages"]] == ["7", "7"]
     stored = runtime.events.dialogue_context(scope, 1)[0].body["request_id"]
     assert client.local_status(channel, stored, timeout=0.2) == "completed"

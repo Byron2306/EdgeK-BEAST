@@ -368,6 +368,27 @@ class EventStore:
                                  if key in existing.body})
             self._append_in_transaction(connection, "turn_failed", metadata, session_id)
 
+    def fence_absent_request(
+        self, session_id: str, request_id: str, reason: str, *, scope_session: str | None = None,
+    ) -> bool:
+        """Atomically fail a dispatch only if the runtime never admitted it.
+
+        The immediate transaction is the fence: a delayed claim or external
+        completion must observe the terminal event and lose to the closed-request
+        trigger. An admitted request, including an active lease, is never touched.
+        """
+        if not session_id or not request_id or not reason:
+            raise ValueError("INVALID_ABSENT_REQUEST_FENCE")
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            if self._request_event(connection, session_id, request_id) is not None:
+                return False
+            body = {"request_id": request_id, "reason": reason}
+            if scope_session is not None:
+                body["scope_session"] = scope_session
+            self._append_in_transaction(connection, "turn_failed", body, session_id)
+            return True
+
     def append_external_turn_once(
         self,
         session_id: str,
@@ -383,6 +404,7 @@ class EventStore:
         dedupe_across_sessions: bool = False,
         dedupe_by_request: bool | None = None,
         scope_session: str | None = None,
+        conversation_fingerprint: str | None = None,
     ) -> tuple[EventRecord, bool]:
         """Append one exchange, honoring local claims and terminal failures.
 
@@ -395,6 +417,12 @@ class EventStore:
             dedupe_by_request = not dedupe_across_sessions
         if scope_session is not None:
             self.validate_scope(scope_session, session_id)
+        if conversation_fingerprint is not None and (
+            not isinstance(conversation_fingerprint, str)
+            or len(conversation_fingerprint) != 64
+            or any(character not in "0123456789abcdef" for character in conversation_fingerprint)
+        ):
+            raise ValueError("INVALID_CONVERSATION_FINGERPRINT")
         metadata = {
             "request_id": request_id,
             "source": source,
@@ -402,6 +430,8 @@ class EventStore:
         }
         if scope_session is not None:
             metadata["scope_session"] = scope_session
+        if conversation_fingerprint is not None:
+            metadata["conversation_fingerprint"] = conversation_fingerprint
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             claimed = self._request_event(connection, session_id, request_id)
@@ -411,6 +441,10 @@ class EventStore:
                 if dedupe_by_request:
                     if scope_session is not None and claimed.body.get("scope_session", scope_session) != scope_session:
                         raise ValueError("REQUEST_SCOPE_CONFLICT")
+                    stored_fingerprint = claimed.body.get("conversation_fingerprint")
+                    if (conversation_fingerprint is not None and stored_fingerprint is not None
+                            and stored_fingerprint != conversation_fingerprint):
+                        raise ValueError("REQUEST_ID_CONFLICT")
                     return claimed, False
             if not dedupe_by_request:
                 existing = connection.execute(

@@ -9,7 +9,7 @@
 - Caps: ARA_RATE_PER_HOUR replies/hour, ARA_DAILY_CAP_USD soft daily spend (then local cognition answers).
 - Persona, linked history, recall, routing and exactly-once persistence belong to ConversationService.
 """
-import logging, os, re, sys, tempfile, threading, time, traceback
+import hashlib, logging, os, re, sys, tempfile, threading, time, traceback
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -443,6 +443,11 @@ def _handle(update: dict):
         transcript=(text or "") if kind == "voice" else "",
         acoustic={"kind": "voice_note", "mime": media_mime or "audio/ogg"} if kind == "voice" else None,
         visual=({"kind": "image", "mime": media_mime or "image/jpeg", "caption": caption},) if kind == "image" else (),
+        media=({
+            "sha256": hashlib.sha256(media_data).hexdigest(),
+            "mime": media_mime or ("audio/ogg" if kind == "voice" else "image/jpeg"),
+            "source": "telegram",
+        },) if media_data is not None else (),
     )
     try:
         result = conversation_service().respond(ConversationRequest(

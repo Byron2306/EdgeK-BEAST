@@ -38,6 +38,7 @@ class SensoryEvidence:
     transcript: str = ""
     acoustic: Mapping | None = None
     visual: tuple[Mapping, ...] = ()
+    media: tuple[Mapping, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -88,6 +89,44 @@ def _persistence_id(request: ConversationRequest) -> str:
     if len(identity) <= 128:
         return identity
     return f"conversation-sha256:{hashlib.sha256(identity.encode('utf-8')).hexdigest()}"
+
+
+def _fingerprint_value(value: object) -> object:
+    """Canonicalize logical request data without persisting raw media bytes."""
+    if isinstance(value, bytes):
+        return {"bytes_sha256": hashlib.sha256(value).hexdigest(), "length": len(value)}
+    if value is None or isinstance(value, (str, bool, int)):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else {"float": repr(value)}
+    if isinstance(value, Mapping):
+        return {
+            key: _fingerprint_value(value[key])
+            for key in sorted(key for key in value if isinstance(key, str))
+        }
+    if isinstance(value, (list, tuple)):
+        return [_fingerprint_value(item) for item in value]
+    return {"type": type(value).__name__, "repr": repr(value)}
+
+
+def _conversation_fingerprint(request: ConversationRequest) -> str:
+    payload = {
+        "scope_session": request.scope_session,
+        "channel_session": request.channel_session,
+        "text": request.text,
+        "evidence": {
+            "transcript": request.evidence.transcript,
+            "acoustic": request.evidence.acoustic,
+            "visual": request.evidence.visual,
+            "media": request.evidence.media,
+        },
+        "presentation": {"want_voice": request.want_voice},
+    }
+    encoded = json.dumps(
+        _fingerprint_value(payload), sort_keys=True, ensure_ascii=True,
+        allow_nan=False, separators=(",", ":"),
+    )
+    return hashlib.sha256(encoded.encode("ascii")).hexdigest()
 
 
 def _bounded_value(value: object, depth: int = 0) -> object:
@@ -144,14 +183,23 @@ def _turn_text(text: str, evidence: SensoryEvidence) -> str:
     return f"{user}\n\n{sensory}" if user else sensory
 
 
-def _completed_result(completed: EventRecord, scope: str, dispatched: object = None) -> ConversationResult:
+def _completed_result(
+    completed: EventRecord, scope: str, dispatched: object = None, *, expected_fingerprint: str | None = None,
+) -> ConversationResult:
     body = completed.body
     if body.get("scope_session", scope) != scope:
         raise ValueError("REQUEST_SCOPE_CONFLICT")
+    provenance = body.get("provenance") or {}
+    stored_fingerprint = body.get("conversation_fingerprint")
+    if stored_fingerprint is None and isinstance(provenance, Mapping):
+        stored_fingerprint = provenance.get("conversation_fingerprint")
+    # Historical completions predate conversation fingerprints and retain their
+    # legacy replay behavior. Every newly shared turn persists one.
+    if expected_fingerprint is not None and stored_fingerprint is not None and stored_fingerprint != expected_fingerprint:
+        raise ValueError("REQUEST_ID_CONFLICT")
     reply = body["reply"]
     if not isinstance(reply, str) or not reply.strip() or is_persona_leak(reply):
         raise ValueError("INVALID_CONVERSATION_REPLY")
-    provenance = body.get("provenance") or {}
     degraded = tuple(body.get("degraded", ()))
     memory_refs = tuple(body.get("memory_refs", ()))
     model = str(provenance.get("model") or "")
@@ -234,14 +282,15 @@ class ConversationService:
         if channel == scope or channel not in self.events.linked_sessions(scope):
             raise ValueError("UNLINKED_CONVERSATION_CHANNEL")
         request_id = _persistence_id(request)
+        fingerprint = _conversation_fingerprint(request)
         completed = self.events.completed_turn(channel, request_id)
         if completed is not None:
-            return _completed_result(completed, self.scope_session)
+            return _completed_result(completed, self.scope_session, expected_fingerprint=fingerprint)
         if pending.exists():
             earlier = _PendingWrite.read(pending)
             completed = self._resolve_write(earlier, pending)
             if completed is not None and (earlier.channel, earlier.request_id) == (channel, request_id):
-                return _completed_result(completed, self.scope_session)
+                return _completed_result(completed, self.scope_session, expected_fingerprint=fingerprint)
         if self.events.has_request_dialogue(channel, request_id):
             raise RuntimeError("LOCAL_TURN_FAILED_INCOMPLETE")
 
@@ -273,6 +322,7 @@ class ConversationService:
                     lambda: self.remember(
                         channel, request_id, text, reply, source="cloud", model=model,
                         provenance=provenance, degraded=degraded, memory_refs=memory_refs, scope_session=scope,
+                        conversation_fingerprint=fingerprint,
                     ),
                 )
 
@@ -282,6 +332,7 @@ class ConversationService:
                 request_id, channel, text, scope_session=scope, recent_dialogue=recent,
                 presentation_persona=persona, speak=False, allow_appearance=False,
                 provenance=provenance, degraded=("cloud", *degraded),
+                conversation_fingerprint=fingerprint,
             ),
         )
 
@@ -329,6 +380,11 @@ class ConversationService:
                 return completed
             remaining = deadline - monotonic()
             if remaining <= 0:
+                if self.events.fence_absent_request(
+                    write.channel, write.request_id, error, scope_session=self.scope_session,
+                ):
+                    pending.unlink(missing_ok=True)
+                    return None
                 raise TimeoutError(error)
             status = "pending"
             if status_port is not None:

@@ -180,7 +180,7 @@ def create_app(controller) -> Starlette:
         try:
             body = await _body(request)
             allowed = {"request_id", "session_id", "text", "audio", "image", "speak", "allow_appearance", "presentation_persona", "recent_dialogue",
-                       "scope_session", "provenance", "degraded"}
+                       "scope_session", "provenance", "degraded", "conversation_fingerprint"}
             if not set(body) <= allowed:
                 raise ValueError("UNKNOWN_TURN_FIELD")
             text = body.get("text", "")
@@ -218,6 +218,7 @@ def create_app(controller) -> Starlette:
                     scope_session=body.get("scope_session"),
                     provenance=body.get("provenance"),
                     degraded=body.get("degraded", ()),
+                    conversation_fingerprint=body.get("conversation_fingerprint"),
                 ),
             )
             payload = {
@@ -252,7 +253,7 @@ def create_app(controller) -> Starlette:
     async def remember(request: Request):
         try:
             body = await _body(request)
-            allowed = {"session_id", "request_id", "user_text", "reply", "model", "source", "provenance", "degraded", "memory_refs", "scope_session"}
+            allowed = {"session_id", "request_id", "user_text", "reply", "model", "source", "provenance", "degraded", "memory_refs", "scope_session", "conversation_fingerprint"}
             if not set(body) <= allowed:
                 raise ValueError("UNKNOWN_REMEMBER_FIELD")
             record = await run_in_threadpool(
@@ -260,6 +261,7 @@ def create_app(controller) -> Starlette:
                 body.get("user_text", ""), body.get("reply"), str(body.get("model", "")), str(body.get("source", "cloud")),
                 provenance=body.get("provenance"), degraded=body.get("degraded", ()),
                 memory_refs=body.get("memory_refs", ()), scope_session=body.get("scope_session"),
+                conversation_fingerprint=body.get("conversation_fingerprint"),
             )
             result = {"event_head": record.hash}
             requested_scope = body.get("scope_session")
