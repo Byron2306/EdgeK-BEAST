@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import math
+import json
+import os
+import subprocess
 import time
 import wave
 from dataclasses import fields
@@ -50,6 +53,35 @@ def _decoded(tmp_path: Path, kind: str, seconds: float = 0.5) -> DecodedMedia:
         has_audio=True, container="wav", codecs=("pcm_s16le",),
     )
     return DecodedMedia("audio", seconds, audio_path, (), receipt)
+
+
+def _spoken_decoded(tmp_path: Path) -> tuple[DecodedMedia, dict]:
+    recipe = json.loads(
+        (Path(__file__).parent / "fixtures/audio/speech_like.json").read_text(encoding="utf-8")
+    )
+    rate = recipe["sample_rate_hz"]
+    duration = recipe["duration_s"]
+    signal = np.zeros(int(rate * duration), dtype=np.float64)
+    for syllable in recipe["syllables"]:
+        start = int(syllable["start_s"] * rate)
+        end = int(syllable["end_s"] * rate)
+        t = np.arange(end - start, dtype=np.float64) / rate
+        envelope = np.sin(np.pi * np.arange(end - start) / max(1, end - start - 1)) ** 2
+        voiced = 0.08 * np.sin(2 * np.pi * syllable["fundamental_hz"] * t)
+        formants = sum(0.06 * np.sin(2 * np.pi * frequency * t) for frequency in syllable["formants_hz"])
+        signal[start:end] = envelope * (voiced + formants)
+    path = tmp_path / "speech-like.wav"
+    with wave.open(str(path), "wb") as output:
+        output.setnchannels(1)
+        output.setsampwidth(2)
+        output.setframerate(rate)
+        output.writeframes((np.clip(signal, -1, 1) * 32767).astype("<i2").tobytes())
+    receipt = MediaReceipt(
+        sha256="b" * 64, mime="audio/wav", source="uploaded", filename=path.name,
+        kind="audio", size=path.stat().st_size, duration_s=duration,
+        has_audio=True, container="wav", codecs=("pcm_s16le",),
+    )
+    return DecodedMedia("audio", duration, path, (), receipt), recipe
 
 
 class _Unavailable:
@@ -104,7 +136,8 @@ def test_transcript_has_deadline_and_provenance(tmp_path):
         _decoded(tmp_path, "tone"), tmp_path / "spoken-work",
     )
     assert spoken.transcript == "Bring the blue folder."
-    assert spoken.speech_regions == ((0.0, 0.5),)
+    assert spoken.speech_regions == ()
+    assert "speech_timing_unavailable" in spoken.uncertainty
     assert spoken.provenance["asr"]["status"] == "completed"
     assert spoken.provenance["asr"]["deadline_s"] == 0.2
 
@@ -115,6 +148,84 @@ def test_transcript_has_deadline_and_provenance(tmp_path):
     assert timed_out.speech_regions == ()
     assert timed_out.provenance["asr"]["status"] == "timeout"
     assert "asr_timeout" in timed_out.provenance["degraded"]
+
+
+def test_timestamped_spoken_fixture_preserves_only_reported_regions(tmp_path):
+    decoded, recipe = _spoken_decoded(tmp_path)
+
+    def fixture_asr(path):
+        with wave.open(path, "rb") as source:
+            samples = np.frombuffer(source.readframes(source.getnframes()), dtype="<i2")
+        # This checked-in recipe is speech-like rather than a single tone: it
+        # has silence between two multi-formant, voiced envelopes.
+        assert np.count_nonzero(samples[: int(RATE * 0.05)]) == 0
+        assert np.count_nonzero(samples[int(RATE * 0.1): int(RATE * 0.3)]) > 100
+        return {
+            "text": recipe["expected_text"],
+            "segments": [
+                {"start_s": start, "end_s": end, "text": word}
+                for (start, end), word in zip(recipe["expected_regions"], recipe["expected_text"].split())
+            ],
+            "provenance": {"engine": "deterministic_fixture", "timestamps": "segment"},
+        }
+
+    observation = _pipeline(transcriber=fixture_asr).observe(decoded, tmp_path / "spoken-fixture-work")
+    assert observation.transcript == "bring folder"
+    assert observation.speech_regions == ((0.08, 0.32), (0.44, 0.72))
+    assert "speech_timing_unavailable" not in observation.uncertainty
+    assert observation.provenance["asr"]["engine"] == "deterministic_fixture"
+
+
+def test_invalid_or_unordered_asr_segments_never_become_claimed_regions(tmp_path):
+    decoded, _ = _spoken_decoded(tmp_path)
+    observation = _pipeline(transcriber=lambda path: {
+        "text": "heard text",
+        "segments": [
+            {"start_s": 0.4, "end_s": 4.0},
+            {"start_s": float("nan"), "end_s": 0.5},
+        ],
+    }).observe(decoded, tmp_path / "invalid-segments-work")
+    assert observation.transcript == "heard text"
+    assert observation.speech_regions == ()
+    assert "speech_timing_invalid" in observation.uncertainty
+
+
+def test_finite_ordered_asr_segments_are_clamped_to_recording(tmp_path):
+    decoded, _ = _spoken_decoded(tmp_path)
+    observation = _pipeline(transcriber=lambda path: {
+        "text": "edge regions",
+        "segments": [
+            {"start_s": -0.2, "end_s": 0.2},
+            {"start_s": 0.6, "end_s": 9.0},
+        ],
+    }).observe(decoded, tmp_path / "clamped-segments-work")
+    assert observation.speech_regions == ((0.0, 0.2), (0.6, 0.8))
+    assert "speech_timing_invalid" not in observation.uncertainty
+
+
+def test_asr_timeout_kills_and_reaps_worker_and_ffmpeg_descendant(tmp_path):
+    decoded, _ = _spoken_decoded(tmp_path)
+    pid_file = tmp_path / "asr-pids.txt"
+
+    def blocked_asr(path):
+        child = subprocess.Popen(["sleep", "20"])
+        pid_file.write_text(f"{os.getpid()} {child.pid}", encoding="ascii")
+        time.sleep(20)
+        return "late invented speech"
+
+    observation = _pipeline(transcriber=blocked_asr, asr_timeout_s=0.08).observe(
+        decoded, tmp_path / "kill-work",
+    )
+    assert observation.transcript == ""
+    assert observation.provenance["asr"]["status"] == "timeout"
+    worker_pid, descendant_pid = map(int, pid_file.read_text(encoding="ascii").split())
+    deadline = time.monotonic() + 1
+    while time.monotonic() < deadline and (
+        Path(f"/proc/{worker_pid}").exists() or Path(f"/proc/{descendant_pid}").exists()
+    ):
+        time.sleep(0.01)
+    assert not Path(f"/proc/{worker_pid}").exists()
+    assert not Path(f"/proc/{descendant_pid}").exists()
 
 
 def test_compact_evidence_contains_observation_not_arrays_or_paths(tmp_path):

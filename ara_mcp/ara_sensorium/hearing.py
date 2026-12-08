@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import math
-import queue
-import threading
+import ctypes
+import multiprocessing
+import os
+import signal
+import time
 import wave
 from dataclasses import dataclass
 from pathlib import Path
@@ -127,13 +130,216 @@ def _bounded_transcript(value: object) -> str:
     return " ".join(value.split())[:2000]
 
 
+class _ASRDeadlineExceeded(Exception):
+    pass
+
+
+def _deadline_signal(signum, frame) -> None:
+    raise _ASRDeadlineExceeded("ASR_DEADLINE")
+
+
+def _set_child_subreaper() -> None:
+    """Make an ASR supervisor adopt and reap orphaned ffmpeg descendants."""
+
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.prctl(36, 1, 0, 0, 0) != 0:  # PR_SET_CHILD_SUBREAPER
+            raise OSError(ctypes.get_errno(), "prctl(PR_SET_CHILD_SUBREAPER)")
+    except (AttributeError, OSError) as exc:
+        raise RuntimeError("ASR_SUBREAPER_UNAVAILABLE") from exc
+
+
+def _default_asr(path: str) -> Mapping[str, object]:
+    """Timestamp-preserving local Whisper boundary for decoded PCM WAV."""
+
+    from faster_whisper import WhisperModel
+
+    samples, _ = _read_pcm(Path(path))
+    model_name = os.environ.get("WHISPER_MODEL", "base")
+    model = WhisperModel(model_name, device="cpu", compute_type="int8")
+    generated, info = model.transcribe(samples, beam_size=1, vad_filter=True)
+    segments = []
+    text = []
+    for segment in generated:
+        content = _bounded_transcript(getattr(segment, "text", ""))
+        if content:
+            text.append(content)
+        segments.append({
+            "start_s": float(segment.start), "end_s": float(segment.end), "text": content,
+        })
+    return {
+        "text": " ".join(text),
+        "segments": segments,
+        "provenance": {
+            "engine": "faster_whisper", "model": model_name,
+            "language": str(getattr(info, "language", "") or "")[:32],
+        },
+    }
+
+
+def _asr_callable_worker(transcriber, path: str, timeout_s: float, connection) -> None:
+    try:
+        os.setpgid(0, 0)
+        connection.send(("ready", os.getpid()))
+        signal.signal(signal.SIGALRM, _deadline_signal)
+        signal.setitimer(signal.ITIMER_REAL, timeout_s)
+        result = transcriber(path)
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        connection.send(("completed", result))
+    except _ASRDeadlineExceeded:
+        connection.send(("timeout", None))
+    except BaseException as exc:
+        try:
+            connection.send(("failed", type(exc).__name__))
+        except (BrokenPipeError, EOFError, OSError):
+            pass
+    finally:
+        connection.close()
+
+
+def _terminate_group(process: multiprocessing.Process, group_id: int) -> None:
+    try:
+        os.killpg(group_id, signal.SIGTERM)
+    except ProcessLookupError:
+        if process.is_alive():
+            process.terminate()
+    process.join(0.25)
+    if process.is_alive():
+        try:
+            os.killpg(group_id, signal.SIGKILL)
+        except ProcessLookupError:
+            process.kill()
+        process.join(0.5)
+
+
+def _reap_adopted_children(timeout_s: float = 0.5) -> None:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        reaped = False
+        while True:
+            try:
+                child, _ = os.waitpid(-1, os.WNOHANG)
+            except ChildProcessError:
+                return
+            if child == 0:
+                break
+            reaped = True
+        if not reaped:
+            time.sleep(0.01)
+
+
+def _asr_supervisor(transcriber, path: str, timeout_s: float, connection) -> None:
+    worker = None
+    worker_group = None
+    try:
+        os.setsid()
+        _set_child_subreaper()
+        context = multiprocessing.get_context("fork")
+        receiver, sender = context.Pipe(duplex=False)
+        worker = context.Process(target=_asr_callable_worker, args=(transcriber, path, timeout_s, sender))
+        worker.start()
+        sender.close()
+        deadline = time.monotonic() + timeout_s
+        if not receiver.poll(max(0.0, deadline - time.monotonic())):
+            worker_group = worker.pid
+            connection.send(("ready", os.getpid(), worker_group))
+            _terminate_group(worker, worker_group)
+            _reap_adopted_children()
+            connection.send(("timeout", None))
+            return
+        ready = receiver.recv()
+        if ready[0] != "ready":
+            raise RuntimeError("ASR_WORKER_PROTOCOL")
+        worker_group = int(ready[1])
+        connection.send(("ready", os.getpid(), worker_group))
+        if receiver.poll(max(0.0, deadline - time.monotonic())):
+            message = receiver.recv()
+        else:
+            message = ("timeout", None)
+        if message[0] == "timeout":
+            _terminate_group(worker, worker_group)
+        else:
+            worker.join(0.25)
+            # A callable must not leave background ffmpeg/processes behind.
+            try:
+                os.killpg(worker_group, 0)
+            except ProcessLookupError:
+                pass
+            else:
+                _terminate_group(worker, worker_group)
+        _reap_adopted_children()
+        connection.send(message)
+    except BaseException as exc:
+        if worker is not None and worker_group is not None:
+            _terminate_group(worker, worker_group)
+            _reap_adopted_children()
+        try:
+            connection.send(("failed", type(exc).__name__))
+        except (BrokenPipeError, EOFError, OSError):
+            pass
+    finally:
+        connection.close()
+
+
+def _stop_supervisor(process: multiprocessing.Process, supervisor_group: int, worker_group: int | None) -> None:
+    if worker_group:
+        try:
+            os.killpg(worker_group, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    _terminate_group(process, supervisor_group)
+
+
+def _normalize_asr_result(
+    value: object, duration_s: float,
+) -> tuple[str, tuple[tuple[float, float], ...], Mapping[str, object], str | None]:
+    if isinstance(value, str):
+        text = _bounded_transcript(value)
+        return text, (), {}, "speech_timing_unavailable" if text else None
+    if not isinstance(value, Mapping):
+        return "", (), {}, "speech_timing_invalid"
+    text = _bounded_transcript(value.get("text"))
+    raw_provenance = value.get("provenance")
+    provenance = {
+        str(key)[:48]: str(item)[:120]
+        for key, item in (raw_provenance.items() if isinstance(raw_provenance, Mapping) else ())
+        if isinstance(key, str) and isinstance(item, (str, int, float, bool))
+    }
+    if not text:
+        return "", (), provenance, None
+    raw_segments = value.get("segments")
+    if raw_segments is None:
+        return text, (), provenance, "speech_timing_unavailable"
+    if not isinstance(raw_segments, (list, tuple)) or len(raw_segments) > 32:
+        return text, (), provenance, "speech_timing_invalid"
+    regions = []
+    previous_end = 0.0
+    for item in raw_segments:
+        if not isinstance(item, Mapping):
+            return text, (), provenance, "speech_timing_invalid"
+        try:
+            start = float(item.get("start_s"))
+            end = float(item.get("end_s"))
+        except (TypeError, ValueError):
+            return text, (), provenance, "speech_timing_invalid"
+        if not math.isfinite(start) or not math.isfinite(end):
+            return text, (), provenance, "speech_timing_invalid"
+        start = min(duration_s, max(0.0, start))
+        end = min(duration_s, max(0.0, end))
+        if end <= start or start < previous_end:
+            return text, (), provenance, "speech_timing_invalid"
+        regions.append((round(start, 3), round(end, 3)))
+        previous_end = end
+    return text, tuple(regions), provenance, None
+
+
 class HearingPipeline:
     def __init__(
         self,
         *,
         carfac=None,
         nerve=None,
-        transcriber: Callable[[str], str] | None = None,
+        transcriber: Callable[[str], object] | None = None,
         asr_timeout_s: float = 45.0,
     ):
         if not math.isfinite(asr_timeout_s) or asr_timeout_s <= 0 or asr_timeout_s > 45:
@@ -141,36 +347,66 @@ class HearingPipeline:
         self.carfac = carfac if carfac is not None else CarfacAdapter.discover()
         self.nerve = nerve if nerve is not None else ZilanyAdapter.discover()
         if transcriber is None:
-            from ara_mcp.ara_common import transcribe
-
-            transcriber = transcribe
+            transcriber = _default_asr
         self.transcriber = transcriber
         self.asr_timeout_s = asr_timeout_s
 
-    def _transcribe(self, path: Path) -> tuple[str, Mapping[str, object], str | None]:
-        results: queue.Queue[tuple[str, object]] = queue.Queue(maxsize=1)
-
-        def invoke() -> None:
-            try:
-                results.put(("completed", self.transcriber(str(path))), block=False)
-            except Exception as exc:  # isolated optional model boundary
-                results.put(("failed", exc), block=False)
-
-        worker = threading.Thread(target=invoke, name="ara-asr", daemon=True)
-        worker.start()
-        worker.join(self.asr_timeout_s)
-        if worker.is_alive():
-            return "", {"status": "timeout", "deadline_s": self.asr_timeout_s}, "asr_timeout"
-        status, value = results.get_nowait()
-        if status == "failed":
-            return "", {
+    def _transcribe(
+        self, path: Path, duration_s: float,
+    ) -> tuple[str, tuple[tuple[float, float], ...], Mapping[str, object], str | None]:
+        context = multiprocessing.get_context("fork")
+        receiver, sender = context.Pipe(duplex=False)
+        supervisor = context.Process(
+            target=_asr_supervisor,
+            args=(self.transcriber, str(path), self.asr_timeout_s, sender),
+            name="ara-asr-supervisor",
+        )
+        worker_group = None
+        started = False
+        try:
+            supervisor.start()
+            started = True
+            sender.close()
+            watchdog = time.monotonic() + self.asr_timeout_s + 1.0
+            if not receiver.poll(max(0.0, watchdog - time.monotonic())):
+                return "", (), {"status": "timeout", "deadline_s": self.asr_timeout_s}, "asr_timeout"
+            ready = receiver.recv()
+            if len(ready) != 3 or ready[0] != "ready":
+                raise RuntimeError("ASR_SUPERVISOR_PROTOCOL")
+            worker_group = int(ready[2])
+            if not receiver.poll(max(0.0, watchdog - time.monotonic())):
+                return "", (), {"status": "timeout", "deadline_s": self.asr_timeout_s}, "asr_timeout"
+            status, value = receiver.recv()
+            supervisor.join(0.5)
+            if status == "timeout":
+                return "", (), {"status": "timeout", "deadline_s": self.asr_timeout_s}, "asr_timeout"
+            if status == "failed":
+                return "", (), {
+                    "status": "failed", "deadline_s": self.asr_timeout_s,
+                    "error": str(value)[:80],
+                }, "asr_unavailable"
+            if status != "completed":
+                raise RuntimeError("ASR_SUPERVISOR_PROTOCOL")
+            text, regions, provenance, timing_uncertainty = _normalize_asr_result(value, duration_s)
+            return text, regions, {
+                "status": "completed", "deadline_s": self.asr_timeout_s,
+                "engine": provenance.get(
+                    "engine", getattr(self.transcriber, "__name__", type(self.transcriber).__name__)
+                ),
+                **provenance,
+            }, timing_uncertainty
+        except (EOFError, OSError, RuntimeError, ValueError) as exc:
+            return "", (), {
                 "status": "failed", "deadline_s": self.asr_timeout_s,
-                "error": type(value).__name__,
+                "error": type(exc).__name__,
             }, "asr_unavailable"
-        return _bounded_transcript(value), {
-            "status": "completed", "deadline_s": self.asr_timeout_s,
-            "engine": getattr(self.transcriber, "__name__", type(self.transcriber).__name__),
-        }, None
+        finally:
+            sender.close()
+            receiver.close()
+            if started:
+                supervisor.join(0)
+                if supervisor.is_alive():
+                    _stop_supervisor(supervisor, supervisor.pid, worker_group)
 
     def observe(self, decoded: DecodedMedia, workdir: Path) -> AcousticObservation:
         if not isinstance(decoded, DecodedMedia) or decoded.audio_path is None:
@@ -184,14 +420,27 @@ class HearingPipeline:
         degraded = [item for item in (carfac.degradation, nerve.degradation) if item]
         if low_information:
             transcript = ""
+            speech_regions = ()
             asr = {"status": "skipped_low_information", "deadline_s": self.asr_timeout_s}
             asr_degradation = None
+            timing_uncertainty = None
         else:
-            transcript, asr, asr_degradation = self._transcribe(decoded.audio_path)
+            transcript, speech_regions, asr, timing_uncertainty = self._transcribe(
+                decoded.audio_path, signal.size / rate,
+            )
+            asr_degradation = asr.get("status") == "timeout" and "asr_timeout" or (
+                "asr_unavailable" if asr.get("status") == "failed" else None
+            )
         if asr_degradation:
             degraded.append(asr_degradation)
-        speech_regions = ((0.0, round(signal.size / rate, 3)),) if transcript else ()
-        uncertainty = ("low_information",) if low_information else (() if transcript else ("speech_unconfirmed",))
+        uncertainty_items = []
+        if low_information:
+            uncertainty_items.append("low_information")
+        elif not transcript:
+            uncertainty_items.append("speech_unconfirmed")
+        if timing_uncertainty:
+            uncertainty_items.append(timing_uncertainty)
+        uncertainty = tuple(uncertainty_items)
         provenance = {
             "audio_sha256": decoded.receipt.sha256,
             "sample_rate_hz": rate,

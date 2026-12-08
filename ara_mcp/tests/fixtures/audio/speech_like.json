@@ -1,0 +1,10 @@
+{
+  "sample_rate_hz": 16000,
+  "duration_s": 0.8,
+  "syllables": [
+    {"start_s": 0.08, "end_s": 0.32, "fundamental_hz": 118, "formants_hz": [700, 1220, 2600]},
+    {"start_s": 0.44, "end_s": 0.72, "fundamental_hz": 142, "formants_hz": [480, 1780, 2520]}
+  ],
+  "expected_text": "bring folder",
+  "expected_regions": [[0.08, 0.32], [0.44, 0.72]]
+}
