@@ -1,0 +1,94 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-08T08:34:00Z",
+  "mode": "non-live-database-copy",
+  "deployment_status": "deferred-pending-final-integrated-review",
+  "privacy": {
+    "contains_private_excerpts": false,
+    "contains_credentials": false,
+    "content_assertions_are_hash_only": true
+  },
+  "source": {
+    "database": "~/.config/ara_mcp/ara.db",
+    "event_head": {
+      "seq": 1021,
+      "events": 1022,
+      "hash": "4bba7817df54b3c8b6e18c9302450fdca501325fce291e116e75f428ce30d94e"
+    },
+    "live_imported_dialogue_events_after_acceptance": 0,
+    "live_canonical_links_after_acceptance": 0
+  },
+  "online_backup": {
+    "database": "~/.config/ara_mcp/backups/ara-continuity-preflight-20261208T083400Z.db",
+    "sha256": "e7def336339a830557dd44ffba71009d8a9ad6b12e5c286c6349624c31c2e70c",
+    "integrity_check": "ok"
+  },
+  "acceptance_copy": {
+    "initial_sha256": "e7def336339a830557dd44ffba71009d8a9ad6b12e5c286c6349624c31c2e70c",
+    "final_sha256": "7ed5f3691bbd97d771ccf3bc8eb39880939a63be4b7adee85421f1b48c16acb1",
+    "first_import": {
+      "proposed": 15,
+      "imported": 15,
+      "existing": 0
+    },
+    "second_import": {
+      "proposed": 15,
+      "imported": 0,
+      "existing": 15
+    },
+    "link_event_seqs": {
+      "dashboard:byron": 1082,
+      "telegram:7741224318": 1083
+    },
+    "post_import_event_head": {
+      "seq": 1083,
+      "events": 1084,
+      "hash": "1dbc15a5f49189c11ec6a6d08543b858cb9d08ea5392e3212cd22dc2ddb45ae4"
+    },
+    "post_scope_probe_event_head": {
+      "seq": 1084,
+      "events": 1085,
+      "hash": "9dd3c9a72bec15349f1a7f025192a755fcabf66065d8a3dbe2f14e019e114c56"
+    }
+  },
+  "scope_verification": {
+    "canonical_scope": "companion:byron",
+    "linked_session_count": 3,
+    "imported_fact": {
+      "event_seq": 1023,
+      "text_sha256": "fec992cdf823cee2243b8685c0d145e94cf9efea21e947b8507178c50be0047e",
+      "reachable_through_canonical_scope": true
+    },
+    "isolated_acceptance_phrase": {
+      "event_seq": 1084,
+      "text_sha256": "d7c22e26b5ee45870daf4328619d7d7c9ad1b25952f711955ba6637fc5d45628",
+      "found_globally": true,
+      "absent_from_canonical_scope": true
+    },
+    "event_chain_verified": true
+  },
+  "non_sending_service_validation": {
+    "runtime_active": true,
+    "bridge_active": true,
+    "runtime_health_ok": true,
+    "runtime_identity_usable": true,
+    "runtime_event_chain_usable": true,
+    "new_error_journal_entries": 0,
+    "services_restarted": false,
+    "manual_bridge_poller_started": false
+  },
+  "tests": [
+    {
+      "command": "pytest -q ara_mcp/tests ara_mcp/test_tg_fallback.py ara_mcp/test_ara_ops.py ara_mcp/test_ara_presets.py",
+      "result": "151 passed, 42 warnings"
+    },
+    {
+      "command": "pytest -q tests/ara_runtime ara_mcp/tests ara_mcp/test_tg_fallback.py ara_mcp/test_ara_ops.py ara_mcp/test_ara_presets.py",
+      "result": "213 passed, 6 known baseline failures, 42 warnings"
+    }
+  ],
+  "rollback": {
+    "normal": "Restore prior service code and configuration while retaining append-only events.",
+    "emergency_database_restore": "Stop both ara-runtime.service and ara-bridge.service, restore the online backup, verify the chain, then restart runtime followed by bridge."
+  }
+}

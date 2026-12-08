@@ -37,9 +37,28 @@ curl -X POST -H 'content-type: application/json' -d '{"unload_models":true,"free
 
 ## Backup and rollback
 
-Before upgrades, back up `~/.config/ara_mcp/ara.db`, the three `ara_mcp.py`/`ara_bridge.py`/`ara_common.py` sources, and record their SHA-256 hashes. Runtime events are additive in the same SQLite database. To rollback, stop `ara-runtime.service`, restore the timestamped backup, restore the prior three sources, run `systemctl --user daemon-reload`, and restart only `ara-bridge.service` and `ara-mcp.service`. Identity and historical-memory sources do not need restoration because the runtime never writes them.
+Before upgrades, use SQLite's online backup API for `~/.config/ara_mcp/ara.db`; do not copy the live database and WAL files independently. Record the backup SHA-256 and event head, and retain the prior service code/configuration. Runtime events are append-only, so a normal rollback restores the prior code/configuration while retaining events written after deployment.
+
+A database restore is an emergency-only operation. Stop both event writers, `ara-runtime.service` and `ara-bridge.service`, before restoring a timestamped database backup. Verify the restored event chain before restarting the runtime and then the bridge, one at a time. Identity, historical-memory, and sealed Vita history sources remain read-only and do not need restoration.
 
 The acceptance record is at `ara_mcp/evidence/ara-runtime-acceptance.json`. It contains hashes and provenance only—no private excerpts, transcripts, raw media, credentials, or environment values.
+
+## Shared dashboard and Telegram continuity
+
+The canonical conversation scope is `companion:byron`. `dashboard:byron` and `telegram:7741224318` are linked sources; both adapters use the shared conversation service for persona, linked dialogue, recall, routing, and exactly-once persistence. Telegram remains the sole `getUpdates` poller.
+
+The sealed Vita R4 importer is append-only and idempotent:
+
+```bash
+python -m ara_mcp.ara_continuity_import \
+  --root /path/to/sealed-vita-r4 \
+  --database /path/to/acceptance-copy.db \
+  --apply
+```
+
+Run it a second time and require `imported=0` with unchanged link event IDs. Before a live rollout, first repeat the complete procedure on an online-backup copy, verify the event chain, and prove that imported dashboard recall is visible only through the canonical linked scope. Never point an acceptance run at the sealed history root for writes.
+
+Live link/import application and sequential service restarts are intentionally deferred until the shared-continuity, full-perception, and living-presence changes pass final review. During that rollout, verify runtime health and a clean error journal after restarting the runtime, then restart the bridge and confirm it is still the only poller. The non-live acceptance receipt is at `ara_mcp/evidence/ara-continuity-acceptance.json`.
 
 
 ## Photo presets (poses / lingerie / acts / toys)
