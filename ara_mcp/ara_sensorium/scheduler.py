@@ -1,7 +1,22 @@
 """Hard-bounded process scheduling and sealed artifact publication."""
 from __future__ import annotations
 
-import base64, hashlib, json, math, multiprocessing, os, pickle, shutil, signal, stat, threading, time, uuid
+import base64
+import errno
+import hashlib
+import json
+import math
+import multiprocessing
+import os
+import pickle
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import threading
+import time
+import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -13,7 +28,13 @@ MAX_STAGE_NAME = 128
 MAX_IPC_BYTES = 256 * 1024
 # One decode can contain the 16 MiB validated source plus at most 25 bounded
 # 2048px RGB PNGs (~12 MiB each), audio, and compact stage sidecars.
+# Counts exclude the stage root. Depth counts components from that root.
 MAX_ARTIFACT_FILES = 64
+MAX_ARTIFACT_DIRECTORIES = 32
+MAX_ARTIFACT_ENTRIES = 80
+MAX_ARTIFACT_DEPTH = 8
+MAX_ARTIFACT_PATH = 512
+CLEANUP_TIMEOUT_S = 0.15
 MAX_ARTIFACT_FILE_BYTES = 20 * 1024 * 1024
 MAX_ARTIFACT_TOTAL_BYTES = 384 * 1024 * 1024
 
@@ -83,32 +104,155 @@ def _secure_directory(path: Path) -> Path:
 def _dirfd(path: Path) -> int:
     return _open_chain(path)
 
-def _remove_tree(path: Path) -> None:
-    """Remove a parent-owned sealed/private tree without following links."""
-    try: info = path.lstat()
-    except FileNotFoundError: return
-    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
-        path.unlink(missing_ok=True); return
-    for directory, child_dirs, files in os.walk(path, topdown=False, followlinks=False):
-        root = Path(directory)
-        try: os.chmod(root, 0o700, follow_symlinks=False)
-        except FileNotFoundError: continue
-        for name in files:
-            (root / name).unlink(missing_ok=True)
-        for name in child_dirs:
-            child = root / name
+def _remove_quarantined(path: Path) -> None:
+    # Runs only in a time-limited cleanup subprocess. fwalk and rmtree use
+    # directory descriptors and never follow links out of the quarantine.
+    if not stat.S_ISDIR(path.lstat().st_mode):
+        path.unlink()
+        return
+    for _, _, _, directory in os.fwalk(path, follow_symlinks=False):
+        os.fchmod(directory, 0o700)
+    shutil.rmtree(path)
+
+
+def _quarantine(path: Path, private_parent: Path) -> Path | None:
+    name = f".discard-{uuid.uuid4().hex}"
+    source = _dirfd(path.parent)
+    try:
+        destination = _dirfd(private_parent)
+        try:
             try:
-                if child.is_symlink(): child.unlink()
-                else: child.rmdir()
-            except FileNotFoundError: pass
-    try: path.rmdir()
-    except FileNotFoundError: pass
+                os.rename(path.name, name, src_dir_fd=source, dst_dir_fd=destination)
+            except PermissionError:
+                # Moving a sealed directory across parents updates its '..'.
+                # Open its root without following links before making it writable.
+                directory = os.open(path.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=source)
+                try:
+                    os.fchmod(directory, 0o700)
+                    os.rename(path.name, name, src_dir_fd=source, dst_dir_fd=destination)
+                finally:
+                    os.close(directory)
+            except OSError as exc:
+                if exc.errno != errno.EXDEV:
+                    raise
+                # A publication root can itself be a mount point.
+                os.rename(path.name, name, src_dir_fd=source, dst_dir_fd=source)
+                return path.parent / name
+        finally:
+            os.close(destination)
+    except FileNotFoundError:
+        return None
+    finally:
+        os.close(source)
+    return private_parent / name
+
+
+def _discard_trees(paths: Sequence[Path], private_parent: Path, cleanup: list[Path] | None = None) -> None:
+    quarantined = [destination for path in paths if (destination := _quarantine(path, private_parent))]
+    if cleanup is None:
+        _clean_quarantine(quarantined)
+    else:
+        cleanup.extend(quarantined)
+
+
+def _clean_quarantine(quarantined: Sequence[Path]) -> None:
+    if not quarantined:
+        return
+    try:
+        process = subprocess.Popen(
+            [sys.executable, "-I", "-S", __file__, "--discard", *quarantined],
+            stderr=subprocess.DEVNULL,
+        )
+    except OSError:
+        return  # Cleanup is best effort once the original names are gone.
+    try:
+        process.wait(timeout=CLEANUP_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        try:
+            process.wait(timeout=0.025)
+        except subprocess.TimeoutExpired:
+            pass  # The detached names remain quarantined if the kernel delays exit.
+
 
 def _parts(relative: str) -> tuple[str, ...]:
     path = Path(relative)
     if path.is_absolute() or not path.parts or ".." in path.parts or any(p in {"", "."} for p in path.parts):
         raise ValueError("ARTIFACT_PATH_ESCAPES_ROOT")
     return path.parts
+
+def _valid_artifact_path(relative: object) -> bool:
+    if not isinstance(relative, str) or len(relative) > MAX_ARTIFACT_PATH or "\0" in relative:
+        return False
+    try:
+        parts = _parts(relative)
+    except ValueError:
+        return False
+    return len(parts) <= MAX_ARTIFACT_DEPTH and "/".join(parts) == relative
+
+
+@dataclass
+class _Inventory:
+    files: dict[str, int] = field(default_factory=dict)
+    directories: set[str] = field(default_factory=set)
+    total_bytes: int = 0
+
+    def add(self, path: str, depth: int, info: os.stat_result) -> None:
+        if (depth > MAX_ARTIFACT_DEPTH or len(path) > MAX_ARTIFACT_PATH or
+                len(self.files) + len(self.directories) >= MAX_ARTIFACT_ENTRIES):
+            raise ArtifactLimitExceeded("ARTIFACT_LIMIT_EXCEEDED")
+        if path in self.files or path in self.directories:
+            raise UnsafeArtifact("ARTIFACT_SOURCE_CHANGED")
+        if stat.S_ISDIR(info.st_mode):
+            if len(self.directories) >= MAX_ARTIFACT_DIRECTORIES:
+                raise ArtifactLimitExceeded("ARTIFACT_LIMIT_EXCEEDED")
+            self.directories.add(path)
+        elif stat.S_ISREG(info.st_mode):
+            self.total_bytes += info.st_size
+            if (len(self.files) >= MAX_ARTIFACT_FILES or info.st_size > MAX_ARTIFACT_FILE_BYTES
+                    or self.total_bytes > MAX_ARTIFACT_TOTAL_BYTES):
+                raise ArtifactLimitExceeded("ARTIFACT_LIMIT_EXCEEDED")
+            self.files[path] = info.st_size
+        elif stat.S_ISLNK(info.st_mode):
+            raise UnsafeArtifact("ARTIFACT_SYMLINK_REJECTED")
+        else:
+            raise UnsafeArtifact("ARTIFACT_SPECIAL_FILE_REJECTED")
+
+
+def _inventory(root: int, deadline: float | None = None, *, expected_files: set[str] | None = None,
+               expected_dirs: set[str] | None = None, sealed: bool = False) -> _Inventory:
+    inventory = _Inventory()
+
+    def walk(directory: int, prefix: tuple[str, ...]) -> None:
+        ArtifactFence._check_deadline(deadline)
+        if sealed and os.fstat(directory).st_mode & 0o222:
+            raise UnsafeArtifact("ARTIFACT_NOT_SEALED")
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                ArtifactFence._check_deadline(deadline)
+                parts = (*prefix, entry.name)
+                relative = "/".join(parts)
+                info = entry.stat(follow_symlinks=False)
+                inventory.add(relative, len(parts), info)
+                if sealed and info.st_mode & 0o222:
+                    raise UnsafeArtifact("ARTIFACT_NOT_SEALED")
+                if stat.S_ISDIR(info.st_mode):
+                    if expected_dirs is not None and relative not in expected_dirs:
+                        raise UnsafeArtifact("ARTIFACT_MANIFEST_MISMATCH")
+                    child = os.open(entry.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+                    try:
+                        walk(child, parts)
+                    finally:
+                        os.close(child)
+                elif expected_files is not None and relative not in expected_files:
+                    raise UnsafeArtifact("ARTIFACT_MANIFEST_MISMATCH" if sealed else "ARTIFACT_UNREGISTERED_FILE")
+
+    walk(root, ())
+    if ((expected_files is not None and expected_files != inventory.files.keys()) or
+            (expected_dirs is not None and expected_dirs != inventory.directories)):
+        raise UnsafeArtifact("ARTIFACT_MANIFEST_MISMATCH")
+    return inventory
+
 
 class ArtifactFence:
     """Private worker staging and parent-owned no-follow sealed publication."""
@@ -137,7 +281,11 @@ class ArtifactFence:
         return item
     def write_bytes(self, relative: str, data: bytes) -> Path:
         if self._closed: raise LateWriteBlocked(f"LATE_WRITE_BLOCKED:{relative}")
-        parts = _parts(relative); root_fd = _dirfd(self.root); current = root_fd; opened = []
+        parts = _parts(relative)
+        if (len(parts) > MAX_ARTIFACT_DEPTH or len("/".join(parts)) > MAX_ARTIFACT_PATH
+                or len(data) > MAX_ARTIFACT_FILE_BYTES):
+            raise ArtifactLimitExceeded("ARTIFACT_LIMIT_EXCEEDED")
+        root_fd = _dirfd(self.root); current = root_fd; opened = []
         try:
             for part in parts[:-1]:
                 try: os.mkdir(part, mode=0o700, dir_fd=current)
@@ -158,127 +306,149 @@ class ArtifactFence:
             for fd in reversed(opened): os.close(fd)
             os.close(root_fd)
         normalized = "/".join(parts)
-        if normalized not in self._registered: self._registered.append(normalized)
+        self.register_tree(normalized)
         return self.root.joinpath(*parts)
     def write_json(self, relative: str, payload: Any) -> Path:
         return self.write_bytes(relative, json.dumps(payload, sort_keys=True, default=str).encode())
     def register_tree(self, relative: str) -> None:
         """Register direct adapter outputs after rejecting links/special files."""
-        base = self.root.joinpath(*_parts(relative))
-        if not base.exists():
-            return
-        if base.is_file() and not base.is_symlink():
-            normalized = base.relative_to(self.root).as_posix()
-            if normalized not in self._registered: self._registered.append(normalized)
-            return
-        for path in base.rglob("*"):
-            info = path.lstat()
-            if stat.S_ISLNK(info.st_mode):
-                raise UnsafeArtifact("ARTIFACT_SYMLINK_REJECTED")
-            if stat.S_ISDIR(info.st_mode):
-                continue
-            if not stat.S_ISREG(info.st_mode):
-                raise UnsafeArtifact("ARTIFACT_SPECIAL_FILE_REJECTED")
-            normalized = path.relative_to(self.root).as_posix()
-            if normalized not in self._registered:
-                self._registered.append(normalized)
+        path = "/".join(_parts(relative))
+        source = _dirfd(self.root)
+        try:
+            inventory = _inventory(source)
+        finally:
+            os.close(source)
+        registered = set(self._registered)
+        registered.update(name for name in inventory.files if name == path or name.startswith(path + "/"))
+        if len(registered) > MAX_ARTIFACT_FILES:
+            raise ArtifactLimitExceeded("ARTIFACT_LIMIT_EXCEEDED")
+        self._registered = sorted(registered)
     @staticmethod
     def _check_deadline(deadline: float | None) -> None:
         if deadline is not None and time.monotonic() >= deadline:
             raise ArtifactDeadlineExceeded("ARTIFACT_SEAL_DEADLINE")
-    def _scan(self, source: int, prefix: tuple[str, ...], registered: set[str], deadline: float | None,
-              totals: list[int]) -> None:
-        self._check_deadline(deadline)
-        for name in sorted(os.listdir(source)):
-            self._check_deadline(deadline)
-            info = os.stat(name, dir_fd=source, follow_symlinks=False); relative = "/".join((*prefix, name))
-            if stat.S_ISLNK(info.st_mode): raise UnsafeArtifact("ARTIFACT_SYMLINK_REJECTED")
-            if stat.S_ISDIR(info.st_mode):
-                child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=source)
-                try: self._scan(child, (*prefix, name), registered, deadline, totals)
-                finally: os.close(child)
-                continue
-            if not stat.S_ISREG(info.st_mode): raise UnsafeArtifact("ARTIFACT_SPECIAL_FILE_REJECTED")
-            if relative not in registered: raise UnsafeArtifact("ARTIFACT_UNREGISTERED_FILE")
-            totals[0] += 1; totals[1] += info.st_size
-            if (totals[0] > MAX_ARTIFACT_FILES or info.st_size > MAX_ARTIFACT_FILE_BYTES
-                    or totals[1] > MAX_ARTIFACT_TOTAL_BYTES):
-                raise ArtifactLimitExceeded("ARTIFACT_LIMIT_EXCEEDED")
-    def _copy(self, source: int, destination: int, prefix: tuple[str, ...], registered: set[str],
-              hashes: dict[str, str], deadline: float | None = None, probe: Callable[[str], None] | None = None) -> None:
-        self._check_deadline(deadline)
-        for name in sorted(os.listdir(source)):
-            self._check_deadline(deadline)
-            info = os.stat(name, dir_fd=source, follow_symlinks=False); relative = "/".join((*prefix, name))
-            if stat.S_ISLNK(info.st_mode): raise UnsafeArtifact("ARTIFACT_SYMLINK_REJECTED")
-            if stat.S_ISDIR(info.st_mode):
-                os.mkdir(name, mode=0o700, dir_fd=destination)
-                src = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=source)
-                dst = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=destination)
-                try: self._copy(src, dst, (*prefix, name), registered, hashes, deadline, probe); os.fchmod(dst, 0o500)
-                finally: os.close(src); os.close(dst)
-                continue
-            if not stat.S_ISREG(info.st_mode): raise UnsafeArtifact("ARTIFACT_SPECIAL_FILE_REJECTED")
-            if relative not in registered: raise UnsafeArtifact("ARTIFACT_UNREGISTERED_FILE")
-            src = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=source)
-            dst = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o400, dir_fd=destination)
-            digest = hashlib.sha256()
-            try:
-                while True:
-                    self._check_deadline(deadline)
-                    chunk = os.read(src, 1024 * 1024)
-                    if not chunk: break
-                    digest.update(chunk); view = memoryview(chunk)
-                    while view:
-                        self._check_deadline(deadline); view = view[os.write(dst, view):]
-                self._check_deadline(deadline)
-                os.fsync(dst); os.fchmod(dst, 0o400)
-                if probe is not None: probe("fsync")
-                self._check_deadline(deadline)
-            finally: os.close(src); os.close(dst)
-            hashes[relative] = digest.hexdigest()
-    def publish(self, registered: Sequence[str] | None = None, *, deadline: float | None = None,
-                temporary_name: str | None = None, probe: Callable[[str], None] | None = None) -> tuple[Path, ...]:
-        parent = self._parent
-        if parent is None or self._stage_name is None: return self.committed
-        expected = set(registered if registered is not None else self._registered)
-        if len(expected) > MAX_ARTIFACT_FILES or any(not isinstance(item, str) or len(item) > 512 for item in expected):
-            raise ArtifactLimitExceeded("ARTIFACT_LIMIT_EXCEEDED")
-        self._check_deadline(deadline)
-        root_fd = _dirfd(parent.root); source_fd = _dirfd(self.root)
-        temporary = temporary_name or f".publish-{uuid.uuid4().hex}"
-        hashes: dict[str, str] = {}
+    def _copy(self, source: int, destination: int, plan: _Inventory, hashes: dict[str, str],
+              deadline: float | None, probe: Callable[[str], None] | None) -> None:
+        # Pin each planned directory once. Never enumerate a mutable source
+        # again or create a destination entry absent from the bounded plan.
+        sources = {".": source}
+        destinations = {".": destination}
         try:
-            self._scan(source_fd, (), expected, deadline, [0, 0])
-            self._check_deadline(deadline)
-            os.mkdir(temporary, mode=0o700, dir_fd=root_fd)
-            destination = os.open(temporary, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root_fd)
+            for relative in sorted(plan.directories):
+                self._check_deadline(deadline)
+                path = Path(relative)
+                parent = str(path.parent)
+                sources[relative] = os.open(path.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                                            dir_fd=sources[parent])
+                os.mkdir(path.name, mode=0o700, dir_fd=destinations[parent])
+                destinations[relative] = os.open(path.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                                                  dir_fd=destinations[parent])
+            for relative, size in plan.files.items():
+                self._check_deadline(deadline)
+                path = Path(relative)
+                parent = str(path.parent)
+                src = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=sources[parent])
+                with os.fdopen(src, "rb", buffering=0) as reader:
+                    info = os.fstat(src)
+                    if not stat.S_ISREG(info.st_mode) or info.st_size != size:
+                        raise UnsafeArtifact("ARTIFACT_SOURCE_CHANGED")
+                    dst = os.open(path.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                                  0o400, dir_fd=destinations[parent])
+                    digest = hashlib.sha256()
+                    with os.fdopen(dst, "wb") as writer:
+                        remaining = size
+                        while remaining:
+                            self._check_deadline(deadline)
+                            chunk = reader.read(min(1024 * 1024, remaining))
+                            if not chunk:
+                                raise UnsafeArtifact("ARTIFACT_SOURCE_CHANGED")
+                            digest.update(chunk)
+                            writer.write(chunk)
+                            remaining -= len(chunk)
+                        if reader.read(1):
+                            raise UnsafeArtifact("ARTIFACT_SOURCE_CHANGED")
+                        writer.flush()
+                        os.fsync(dst)
+                        os.fchmod(dst, 0o400)
+                        if probe is not None:
+                            probe("fsync")
+                        self._check_deadline(deadline)
+                    hashes[relative] = digest.hexdigest()
+            for relative in plan.directories:
+                os.fchmod(destinations[relative], 0o500)
+        finally:
+            for relative in plan.directories:
+                if relative in sources:
+                    os.close(sources[relative])
+                if relative in destinations:
+                    os.close(destinations[relative])
+
+    def _seal(self, registered: Sequence[str], deadline: float | None, temporary: str,
+              probe: Callable[[str], None] | None) -> tuple[dict[str, str], list[str]]:
+        parent = self._parent
+        if parent is None or self._stage_name is None:
+            raise UnsafeArtifact("ARTIFACT_PARENT_MISSING")
+        if len(registered) > MAX_ARTIFACT_FILES or not all(_valid_artifact_path(path) for path in registered):
+            raise ArtifactLimitExceeded("ARTIFACT_LIMIT_EXCEEDED")
+        expected = set(registered)
+        self._check_deadline(deadline)
+        root_fd = _dirfd(parent.root)
+        try:
+            source_fd = _dirfd(self.root)
             try:
-                self._copy(source_fd, destination, (), expected, hashes, deadline, probe)
-                if set(hashes) != expected: raise UnsafeArtifact("ARTIFACT_REGISTRATION_MISMATCH")
+                plan = _inventory(source_fd, deadline, expected_files=expected)
                 self._check_deadline(deadline)
-                os.fchmod(destination, 0o500); os.fsync(destination)
-                if probe is not None: probe("fsync")
-                self._check_deadline(deadline)
-            finally: os.close(destination)
+                os.mkdir(temporary, mode=0o700, dir_fd=root_fd)
+                destination = os.open(temporary, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root_fd)
+                hashes: dict[str, str] = {}
+                try:
+                    self._copy(source_fd, destination, plan, hashes, deadline, probe)
+                    self._check_deadline(deadline)
+                    os.fchmod(destination, 0o500)
+                    os.fsync(destination)
+                    if probe is not None:
+                        probe("fsync")
+                    self._check_deadline(deadline)
+                finally:
+                    os.close(destination)
+            finally:
+                os.close(source_fd)
             self._check_deadline(deadline)
             os.rename(temporary, self._stage_name, src_dir_fd=root_fd, dst_dir_fd=root_fd)
             try:
-                if probe is not None: probe("rename")
+                if probe is not None:
+                    probe("rename")
                 self._check_deadline(deadline)
-            except ArtifactDeadlineExceeded:
-                _remove_tree(parent.root / self._stage_name)
+            except BaseException:
+                _discard_trees([parent.root / self._stage_name], parent.root.parent)
                 raise
+        finally:
+            os.close(root_fd)
+        return hashes, sorted(plan.directories)
+
+    def publish(self, registered: Sequence[str] | None = None, *, deadline: float | None = None,
+                temporary_name: str | None = None, probe: Callable[[str], None] | None = None) -> tuple[Path, ...]:
+        parent = self._parent
+        if parent is None or self._stage_name is None:
+            return self.committed
+        temporary = temporary_name or f".publish-{uuid.uuid4().hex}"
+        try:
+            hashes, _ = self._seal(registered if registered is not None else self._registered,
+                                   deadline, temporary, probe)
         except BaseException:
-            _remove_tree(parent.root / temporary); raise
-        finally: os.close(source_fd); os.close(root_fd)
-        published = tuple(parent.root / self._stage_name / item for item in sorted(expected))
+            _discard_trees([parent.root / temporary], parent.root.parent)
+            raise
+        target = parent.root / self._stage_name
+        published = tuple(target / item for item in sorted(hashes))
         parent._committed.extend(published)
-        parent._hashes.update({parent.root / self._stage_name / item: digest for item, digest in hashes.items()})
-        self.abort(); return published
-    def abort(self) -> None:
+        parent._hashes.update({target / item: digest for item, digest in hashes.items()})
+        self.abort()
+        return published
+
+    def abort(self, *, cleanup: list[Path] | None = None) -> None:
         self._closed = True
-        if self._parent is not None: shutil.rmtree(self.root, ignore_errors=True)
+        if self._parent is not None:
+            _discard_trees([self.root], self.root.parent, cleanup)
 
 @dataclass(frozen=True)
 class Stage:
@@ -349,6 +519,11 @@ def _send_frame(connection, payload: bytes) -> None:
 def _supervise(fn, staging: str, connection) -> None:
     try:
         os.setsid(); fence = ArtifactFence._worker(Path(staging)); value = fn(CancelToken(), fence)
+        source = _dirfd(fence.root)
+        try:
+            _inventory(source, expected_files=set(fence._registered))
+        finally:
+            os.close(source)
         try:
             payload = _encode_envelope("ok", value, None, None, tuple(fence._registered), time.monotonic())
             if len(payload) > MAX_IPC_BYTES:
@@ -367,13 +542,8 @@ def _publisher_supervise(fence: ArtifactFence, registered: Sequence[str], deadli
                           temporary_name: str, probe: Callable[[str], None] | None, connection) -> None:
     try:
         os.setsid()
-        fence.publish(registered, deadline=deadline, temporary_name=temporary_name, probe=probe)
-        target = fence._parent.root / fence._stage_name
-        manifest = {
-            path.relative_to(target).as_posix(): digest
-            for path, digest in fence._parent._hashes.items()
-            if path.is_relative_to(target)
-        }
+        files, directories = fence._seal(registered, deadline, temporary_name, probe)
+        manifest = {"files": files, "directories": directories}
         payload = _encode_envelope("ok", {"manifest": manifest}, None, None, (), time.monotonic())
         if len(payload) > MAX_IPC_BYTES:
             raise ArtifactLimitExceeded("PUBLISH_MANIFEST_TOO_LARGE")
@@ -387,48 +557,42 @@ def _publisher_supervise(fence: ArtifactFence, registered: Sequence[str], deadli
     finally:
         connection.close()
 
-def _rollback_publication(fence: ArtifactFence, temporary_name: str) -> None:
+def _rollback_publication(fence: ArtifactFence, temporary_name: str, cleanup: list[Path]) -> None:
     parent = fence._parent
     if parent is None or fence._stage_name is None: return
-    _remove_tree(parent.root / temporary_name)
-    _remove_tree(parent.root / fence._stage_name)
-    fence.abort()
+    fence.close()
+    _discard_trees([parent.root / temporary_name, parent.root / fence._stage_name, fence.root],
+                   parent.root.parent, cleanup)
 
-def _verify_publication(fence: ArtifactFence, manifest: Mapping[str, str], deadline: float) -> None:
+
+def _verify_publication(fence: ArtifactFence, manifest: dict, registered: Sequence[str],
+                        deadline: float) -> dict[str, str]:
     parent = fence._parent
-    if parent is None or fence._stage_name is None: raise UnsafeArtifact("ARTIFACT_PARENT_MISSING")
-    if len(manifest) > MAX_ARTIFACT_FILES or any(
-        not isinstance(path, str) or not isinstance(digest, str) or len(digest) != 64
-        or any(character not in "0123456789abcdef" for character in digest)
-        for path, digest in manifest.items()
-    ):
+    if parent is None or fence._stage_name is None:
+        raise UnsafeArtifact("ARTIFACT_PARENT_MISSING")
+    if set(manifest) != {"files", "directories"}:
+        raise UnsafeArtifact("ARTIFACT_MANIFEST_INVALID")
+    files, directories = manifest["files"], manifest["directories"]
+    if (not isinstance(files, dict) or not isinstance(directories, list)
+            or len(files) > MAX_ARTIFACT_FILES or len(directories) > MAX_ARTIFACT_DIRECTORIES
+            or len(files) + len(directories) > MAX_ARTIFACT_ENTRIES):
         raise ArtifactLimitExceeded("ARTIFACT_MANIFEST_INVALID")
-    target = parent.root / fence._stage_name
-    root_fd = _dirfd(target); found: dict[str, int] = {}
-    if os.fstat(root_fd).st_mode & 0o222:
-        os.close(root_fd); raise UnsafeArtifact("ARTIFACT_NOT_SEALED")
-    def walk(directory: int, prefix: tuple[str, ...]) -> None:
-        ArtifactFence._check_deadline(deadline)
-        for name in sorted(os.listdir(directory)):
-            ArtifactFence._check_deadline(deadline)
-            info = os.stat(name, dir_fd=directory, follow_symlinks=False); relative = "/".join((*prefix, name))
-            if stat.S_ISLNK(info.st_mode): raise UnsafeArtifact("ARTIFACT_SYMLINK_REJECTED")
-            if stat.S_ISDIR(info.st_mode):
-                if info.st_mode & 0o222: raise UnsafeArtifact("ARTIFACT_NOT_SEALED")
-                child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
-                try: walk(child, (*prefix, name))
-                finally: os.close(child)
-            elif stat.S_ISREG(info.st_mode):
-                if info.st_mode & 0o222: raise UnsafeArtifact("ARTIFACT_NOT_SEALED")
-                found[relative] = info.st_size
-            else: raise UnsafeArtifact("ARTIFACT_SPECIAL_FILE_REJECTED")
-    try: walk(root_fd, ())
-    finally: os.close(root_fd)
-    if set(found) != set(manifest): raise UnsafeArtifact("ARTIFACT_MANIFEST_MISMATCH")
-    if (len(found) > MAX_ARTIFACT_FILES or any(size > MAX_ARTIFACT_FILE_BYTES for size in found.values())
-            or sum(found.values()) > MAX_ARTIFACT_TOTAL_BYTES):
-        raise ArtifactLimitExceeded("ARTIFACT_LIMIT_EXCEEDED")
+    if not all(_valid_artifact_path(name) for name in [*files, *directories]):
+        raise UnsafeArtifact("ARTIFACT_MANIFEST_INVALID")
+    if any(not isinstance(digest, str) or len(digest) != 64
+           or any(c not in "0123456789abcdef" for c in digest) for digest in files.values()):
+        raise UnsafeArtifact("ARTIFACT_MANIFEST_INVALID")
+    expected_dirs = set(directories)
+    if (len(expected_dirs) != len(directories) or expected_dirs.intersection(files)
+            or set(registered) != files.keys()):
+        raise UnsafeArtifact("ARTIFACT_MANIFEST_MISMATCH")
+    root_fd = _dirfd(parent.root / fence._stage_name)
+    try:
+        _inventory(root_fd, deadline, expected_files=set(files), expected_dirs=expected_dirs, sealed=True)
+    finally:
+        os.close(root_fd)
     ArtifactFence._check_deadline(deadline)
+    return files
 
 def _terminate(process) -> None:
     pid = process.pid
@@ -468,11 +632,13 @@ class StageScheduler:
             except BaseException as exc: raise ValueError("PUBLISHER_PROBE_NOT_SPAWN_SAFE") from exc
         self.publisher_probe = publisher_probe
     def _publish_bounded(self, fence: ArtifactFence, registered: Sequence[str], due: float,
-                         overall_due: float) -> tuple[str, str | None, str | None]:
+                         overall_due: float, cleanup: list[Path]) -> tuple[str, str | None, str | None]:
         parent = fence._parent
         if parent is None or fence._stage_name is None: return "failed", "ArtifactParentMissing", None
         target = parent.root / fence._stage_name
-        if target.exists(): return "failed", "FileExistsError", f"ARTIFACT_STAGE_EXISTS:{fence._stage_name}"
+        if target.exists():
+            fence.abort(cleanup=cleanup)
+            return "failed", "FileExistsError", f"ARTIFACT_STAGE_EXISTS:{fence._stage_name}"
         temporary = f".publish-{uuid.uuid4().hex}"
         receiver, sender = self._context.Pipe(duplex=False)
         publisher = self._context.Process(
@@ -483,7 +649,7 @@ class StageScheduler:
         try:
             publisher.start(); sender.close(); os.set_blocking(receiver.fileno(), False)
         except BaseException as exc:
-            receiver.close(); sender.close(); _rollback_publication(fence, temporary)
+            receiver.close(); sender.close(); _rollback_publication(fence, temporary, cleanup)
             return "failed", "PublisherSpawnFailed", type(exc).__name__
         buffer = bytearray(); expected = None; payload = None; protocol_error = None
         while time.monotonic() < due:
@@ -507,7 +673,7 @@ class StageScheduler:
             time.sleep(0.002)
         _terminate(publisher); receiver.close()
         if time.monotonic() >= due or payload is None:
-            _rollback_publication(fence, temporary)
+            _rollback_publication(fence, temporary, cleanup)
             error = "OVERALL_TIMEOUT" if time.monotonic() >= overall_due else "STAGE_TIMEOUT"
             return "timeout", error, protocol_error
         try:
@@ -524,25 +690,24 @@ class StageScheduler:
             if envelope["status"] != "ok":
                 if envelope["error"] == ArtifactDeadlineExceeded.__name__:
                     raise ArtifactDeadlineExceeded("PUBLISHER_DEADLINE")
-                _rollback_publication(fence, temporary)
+                _rollback_publication(fence, temporary, cleanup)
                 return "failed", str(envelope["error"] or "PublisherFailed"), str(envelope["detail"] or "")[:500]
-            value = _restore_value(envelope["value"])
+            value = envelope["value"]
             if not isinstance(value, dict) or set(value) != {"manifest"} or not isinstance(value["manifest"], dict):
                 raise ValueError("PUBLISH_MANIFEST_SCHEMA")
-            manifest = value["manifest"]
-            _verify_publication(fence, manifest, due)
+            manifest = _verify_publication(fence, value["manifest"], registered, due)
             if time.monotonic() >= due: raise ArtifactDeadlineExceeded("PUBLISH_VERIFY_DEADLINE")
         except ArtifactDeadlineExceeded as exc:
-            _rollback_publication(fence, temporary)
+            _rollback_publication(fence, temporary, cleanup)
             error = "OVERALL_TIMEOUT" if time.monotonic() >= overall_due else "STAGE_TIMEOUT"
             return "timeout", error, str(exc)
         except BaseException as exc:
-            _rollback_publication(fence, temporary)
+            _rollback_publication(fence, temporary, cleanup)
             return "failed", type(exc).__name__, str(exc)[:500]
         published = tuple(target / relative for relative in sorted(manifest))
         parent._committed.extend(published)
         parent._hashes.update({target / relative: digest for relative, digest in manifest.items()})
-        fence.abort()
+        fence.abort(cleanup=cleanup)
         return "ok", None, None
     def run(self, stages: Sequence[Stage], fence: ArtifactFence, *, deadline_s: float | None = None,
             gpu_lease: GpuLease | None = None) -> Mapping[str, StageResult]:
@@ -556,6 +721,7 @@ class StageScheduler:
         results = {s.name: StageResult(s.name, fence=fence.child(s.name)) for s in stages}
         if not stages: return results
         pending = list(stages); active: list[_Active] = []; lease = gpu_lease or GpuLease()
+        cleanup: list[Path] = []
         def read_frame(item: _Active) -> tuple[bytes | None, str | None, bool]:
             eof = False
             while True:
@@ -581,10 +747,10 @@ class StageScheduler:
             if timeout or time.monotonic() >= item.due:
                 result.status = "timeout"
                 result.error = "OVERALL_TIMEOUT" if time.monotonic() >= overall_due else "STAGE_TIMEOUT"
-                result.fence.abort(); return
+                result.fence.abort(cleanup=cleanup); return
             if protocol_error is not None or payload is None:
                 result.status, result.error = "failed", protocol_error or "StageProtocolError"
-                result.fence.abort(); return
+                result.fence.abort(cleanup=cleanup); return
             try:
                 envelope = json.loads(payload)
                 if time.monotonic() >= item.due: raise ArtifactDeadlineExceeded("IPC_DECODE_DEADLINE")
@@ -597,7 +763,8 @@ class StageScheduler:
                     envelope["error"], envelope["detail"], envelope["registered"], envelope["completed"]
                 )
                 if (status not in {"ok", "failed"} or not isinstance(registered, list)
-                        or not all(isinstance(path, str) for path in registered)
+                        or len(registered) > MAX_ARTIFACT_FILES
+                        or not all(_valid_artifact_path(path) for path in registered)
                         or not isinstance(completed, (int, float)) or not math.isfinite(completed)):
                     raise ValueError("STAGE_ENVELOPE_SCHEMA")
                 if time.monotonic() >= item.due:
@@ -605,18 +772,18 @@ class StageScheduler:
             except ArtifactDeadlineExceeded:
                 result.status = "timeout"
                 result.error = "OVERALL_TIMEOUT" if time.monotonic() >= overall_due else "STAGE_TIMEOUT"
-                result.fence.abort(); return
+                result.fence.abort(cleanup=cleanup); return
             except BaseException as exc:
                 result.status, result.error, result.detail = "failed", "StageProtocolError", type(exc).__name__
-                result.fence.abort(); return
+                result.fence.abort(cleanup=cleanup); return
             if completed > item.due or completed > overall_due:
                 result.status = "timeout"
                 result.error = "OVERALL_TIMEOUT" if completed > overall_due else "STAGE_TIMEOUT"
-                result.fence.abort(); return
+                result.fence.abort(cleanup=cleanup); return
             if status != "ok":
-                result.status, result.error, result.detail = "failed", error, detail; result.fence.abort(); return
+                result.status, result.error, result.detail = "failed", error, detail; result.fence.abort(cleanup=cleanup); return
             publication, publish_error, publish_detail = self._publish_bounded(
-                result.fence, registered, item.due, overall_due,
+                result.fence, registered, item.due, overall_due, cleanup,
             )
             if publication == "ok": result.status, result.value = "ok", value
             else: result.status, result.error, result.detail = publication, publish_error, publish_detail
@@ -624,7 +791,7 @@ class StageScheduler:
             if time.monotonic() >= overall_due:
                 for item in list(active): finish(item, timeout=True); active.remove(item)
                 for stage in pending:
-                    result = results[stage.name]; result.status, result.error, result.seconds = "timeout", "OVERALL_TIMEOUT", 0.0; result.fence.abort()
+                    result = results[stage.name]; result.status, result.error, result.seconds = "timeout", "OVERALL_TIMEOUT", 0.0; result.fence.abort(cleanup=cleanup)
                 pending.clear(); break
             progressed = True
             while pending and len(active) < self.max_workers and progressed:
@@ -639,7 +806,7 @@ class StageScheduler:
                     except BaseException as exc:
                         if held: held._release()
                         result.status, result.error, result.detail, result.seconds = "failed", "StageNotSpawnSafe", type(exc).__name__, 0.0
-                        result.fence.abort(); pending.remove(stage); progressed = True; continue
+                        result.fence.abort(cleanup=cleanup); pending.remove(stage); progressed = True; continue
                     parent_conn, child_conn = self._context.Pipe(duplex=False)
                     process = self._context.Process(target=_supervise, args=(stage.fn, str(result.fence.root), child_conn))
                     launched = time.monotonic()
@@ -647,7 +814,7 @@ class StageScheduler:
                     except BaseException as exc:
                         parent_conn.close(); child_conn.close()
                         if held: held._release()
-                        result.status, result.error, result.detail, result.seconds = "failed", "StageSpawnFailed", type(exc).__name__, 0.0; result.fence.abort()
+                        result.status, result.error, result.detail, result.seconds = "failed", "StageSpawnFailed", type(exc).__name__, 0.0; result.fence.abort(cleanup=cleanup)
                     else:
                         child_conn.close(); os.set_blocking(parent_conn.fileno(), False); active.append(_Active(stage, result, process, parent_conn, launched,
                             min(overall_due, launched + float(stage.timeout_s)), held))
@@ -663,4 +830,11 @@ class StageScheduler:
                 elif eof or not item.process.is_alive():
                     finish(item, protocol_error="StageProcessExited"); active.remove(item); handled = True
             if not handled: time.sleep(0.002)
+        # Each rollback has already detached its known names. Allow one
+        # bounded cleanup for the entire batch after processing stage results.
+        _clean_quarantine(cleanup)
         return results
+
+if __name__ == "__main__" and sys.argv[1:2] == ["--discard"]:
+    for argument in sys.argv[2:]:
+        _remove_quarantined(Path(argument))

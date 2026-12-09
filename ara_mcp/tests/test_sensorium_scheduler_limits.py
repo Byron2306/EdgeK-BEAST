@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import os
 import signal
+import sys
 import time
 import wave
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from ara_mcp.ara_sensorium import scheduler as scheduling
 from ara_mcp.ara_sensorium.contracts import DecodedFrame, DecodedMedia, MediaReceipt
@@ -269,3 +271,102 @@ def test_outer_deadline_kills_contained_asr_and_term_resistant_descendant(tmp_pa
         time.sleep(0.01)
     assert not _process_exists(leader)
     assert not _process_exists(child)
+
+
+@dataclass(frozen=True)
+class DirectoryFixture:
+    width: int
+    depth: int
+    files: int = 0
+
+    def __call__(self, token, fence):
+        for index in range(self.width):
+            (fence.root / f"dir-{index}").mkdir()
+        if self.depth:
+            fence.root.joinpath(*(["nested"] * self.depth)).mkdir(parents=True)
+        for index in range(self.files):
+            fence.write_bytes(f"{index}.bin", b"x")
+        return "done"
+
+
+@pytest.mark.parametrize("limit", ["width", "depth", "entries"])
+def test_artifact_structure_limits_reject_before_publication(tmp_path, limit):
+    width, depth, files = {
+        "width": (33, 0, 0), "depth": (0, 9, 0), "entries": (32, 0, 49),
+    }[limit]
+    fence = scheduling.ArtifactFence(tmp_path / "visible")
+    started = time.monotonic()
+    result = scheduling.StageScheduler(deadline_s=1.5).run(
+        [scheduling.Stage("shape", DirectoryFixture(width, depth, files), 2)], fence,
+    )["shape"]
+    assert time.monotonic() - started < 1.9
+    assert (result.status, result.error) == ("failed", "ArtifactLimitExceeded")
+    assert fence.committed == ()
+    assert list(fence.root.iterdir()) == []
+
+
+def test_artifact_structure_just_under_caps_is_published(tmp_path):
+    fence = scheduling.ArtifactFence(tmp_path / "visible")
+    result = scheduling.StageScheduler().run(
+        [scheduling.Stage("shape", DirectoryFixture(24, 7, 48), 3)], fence,
+    )["shape"]
+    assert result.status == "ok"
+    target = fence.root / "shape"
+    assert len(list(target.rglob("*"))) == 79
+    assert len(fence.committed) == 48
+
+
+def test_artifact_structure_manifest_directory_count_mismatch_rolls_back(tmp_path, monkeypatch):
+    decode = scheduling.json.loads
+
+    def drop_directory(payload):
+        envelope = decode(payload)
+        if isinstance(envelope.get("value"), dict) and "manifest" in envelope["value"]:
+            envelope["value"]["manifest"]["directories"] = []
+        return envelope
+
+    monkeypatch.setattr(scheduling.json, "loads", drop_directory)
+    fence = scheduling.ArtifactFence(tmp_path / "visible")
+    result = scheduling.StageScheduler().run(
+        [scheduling.Stage("shape", DirectoryFixture(1, 0, 1), 2)], fence,
+    )["shape"]
+    assert (result.status, result.error) == ("failed", "UnsafeArtifact")
+    assert result.detail == "ARTIFACT_MANIFEST_MISMATCH"
+    assert fence.committed == ()
+    assert list(fence.root.iterdir()) == []
+
+
+def test_artifact_structure_private_abort_returns_without_server_tree_walk(tmp_path, monkeypatch):
+    fence = scheduling.ArtifactFence(tmp_path / "visible")
+    child = fence.child("shape")
+    (child.root / "empty").mkdir()
+    with monkeypatch.context() as patch:
+        def unexpected_walk(*args, **kwargs):
+            pytest.fail("private staging traversed by server during rollback")
+        patch.setattr(os, "scandir", unexpected_walk)
+        started = time.monotonic()
+        child.abort()
+    assert time.monotonic() - started < 0.5
+    assert not child.root.exists()
+    assert fence.committed == ()
+    assert list(fence.root.iterdir()) == []
+
+
+def test_artifact_structure_slow_cleanup_leaves_only_private_quarantine(tmp_path, monkeypatch):
+    fence = scheduling.ArtifactFence(tmp_path / "visible")
+    child = fence.child("shape")
+    for index in range(100):
+        (child.root / f"dir-{index}").mkdir()
+    slow_python = tmp_path / "slow-python"
+    slow_python.write_text("#!/bin/sh\nexec /bin/sleep 2\n", encoding="ascii")
+    slow_python.chmod(0o700)
+    monkeypatch.setattr(sys, "executable", str(slow_python))
+
+    started = time.monotonic()
+    child.abort()
+
+    assert time.monotonic() - started < 0.5
+    assert not child.root.exists()
+    assert fence.committed == ()
+    assert list(fence.root.iterdir()) == []
+    assert len(list(tmp_path.glob(".discard-*"))) == 1
