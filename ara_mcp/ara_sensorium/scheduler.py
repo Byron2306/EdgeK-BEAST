@@ -83,6 +83,27 @@ def _secure_directory(path: Path) -> Path:
 def _dirfd(path: Path) -> int:
     return _open_chain(path)
 
+def _remove_tree(path: Path) -> None:
+    """Remove a parent-owned sealed/private tree without following links."""
+    try: info = path.lstat()
+    except FileNotFoundError: return
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+        path.unlink(missing_ok=True); return
+    for directory, child_dirs, files in os.walk(path, topdown=False, followlinks=False):
+        root = Path(directory)
+        try: os.chmod(root, 0o700, follow_symlinks=False)
+        except FileNotFoundError: continue
+        for name in files:
+            (root / name).unlink(missing_ok=True)
+        for name in child_dirs:
+            child = root / name
+            try:
+                if child.is_symlink(): child.unlink()
+                else: child.rmdir()
+            except FileNotFoundError: pass
+    try: path.rmdir()
+    except FileNotFoundError: pass
+
 def _parts(relative: str) -> tuple[str, ...]:
     path = Path(relative)
     if path.is_absolute() or not path.parts or ".." in path.parts or any(p in {"", "."} for p in path.parts):
@@ -184,7 +205,7 @@ class ArtifactFence:
                     or totals[1] > MAX_ARTIFACT_TOTAL_BYTES):
                 raise ArtifactLimitExceeded("ARTIFACT_LIMIT_EXCEEDED")
     def _copy(self, source: int, destination: int, prefix: tuple[str, ...], registered: set[str],
-              hashes: dict[str, str], deadline: float | None = None) -> None:
+              hashes: dict[str, str], deadline: float | None = None, probe: Callable[[str], None] | None = None) -> None:
         self._check_deadline(deadline)
         for name in sorted(os.listdir(source)):
             self._check_deadline(deadline)
@@ -194,7 +215,7 @@ class ArtifactFence:
                 os.mkdir(name, mode=0o700, dir_fd=destination)
                 src = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=source)
                 dst = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=destination)
-                try: self._copy(src, dst, (*prefix, name), registered, hashes, deadline); os.fchmod(dst, 0o500)
+                try: self._copy(src, dst, (*prefix, name), registered, hashes, deadline, probe); os.fchmod(dst, 0o500)
                 finally: os.close(src); os.close(dst)
                 continue
             if not stat.S_ISREG(info.st_mode): raise UnsafeArtifact("ARTIFACT_SPECIAL_FILE_REJECTED")
@@ -212,16 +233,20 @@ class ArtifactFence:
                         self._check_deadline(deadline); view = view[os.write(dst, view):]
                 self._check_deadline(deadline)
                 os.fsync(dst); os.fchmod(dst, 0o400)
+                if probe is not None: probe("fsync")
+                self._check_deadline(deadline)
             finally: os.close(src); os.close(dst)
             hashes[relative] = digest.hexdigest()
-    def publish(self, registered: Sequence[str] | None = None, *, deadline: float | None = None) -> tuple[Path, ...]:
+    def publish(self, registered: Sequence[str] | None = None, *, deadline: float | None = None,
+                temporary_name: str | None = None, probe: Callable[[str], None] | None = None) -> tuple[Path, ...]:
         parent = self._parent
         if parent is None or self._stage_name is None: return self.committed
         expected = set(registered if registered is not None else self._registered)
         if len(expected) > MAX_ARTIFACT_FILES or any(not isinstance(item, str) or len(item) > 512 for item in expected):
             raise ArtifactLimitExceeded("ARTIFACT_LIMIT_EXCEEDED")
         self._check_deadline(deadline)
-        root_fd = _dirfd(parent.root); source_fd = _dirfd(self.root); temporary = f".publish-{uuid.uuid4().hex}"
+        root_fd = _dirfd(parent.root); source_fd = _dirfd(self.root)
+        temporary = temporary_name or f".publish-{uuid.uuid4().hex}"
         hashes: dict[str, str] = {}
         try:
             self._scan(source_fd, (), expected, deadline, [0, 0])
@@ -229,15 +254,23 @@ class ArtifactFence:
             os.mkdir(temporary, mode=0o700, dir_fd=root_fd)
             destination = os.open(temporary, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root_fd)
             try:
-                self._copy(source_fd, destination, (), expected, hashes, deadline)
+                self._copy(source_fd, destination, (), expected, hashes, deadline, probe)
                 if set(hashes) != expected: raise UnsafeArtifact("ARTIFACT_REGISTRATION_MISMATCH")
                 self._check_deadline(deadline)
                 os.fchmod(destination, 0o500); os.fsync(destination)
+                if probe is not None: probe("fsync")
+                self._check_deadline(deadline)
             finally: os.close(destination)
             self._check_deadline(deadline)
             os.rename(temporary, self._stage_name, src_dir_fd=root_fd, dst_dir_fd=root_fd)
+            try:
+                if probe is not None: probe("rename")
+                self._check_deadline(deadline)
+            except ArtifactDeadlineExceeded:
+                _remove_tree(parent.root / self._stage_name)
+                raise
         except BaseException:
-            shutil.rmtree(parent.root / temporary, ignore_errors=True); raise
+            _remove_tree(parent.root / temporary); raise
         finally: os.close(source_fd); os.close(root_fd)
         published = tuple(parent.root / self._stage_name / item for item in sorted(expected))
         parent._committed.extend(published)
@@ -330,6 +363,73 @@ def _supervise(fn, staging: str, connection) -> None:
         except BaseException: pass
     finally: connection.close()
 
+def _publisher_supervise(fence: ArtifactFence, registered: Sequence[str], deadline: float,
+                          temporary_name: str, probe: Callable[[str], None] | None, connection) -> None:
+    try:
+        os.setsid()
+        fence.publish(registered, deadline=deadline, temporary_name=temporary_name, probe=probe)
+        target = fence._parent.root / fence._stage_name
+        manifest = {
+            path.relative_to(target).as_posix(): digest
+            for path, digest in fence._parent._hashes.items()
+            if path.is_relative_to(target)
+        }
+        payload = _encode_envelope("ok", {"manifest": manifest}, None, None, (), time.monotonic())
+        if len(payload) > MAX_IPC_BYTES:
+            raise ArtifactLimitExceeded("PUBLISH_MANIFEST_TOO_LARGE")
+        _send_frame(connection, payload)
+    except BaseException as exc:
+        try:
+            payload = _encode_envelope("failed", None, type(exc).__name__, str(exc)[:500], (), time.monotonic())
+            _send_frame(connection, payload)
+        except BaseException:
+            pass
+    finally:
+        connection.close()
+
+def _rollback_publication(fence: ArtifactFence, temporary_name: str) -> None:
+    parent = fence._parent
+    if parent is None or fence._stage_name is None: return
+    _remove_tree(parent.root / temporary_name)
+    _remove_tree(parent.root / fence._stage_name)
+    fence.abort()
+
+def _verify_publication(fence: ArtifactFence, manifest: Mapping[str, str], deadline: float) -> None:
+    parent = fence._parent
+    if parent is None or fence._stage_name is None: raise UnsafeArtifact("ARTIFACT_PARENT_MISSING")
+    if len(manifest) > MAX_ARTIFACT_FILES or any(
+        not isinstance(path, str) or not isinstance(digest, str) or len(digest) != 64
+        or any(character not in "0123456789abcdef" for character in digest)
+        for path, digest in manifest.items()
+    ):
+        raise ArtifactLimitExceeded("ARTIFACT_MANIFEST_INVALID")
+    target = parent.root / fence._stage_name
+    root_fd = _dirfd(target); found: dict[str, int] = {}
+    if os.fstat(root_fd).st_mode & 0o222:
+        os.close(root_fd); raise UnsafeArtifact("ARTIFACT_NOT_SEALED")
+    def walk(directory: int, prefix: tuple[str, ...]) -> None:
+        ArtifactFence._check_deadline(deadline)
+        for name in sorted(os.listdir(directory)):
+            ArtifactFence._check_deadline(deadline)
+            info = os.stat(name, dir_fd=directory, follow_symlinks=False); relative = "/".join((*prefix, name))
+            if stat.S_ISLNK(info.st_mode): raise UnsafeArtifact("ARTIFACT_SYMLINK_REJECTED")
+            if stat.S_ISDIR(info.st_mode):
+                if info.st_mode & 0o222: raise UnsafeArtifact("ARTIFACT_NOT_SEALED")
+                child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+                try: walk(child, (*prefix, name))
+                finally: os.close(child)
+            elif stat.S_ISREG(info.st_mode):
+                if info.st_mode & 0o222: raise UnsafeArtifact("ARTIFACT_NOT_SEALED")
+                found[relative] = info.st_size
+            else: raise UnsafeArtifact("ARTIFACT_SPECIAL_FILE_REJECTED")
+    try: walk(root_fd, ())
+    finally: os.close(root_fd)
+    if set(found) != set(manifest): raise UnsafeArtifact("ARTIFACT_MANIFEST_MISMATCH")
+    if (len(found) > MAX_ARTIFACT_FILES or any(size > MAX_ARTIFACT_FILE_BYTES for size in found.values())
+            or sum(found.values()) > MAX_ARTIFACT_TOTAL_BYTES):
+        raise ArtifactLimitExceeded("ARTIFACT_LIMIT_EXCEEDED")
+    ArtifactFence._check_deadline(deadline)
+
 def _terminate(process) -> None:
     pid = process.pid
     if pid is None: return
@@ -358,10 +458,92 @@ class _Active:
 
 class StageScheduler:
     def __init__(self, *, deadline_s: float = DEFAULT_DEADLINE_S, max_workers: int = DEFAULT_MAX_WORKERS,
-                 clock: Callable[[], float] = time.monotonic) -> None:
+                 clock: Callable[[], float] = time.monotonic,
+                 publisher_probe: Callable[[str], None] | None = None) -> None:
         self.deadline_s = _positive(deadline_s, "INVALID_SCHEDULER_DEADLINE")
         self.max_workers = max(1, int(max_workers)); self.clock = clock
         self._context = multiprocessing.get_context("spawn")
+        if publisher_probe is not None:
+            try: pickle.dumps(publisher_probe)
+            except BaseException as exc: raise ValueError("PUBLISHER_PROBE_NOT_SPAWN_SAFE") from exc
+        self.publisher_probe = publisher_probe
+    def _publish_bounded(self, fence: ArtifactFence, registered: Sequence[str], due: float,
+                         overall_due: float) -> tuple[str, str | None, str | None]:
+        parent = fence._parent
+        if parent is None or fence._stage_name is None: return "failed", "ArtifactParentMissing", None
+        target = parent.root / fence._stage_name
+        if target.exists(): return "failed", "FileExistsError", f"ARTIFACT_STAGE_EXISTS:{fence._stage_name}"
+        temporary = f".publish-{uuid.uuid4().hex}"
+        receiver, sender = self._context.Pipe(duplex=False)
+        publisher = self._context.Process(
+            target=_publisher_supervise,
+            args=(fence, tuple(registered), due, temporary, self.publisher_probe, sender),
+            name=f"ara-publisher-{fence._stage_name}",
+        )
+        try:
+            publisher.start(); sender.close(); os.set_blocking(receiver.fileno(), False)
+        except BaseException as exc:
+            receiver.close(); sender.close(); _rollback_publication(fence, temporary)
+            return "failed", "PublisherSpawnFailed", type(exc).__name__
+        buffer = bytearray(); expected = None; payload = None; protocol_error = None
+        while time.monotonic() < due:
+            eof = False
+            while True:
+                try: chunk = os.read(receiver.fileno(), 64 * 1024)
+                except BlockingIOError: break
+                except OSError: eof = True; break
+                if not chunk: eof = True; break
+                buffer.extend(chunk)
+                if expected is None and len(buffer) >= 8:
+                    expected = int.from_bytes(buffer[:8], "big"); del buffer[:8]
+                    if expected > MAX_IPC_BYTES: protocol_error = "PublisherResultTooLarge"; break
+                if expected is not None and len(buffer) >= expected:
+                    if len(buffer) != expected: protocol_error = "PublisherProtocolError"
+                    else: payload = bytes(buffer)
+                    break
+            if payload is not None or protocol_error is not None: break
+            if eof or not publisher.is_alive():
+                protocol_error = "PublisherProcessExited"; break
+            time.sleep(0.002)
+        _terminate(publisher); receiver.close()
+        if time.monotonic() >= due or payload is None:
+            _rollback_publication(fence, temporary)
+            error = "OVERALL_TIMEOUT" if time.monotonic() >= overall_due else "STAGE_TIMEOUT"
+            return "timeout", error, protocol_error
+        try:
+            envelope = json.loads(payload)
+            if time.monotonic() >= due: raise ArtifactDeadlineExceeded("PUBLISH_IPC_DEADLINE")
+            if not isinstance(envelope, dict) or set(envelope) != {
+                "version", "status", "value", "error", "detail", "registered", "completed",
+            } or envelope["version"] != 1:
+                raise ValueError("PUBLISH_ENVELOPE_SCHEMA")
+            completed = envelope["completed"]
+            if not isinstance(completed, (int, float)) or not math.isfinite(completed):
+                raise ValueError("PUBLISH_ENVELOPE_SCHEMA")
+            if completed > due: raise ArtifactDeadlineExceeded("PUBLISH_COMPLETION_DEADLINE")
+            if envelope["status"] != "ok":
+                if envelope["error"] == ArtifactDeadlineExceeded.__name__:
+                    raise ArtifactDeadlineExceeded("PUBLISHER_DEADLINE")
+                _rollback_publication(fence, temporary)
+                return "failed", str(envelope["error"] or "PublisherFailed"), str(envelope["detail"] or "")[:500]
+            value = _restore_value(envelope["value"])
+            if not isinstance(value, dict) or set(value) != {"manifest"} or not isinstance(value["manifest"], dict):
+                raise ValueError("PUBLISH_MANIFEST_SCHEMA")
+            manifest = value["manifest"]
+            _verify_publication(fence, manifest, due)
+            if time.monotonic() >= due: raise ArtifactDeadlineExceeded("PUBLISH_VERIFY_DEADLINE")
+        except ArtifactDeadlineExceeded as exc:
+            _rollback_publication(fence, temporary)
+            error = "OVERALL_TIMEOUT" if time.monotonic() >= overall_due else "STAGE_TIMEOUT"
+            return "timeout", error, str(exc)
+        except BaseException as exc:
+            _rollback_publication(fence, temporary)
+            return "failed", type(exc).__name__, str(exc)[:500]
+        published = tuple(target / relative for relative in sorted(manifest))
+        parent._committed.extend(published)
+        parent._hashes.update({target / relative: digest for relative, digest in manifest.items()})
+        fence.abort()
+        return "ok", None, None
     def run(self, stages: Sequence[Stage], fence: ArtifactFence, *, deadline_s: float | None = None,
             gpu_lease: GpuLease | None = None) -> Mapping[str, StageResult]:
         logical_start = self.clock(); budget = self.deadline_s if deadline_s is None else min(self.deadline_s, max(0., float(deadline_s)))
@@ -433,13 +615,11 @@ class StageScheduler:
                 result.fence.abort(); return
             if status != "ok":
                 result.status, result.error, result.detail = "failed", error, detail; result.fence.abort(); return
-            try: result.fence.publish(registered, deadline=item.due)
-            except ArtifactDeadlineExceeded:
-                result.fence.abort(); result.status = "timeout"
-                result.error = "OVERALL_TIMEOUT" if time.monotonic() >= overall_due else "STAGE_TIMEOUT"
-            except BaseException as exc:
-                result.fence.abort(); result.status, result.error, result.detail = "failed", type(exc).__name__, str(exc)[:500]
-            else: result.status, result.value = "ok", value
+            publication, publish_error, publish_detail = self._publish_bounded(
+                result.fence, registered, item.due, overall_due,
+            )
+            if publication == "ok": result.status, result.value = "ok", value
+            else: result.status, result.error, result.detail = publication, publish_error, publish_detail
         while pending or active:
             if time.monotonic() >= overall_due:
                 for item in list(active): finish(item, timeout=True); active.remove(item)

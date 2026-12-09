@@ -51,6 +51,27 @@ class SmallArtifact:
 
 
 @dataclass(frozen=True)
+class PublisherProbe:
+    operation: str
+    delay_s: float
+    child_pid: Path | None = None
+
+    def __call__(self, operation):
+        if operation != self.operation:
+            return
+        if self.child_pid is not None and not self.child_pid.exists():
+            child = os.fork()
+            if child == 0:
+                signal.signal(signal.SIGTERM, signal.SIG_IGN)
+                self.child_pid.write_text(str(os.getpid()), encoding="ascii")
+                while True:
+                    time.sleep(0.05)
+            while not self.child_pid.exists():
+                time.sleep(0.005)
+        time.sleep(self.delay_s)
+
+
+@dataclass(frozen=True)
 class ArrayDecode:
     def __call__(self, receipt, workdir):
         root = Path(workdir)
@@ -154,22 +175,63 @@ def test_oversized_artifact_is_rejected_before_copy(tmp_path):
     assert fence.committed == ()
 
 
-def test_slow_publication_crossing_overall_deadline_aborts_without_exposure(tmp_path, monkeypatch):
-    original = scheduling.ArtifactFence._copy
-
-    def delayed(self, *args, **kwargs):
-        time.sleep(0.6)
-        return original(self, *args, **kwargs)
-
-    monkeypatch.setattr(scheduling.ArtifactFence, "_copy", delayed)
+def test_delayed_publisher_rename_is_killed_at_deadline_without_exposure(tmp_path):
     fence = scheduling.ArtifactFence(tmp_path / "visible")
-    result = scheduling.StageScheduler(deadline_s=0.45).run(
+    started = time.monotonic()
+    result = scheduling.StageScheduler(
+        deadline_s=0.6, publisher_probe=PublisherProbe("rename", 3.0),
+    ).run(
         [scheduling.Stage("slow_seal", SmallArtifact(), 2)], fence
     )["slow_seal"]
+    elapsed = time.monotonic() - started
     assert result.status == "timeout"
     assert result.error == "OVERALL_TIMEOUT"
+    assert elapsed < 1.2
     assert fence.committed == ()
     assert not (fence.root / "slow_seal").exists()
+
+
+def test_delayed_publisher_fsync_is_killed_at_deadline_without_exposure(tmp_path):
+    fence = scheduling.ArtifactFence(tmp_path / "visible")
+    started = time.monotonic()
+    result = scheduling.StageScheduler(
+        deadline_s=0.6, publisher_probe=PublisherProbe("fsync", 3.0),
+    ).run([scheduling.Stage("slow_fsync", SmallArtifact(), 2)], fence)["slow_fsync"]
+    elapsed = time.monotonic() - started
+    assert result.status == "timeout"
+    assert result.error == "OVERALL_TIMEOUT"
+    assert elapsed < 1.2
+    assert fence.committed == ()
+    assert not (fence.root / "slow_fsync").exists()
+
+
+def test_timed_out_publisher_kills_term_resistant_descendant_and_rolls_back(tmp_path):
+    child_pid = tmp_path / "publisher-child.pid"
+    fence = scheduling.ArtifactFence(tmp_path / "visible")
+    started = time.monotonic()
+    result = scheduling.StageScheduler(
+        deadline_s=0.7, publisher_probe=PublisherProbe("rename", 3.0, child_pid),
+    ).run([scheduling.Stage("resistant", SmallArtifact(), 2)], fence)["resistant"]
+    assert time.monotonic() - started < 1.3
+    assert result.status == "timeout"
+    assert fence.committed == ()
+    assert not (fence.root / "resistant").exists()
+    child = int(child_pid.read_text())
+    for _ in range(100):
+        if not _process_exists(child):
+            break
+        time.sleep(0.01)
+    assert not _process_exists(child)
+
+
+def test_publisher_rename_completed_before_due_is_accepted(tmp_path):
+    fence = scheduling.ArtifactFence(tmp_path / "visible")
+    result = scheduling.StageScheduler(
+        deadline_s=1.5, publisher_probe=PublisherProbe("rename", 0.15),
+    ).run([scheduling.Stage("accepted", SmallArtifact(), 2)], fence)["accepted"]
+    assert result.status == "ok"
+    assert [path.name for path in fence.committed] == ["small.bin"]
+    assert (fence.root / "accepted" / "small.bin").read_bytes() == b"sealed"
 
 
 def test_slow_parent_envelope_decode_is_charged_to_overall_deadline(tmp_path, monkeypatch):
