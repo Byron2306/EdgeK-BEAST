@@ -358,6 +358,34 @@ class HearingPipeline:
                 # well: a callable is not allowed to leave background children.
                 _terminate_group(supervisor, supervisor.pid)
 
+    def _transcribe_contained(
+        self, path: Path, duration_s: float,
+    ) -> tuple[str, tuple[tuple[float, float], ...], Mapping[str, object], str | None]:
+        """Run in the caller's existing session so its outer owner can kill all descendants."""
+
+        previous = signal.getsignal(signal.SIGALRM)
+        try:
+            signal.signal(signal.SIGALRM, _deadline_signal)
+            signal.setitimer(signal.ITIMER_REAL, self.asr_timeout_s)
+            value = self.transcriber(str(path))
+            text, regions, provenance, timing_uncertainty = _normalize_asr_result(value, duration_s)
+            return text, regions, {
+                "status": "completed", "deadline_s": self.asr_timeout_s,
+                "engine": provenance.get(
+                    "engine", getattr(self.transcriber, "__name__", type(self.transcriber).__name__)
+                ),
+                **provenance,
+            }, timing_uncertainty
+        except _ASRDeadlineExceeded:
+            return "", (), {"status": "timeout", "deadline_s": self.asr_timeout_s}, "asr_timeout"
+        except BaseException as exc:
+            return "", (), {
+                "status": "failed", "deadline_s": self.asr_timeout_s, "error": type(exc).__name__,
+            }, "asr_unavailable"
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, previous)
+
     @staticmethod
     def _validated_signal(decoded: DecodedMedia) -> tuple[np.ndarray, int]:
         if not isinstance(decoded, DecodedMedia) or decoded.audio_path is None:
@@ -387,7 +415,7 @@ class HearingPipeline:
             },
         )
 
-    def observe_asr(self, decoded: DecodedMedia) -> AsrAnalysis:
+    def observe_asr(self, decoded: DecodedMedia, *, externally_contained: bool = False) -> AsrAnalysis:
         """Run the killable ASR boundary, safe to call from an executor thread."""
 
         signal, rate = self._validated_signal(decoded)
@@ -399,15 +427,19 @@ class HearingPipeline:
             asr_degradation = None
             timing_uncertainty = None
         else:
-            transcript, speech_regions, asr, timing_uncertainty = self._transcribe(
-                decoded.audio_path, signal.size / rate,
-            )
+            transcribe = self._transcribe_contained if externally_contained else self._transcribe
+            transcript, speech_regions, asr, timing_uncertainty = transcribe(decoded.audio_path, signal.size / rate)
             asr_degradation = asr.get("status") == "timeout" and "asr_timeout" or (
                 "asr_unavailable" if asr.get("status") == "failed" else None
             )
         return AsrAnalysis(
             transcript, speech_regions, asr, asr_degradation, timing_uncertainty,
         )
+
+    def observe_asr_contained(self, decoded: DecodedMedia) -> AsrAnalysis:
+        """ASR mode for an existing killable scheduler session; never detaches."""
+
+        return self.observe_asr(decoded, externally_contained=True)
 
     def fuse(
         self, cpu: CpuAcousticAnalysis, asr: AsrAnalysis,

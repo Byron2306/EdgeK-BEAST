@@ -2,12 +2,12 @@
 from __future__ import annotations
 
 import time
-from dataclasses import asdict, dataclass, is_dataclass, replace
+from dataclasses import asdict, dataclass, is_dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from ara_mcp.ara_conversation import SensoryEvidence
-from .contracts import DecodedMedia, MediaInput
+from .contracts import DecodedMedia, MediaInput, MediaReceipt
 from .hearing import AsrAnalysis
 from .scheduler import ArtifactFence, GpuLease, Stage, StageResult, StageScheduler
 
@@ -23,6 +23,30 @@ class PerceptionResult:
     timings: Mapping[str, float]
     artifacts: tuple[Path, ...]
 
+@dataclass(frozen=True)
+class _DecodedDescriptor:
+    kind: str
+    duration_s: float
+    audio: str | None
+    frames: tuple[tuple[float, str], ...]
+
+@dataclass(frozen=True)
+class _DecodedSource:
+    descriptor: _DecodedDescriptor
+    root: Path
+    receipt: Any
+    def load(self) -> DecodedMedia:
+        import numpy as np
+        from PIL import Image
+        from .contracts import DecodedFrame
+        audio = self.root / self.descriptor.audio if self.descriptor.audio else None
+        frames = []
+        for timestamp, relative in self.descriptor.frames:
+            with Image.open(self.root / relative) as image:
+                image.load(); rgb = np.ascontiguousarray(np.asarray(image.convert("RGB"), dtype=np.uint8))
+            frames.append(DecodedFrame(timestamp, rgb))
+        return DecodedMedia(self.descriptor.kind, self.descriptor.duration_s, audio, tuple(frames), self.receipt)
+
 def _compact(value: Any) -> Any:
     if hasattr(value, "to_compact"): return value.to_compact()
     if is_dataclass(value): return asdict(value)
@@ -34,30 +58,44 @@ class _Validate:
     def __call__(self, token, fence):
         value = self.validate(self.media)
         fence.write_json("validation.json", value.compact())
-        return value
+        return dict(value.compact())
 
 @dataclass(frozen=True)
 class _Decode:
     decode: Callable; receipt: Any
     def __call__(self, token, fence):
+        from PIL import Image
         value = self.decode(self.receipt, fence.root / "work")
+        audio = None
+        if value.audio_path is not None:
+            try: audio = Path(value.audio_path).relative_to(fence.root).as_posix()
+            except ValueError: raise ValueError("DECODE_ARTIFACT_PATH") from None
+        frames = []
+        for index, frame in enumerate(value.frames):
+            relative = f"work/frame-{index:02d}.png"
+            target = fence.root / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            Image.fromarray(frame.rgb, "RGB").save(target, format="PNG", optimize=True)
+            frames.append((frame.timestamp_s, relative))
         fence.register_tree("work")
         fence.write_json("decode.json", {"kind": value.kind, "duration_s": value.duration_s,
                                           "frame_count": len(value.frames), "has_audio": value.audio_path is not None})
-        return value
+        return _DecodedDescriptor(value.kind, value.duration_s, audio, tuple(frames))
 
 @dataclass(frozen=True)
 class _HearingCpu:
-    hearing: Any; decoded: DecodedMedia
+    hearing: Any; decoded: _DecodedSource
     def __call__(self, token, fence):
-        value = self.hearing.observe_cpu(self.decoded, fence.root / "work" / "hearing")
+        value = self.hearing.observe_cpu(self.decoded.load(), fence.root / "work" / "hearing")
         fence.register_tree("work"); fence.write_json("hearing_cpu.json", _compact(value)); return value
 
 @dataclass(frozen=True)
 class _HearingAsr:
-    hearing: Any; decoded: DecodedMedia
+    hearing: Any; decoded: _DecodedSource
     def __call__(self, token, fence):
-        value = self.hearing.observe_asr(self.decoded)
+        loaded = self.decoded.load()
+        contained = getattr(self.hearing, "observe_asr_contained", None)
+        value = contained(loaded) if contained is not None else self.hearing.observe_asr(loaded)
         fence.write_json("hearing_asr.json", _compact(value)); return value
 
 @dataclass(frozen=True)
@@ -77,20 +115,21 @@ class _AdapterRef:
 
 @dataclass(frozen=True)
 class _Select:
-    events: Any; decoded: DecodedMedia
+    events: Any; decoded: _DecodedSource
     def __call__(self, token, fence):
         from .sight import _select_indices
-        value = _select_indices(self.decoded.frames, self.events.scores(self.decoded.frames))
+        decoded = self.decoded.load()
+        value = _select_indices(decoded.frames, self.events.scores(decoded.frames))
         fence.write_json("sight_selection.json", {"indices": value}); return value
 
 @dataclass(frozen=True)
 class _VisualAdapter:
-    name: str; adapter: _AdapterRef; decoded: DecodedMedia; indices: tuple[int, ...]; timestamp: bool = False
+    name: str; adapter: _AdapterRef; decoded: _DecodedSource; indices: tuple[int, ...]; timestamp: bool = False
     def __call__(self, token, fence):
         from .sight import _is_blank
-        adapter = self.adapter.resolve(); values = []
+        adapter = self.adapter.resolve(); values = []; decoded = self.decoded.load()
         for index in self.indices:
-            frame = self.decoded.frames[index]
+            frame = decoded.frames[index]
             if _is_blank(frame.rgb): continue
             value = adapter.observe(frame.rgb, frame.timestamp_s) if self.timestamp else adapter.observe(frame.rgb)
             values.append((index, value))
@@ -104,15 +143,16 @@ class _ReplayAdapter:
 
 @dataclass(frozen=True)
 class _FuseSight:
-    decoded: DecodedMedia; semantic: tuple; depth: tuple; attention: tuple
+    decoded: _DecodedSource; semantic: tuple; depth: tuple; attention: tuple
     events: Any; provenance: Mapping[str, Mapping[str, object]]
     def __call__(self, token, fence):
         from .sight import SightPipeline
+        decoded = self.decoded.load()
         def replay(values, key):
-            return _ReplayAdapter({id(self.decoded.frames[index].rgb): value for index, value in values}, self.provenance[key])
+            return _ReplayAdapter({id(decoded.frames[index].rgb): value for index, value in values}, self.provenance[key])
         pipeline = SightPipeline(semantic=replay(self.semantic, "semantic"), depth=replay(self.depth, "depth"),
                                 attention=replay(self.attention, "attention"), events=self.events)
-        value = pipeline.observe(self.decoded, fence.root / "work" / "sight")
+        value = pipeline.observe(decoded, fence.root / "work" / "sight")
         fence.register_tree("work"); fence.write_json("sight_fusion.json", value.to_compact()); return value
 
 class FullPerceptionPipeline:
@@ -148,28 +188,26 @@ class FullPerceptionPipeline:
                 "media_validation_timeout" if validation.status == "timeout" else "media_validation_failed")
             labels = (label, "perception_overall_timeout") if validation.error == "OVERALL_TIMEOUT" else (label,)
             return PerceptionResult(SensoryEvidence(), labels, timings, fence.committed)
-        receipt = validation.value
+        receipt = MediaReceipt(**validation.value, _data=media.data)
         decode_result = batch([Stage("media_decode", _Decode(self.decode, receipt), remaining())])["media_decode"]
         if decode_result.status != "ok":
             label = "media_decode_timeout" if decode_result.status == "timeout" else f"media_decode_failed:{decode_result.detail or decode_result.error}"
             labels = (label, "perception_overall_timeout") if decode_result.error == "OVERALL_TIMEOUT" else (label,)
             return PerceptionResult(SensoryEvidence(media=(receipt.compact(),)), labels, timings, fence.committed)
-        decoded = decode_result.value
-        if decoded.audio_path is not None:
-            relative = Path(decoded.audio_path).relative_to(decode_result.fence.root)
-            decoded = replace(decoded, audio_path=fence.root / "media_decode" / relative)
+        descriptor = decode_result.value
+        decoded = _DecodedSource(descriptor, fence.root / "media_decode", receipt)
 
         stages = []
-        if decoded.audio_path is not None:
+        if descriptor.audio is not None:
             stages += [Stage("hearing_cpu", _HearingCpu(self.hearing, decoded), self.stage_timeouts["hearing_cpu"]),
                        Stage("hearing_asr", _HearingAsr(self.hearing, decoded), self.stage_timeouts["hearing_asr"])]
-        staged_sight = bool(decoded.frames) and all(hasattr(self.sight, item) for item in ("semantic", "depth", "attention", "events"))
+        staged_sight = bool(descriptor.frames) and all(hasattr(self.sight, item) for item in ("semantic", "depth", "attention", "events"))
         if staged_sight:
             stages.append(Stage("sight_selection", _Select(self.sight.events, decoded), self.stage_timeouts["sight_attention"]))
         results = batch(stages)
         if staged_sight and results["sight_selection"].status == "ok":
             indices = results["sight_selection"].value
-            semantic_timeout = self.stage_timeouts["sight_video_semantic" if decoded.kind == "video" else "sight_still_semantic"]
+            semantic_timeout = self.stage_timeouts["sight_video_semantic" if descriptor.kind == "video" else "sight_still_semantic"]
             visual = batch([
                 Stage("sight_semantic", _VisualAdapter("sight_semantic", _AdapterRef.make(self.sight.semantic), decoded, indices, True), semantic_timeout, True),
                 Stage("sight_depth", _VisualAdapter("sight_depth", _AdapterRef.make(self.sight.depth), decoded, indices), self.stage_timeouts["sight_depth"], True),
