@@ -240,6 +240,7 @@ class ConversationService:
         remember_status: Callable[..., TurnWriteStatus] | None = None,
         remember_resolution_timeout: float = 30.0,
         local_resolution_timeout: float = 30.0,
+        capabilities: Callable[[], str | None] | None = None,
     ):
         if not math.isfinite(local_resolution_timeout) or local_resolution_timeout <= 0:
             raise ValueError("INVALID_LOCAL_RESOLUTION_TIMEOUT")
@@ -260,7 +261,19 @@ class ConversationService:
         self.style_path = style_path
         self.notes = notes
         self.clock = clock
+        self.capabilities = capabilities
 
+
+    def _capability_text(self) -> str | None:
+        """Grounded self-knowledge for the persona; never lets a broken provider break the turn."""
+        if self.capabilities is None:
+            return None
+        try:
+            text = self.capabilities()
+        except Exception:
+            from .ara_capabilities import capability_prompt
+            return capability_prompt(None)
+        return text if isinstance(text, str) and text.strip() else None
     def respond(self, request: ConversationRequest) -> ConversationResult:
         if not all(isinstance(value, str) and value.strip() for value in (
             request.request_id, request.scope_session, request.channel_session,
@@ -299,7 +312,8 @@ class ConversationService:
             raise ValueError("EMPTY_TURN")
         recent = self._dialogue(scope)
         recalled, memory_refs, degraded = self._recall(request, recent)
-        persona = build_persona(self.style_path, self.notes(), recalled, self.clock())
+        persona = build_persona(self.style_path, self.notes(), recalled, self.clock(),
+                                capabilities=self._capability_text())
         if request.want_voice:
             persona = f"{persona}\n\n{SPOKEN_REPLY_RULE}"
 

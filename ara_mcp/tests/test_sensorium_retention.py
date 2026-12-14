@@ -86,7 +86,7 @@ def test_concurrent_begin_has_one_winner_and_an_atomic_manifest(store):
     manifest = json.loads((turn.root / "manifest.json").read_text())
     assert manifest["request_id"] == "shared"
     assert manifest["files"] is None
-    assert store.cleanup(CUTOFF).deleted == ()
+    assert store.cleanup(CUTOFF).deleted == ("shared",)
 
 
 @pytest.mark.parametrize("request_id", ["../escape", "x/child", ".", ".hidden", "/root"])
@@ -245,6 +245,100 @@ def test_manifest_records_only_successfully_sealed_files(store):
     assert manifest["files"] == {"perception/hearing_cpu/nested/feature.bin": FEATURE}
     assert len(manifest_hash) == 64
     assert manifest_hash == turn.record(result)
+
+
+def test_manifest_rejects_empty_directory_added_after_publication(store):
+    turn = store.begin("unregistered")
+    result = _published(turn)
+    stage = result.artifacts[0].parents[1]
+    stage.chmod(0o700)
+    extra = stage / "extra"
+    extra.mkdir(mode=0o500)
+    stage.chmod(0o500)
+
+    with pytest.raises(artifacts.UnsafeArtifactStore, match="ARTIFACT_UNREGISTERED_DIRECTORY"):
+        turn.record(result)
+    assert json.loads((turn.root / "manifest.json").read_text())["files"] is None
+
+
+def test_manifest_records_a_successful_empty_stage(store):
+    turn = store.begin("empty-stage")
+    fence = ArtifactFence(turn.root / "perception")
+    fence.child("empty").publish()
+    result = PerceptionResult(SensoryEvidence(), (), {}, (), _fence=fence)
+
+    turn.record(result)
+
+    manifest = json.loads((turn.root / "manifest.json").read_text())
+    assert manifest["files"] == {}
+    assert manifest["directories"] == ["perception/empty"]
+    assert store.cleanup(CUTOFF).deleted == ("empty-stage",)
+
+
+@pytest.mark.parametrize("recorded", [False, True], ids=["crash", "completed"])
+def test_cleanup_expires_scheduler_residue_at_seven_days(store, recorded):
+    turn = store.begin("residue")
+    result = _published(turn)
+    if recorded:
+        turn.record(result)
+    staging = result._fence.child("sight_semantic")
+    staging.write_bytes("partial.json", b"worker staging")
+    for parent, name in ((turn.root, ".discard-" + "1" * 32),
+                         (result._fence.root, ".discard-" + "2" * 32),
+                         (result._fence.root, ".publish-" + "3" * 32)):
+        residue = parent / name
+        residue.mkdir()
+        (residue / "partial.bin").write_bytes(b"time-limited cleanup residue")
+
+    assert store.cleanup(CUTOFF - timedelta(microseconds=1)).deleted == ()
+    assert store.cleanup(CUTOFF).deleted == ("residue",)
+    assert not turn.root.exists()
+
+
+def test_cleanup_preserves_pinned_bytes_in_a_crashed_turn(store):
+    turn = store.begin("crashed")
+    discarded = turn.root / (".discard-" + "d" * 32)
+    discarded.mkdir()
+    raw = discarded / "input.bin"
+    raw.write_bytes(b"private upload")
+    store.events.pin_media(hashlib.sha256(b"private upload").hexdigest())
+
+    assert store.cleanup(CUTOFF).pinned == ("crashed",)
+    assert raw.read_bytes() == b"private upload"
+
+
+def test_cleanup_preserves_pin_from_validation_receipt_before_registration(store):
+    turn = store.begin("validated")
+    fence = ArtifactFence(turn.root / "perception")
+    worker = fence.child("media_validation")
+    source_hash = "a" * 64
+    worker.write_json("validation.json", {"sha256": source_hash})
+    worker.publish()
+    store.events.pin_media(source_hash)
+
+    assert store.cleanup(CUTOFF).pinned == ("validated",)
+    assert (turn.root / "perception/media_validation/validation.json").is_file()
+
+
+def test_cleanup_preserves_pin_from_recorded_manifest_digest(store):
+    turn = store.begin("manifest-pin")
+    store.events.pin_media(turn.record(_published(turn)))
+
+    assert store.cleanup(CUTOFF).pinned == ("manifest-pin",)
+    assert turn.root.is_dir()
+
+
+def test_cleanup_refuses_symlink_in_scheduler_residue(tmp_path, store):
+    turn = store.begin("unsafe-residue")
+    discarded = turn.root / (".discard-" + "d" * 32)
+    discarded.mkdir()
+    outside = tmp_path / "sentinel"
+    outside.write_bytes(b"untouched")
+    (discarded / "linked").symlink_to(outside)
+
+    assert store.cleanup(CUTOFF).refused == ("unsafe-residue",)
+    assert outside.read_bytes() == b"untouched"
+    assert discarded.is_dir()
 
 
 def test_manifest_rejects_artifacts_from_another_turn(store):

@@ -37,6 +37,8 @@ RETENTION = timedelta(days=7)
 _MANIFEST = "manifest.json"
 _MAX_MANIFEST_BYTES = 2 * 1024 * 1024
 _MAX_STAGES = 16
+_MAX_RESIDUES = _MAX_STAGES * 3
+_MAX_RECEIPT_BYTES = 16 * 1024
 _REQUEST_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _GENERATION = re.compile(r"[0-9a-f]{32}")
@@ -164,15 +166,20 @@ def _write_manifest(directory: int, manifest: dict) -> None:
             pass
 
 
+def _read_json_entry(directory: int, name: str, mount: str, info: os.stat_result, limit: int) -> object:
+    _regular(info, limit)
+    with _open_entry(directory, name, mount, info, directory=False) as fd:
+        with os.fdopen(os.dup(fd), "rb") as file:
+            data = file.read(limit + 1)
+        if _signature(os.fstat(fd)) != _signature(info):
+            raise UnsafeArtifactStore("ARTIFACT_FILE_CHANGED")
+    _require_entry(directory, name, info, file=True)
+    return json.loads(data)
+
+
 def _read_manifest(directory: int, mount: str, request_id: str) -> tuple[dict, os.stat_result]:
     info = _entry(directory, _MANIFEST)
-    _regular(info, _MAX_MANIFEST_BYTES)
-    with _open_entry(directory, _MANIFEST, mount, info, directory=False) as fd:
-        with os.fdopen(os.dup(fd), "rb") as file:
-            manifest = json.loads(file.read(_MAX_MANIFEST_BYTES + 1))
-        if _signature(os.fstat(fd)) != _signature(info):
-            raise UnsafeArtifactStore("ARTIFACT_MANIFEST_CHANGED")
-    _require_entry(directory, _MANIFEST, info, file=True)
+    manifest = _read_json_entry(directory, _MANIFEST, mount, info, _MAX_MANIFEST_BYTES)
     if (not isinstance(manifest, dict)
             or manifest.keys() != {
                 "version", "request_id", "generation", "created_at", "files", "directories", "media_sha256",
@@ -199,7 +206,7 @@ def _stage_path(relative: str, *, directory: bool = False) -> tuple[str, str]:
     return stage, path
 
 
-def _stages(files: dict, directories: list | None) -> dict[str, tuple[dict[str, str], set[str]]]:
+def _stages(files: dict, directories: list) -> dict[str, tuple[dict[str, str], set[str]]]:
     if not isinstance(files, dict) or len(files) > _MAX_STAGES * MAX_ARTIFACT_FILES:
         raise UnsafeArtifactStore("ARTIFACT_MANIFEST_INVALID")
     stages: dict[str, tuple[dict[str, str], set[str]]] = {}
@@ -208,20 +215,19 @@ def _stages(files: dict, directories: list | None) -> dict[str, tuple[dict[str, 
         if not _digest(sha256):
             raise UnsafeArtifactStore("ARTIFACT_MANIFEST_INVALID")
         stages.setdefault(stage, ({}, set()))[0][name] = sha256
-    if directories is not None:
-        if (not isinstance(directories, list)
-                or len(directories) > _MAX_STAGES * (MAX_ARTIFACT_DIRECTORIES + 1)):
+    if not isinstance(directories, list) or len(directories) > _MAX_STAGES * (MAX_ARTIFACT_DIRECTORIES + 1):
+        raise UnsafeArtifactStore("ARTIFACT_MANIFEST_INVALID")
+    for relative in directories:
+        stage, name = _stage_path(relative, directory=True)
+        stage_dirs = stages.setdefault(stage, ({}, set()))[1]
+        if name in stage_dirs:
             raise UnsafeArtifactStore("ARTIFACT_MANIFEST_INVALID")
-        for relative in directories:
-            stage, name = _stage_path(relative, directory=True)
-            if stage not in stages or name in stages[stage][1]:
-                raise UnsafeArtifactStore("ARTIFACT_MANIFEST_INVALID")
-            stages[stage][1].add(name)
+        stage_dirs.add(name)
     if len(stages) > _MAX_STAGES:
         raise UnsafeArtifactStore("ARTIFACT_MANIFEST_INVALID")
     for stage_files, stage_dirs in stages.values():
         if (len(stage_files) > MAX_ARTIFACT_FILES or len(stage_dirs) > MAX_ARTIFACT_DIRECTORIES + 1
-                or (directories is not None and "" not in stage_dirs)):
+                or "" not in stage_dirs):
             raise UnsafeArtifactStore("ARTIFACT_MANIFEST_INVALID")
     return stages
 
@@ -244,7 +250,7 @@ def _hash_file(parent: int, name: str, mount: str, info: os.stat_result) -> str:
 
 
 def _sealed_stage(parent: int, stage: str, mount: str, expected: dict[str, str],
-                  directories: set[str] | None) -> tuple[_Node, set[str]]:
+                  directories: set[str]) -> _Node:
     inventory = _Inventory()
 
     def inspect(parent_fd: int, name: str, prefix: str, info: os.stat_result, depth: int) -> _Node:
@@ -260,7 +266,7 @@ def _sealed_stage(parent: int, stage: str, mount: str, expected: dict[str, str],
                     if child_info.st_mode & 0o222:
                         raise UnsafeArtifactStore("ARTIFACT_NOT_SEALED")
                     if stat.S_ISDIR(child_info.st_mode):
-                        if directories is not None and child not in directories:
+                        if child not in directories:
                             raise UnsafeArtifactStore("ARTIFACT_UNREGISTERED_DIRECTORY")
                         children[entry.name] = inspect(directory, entry.name, child, child_info, depth + 1)
                     else:
@@ -271,10 +277,9 @@ def _sealed_stage(parent: int, stage: str, mount: str, expected: dict[str, str],
         return _Node(info, children)
 
     node = inspect(parent, stage, "", _entry(parent, stage), 0)
-    found = inventory.directories | {""}
-    if inventory.files.keys() != expected.keys() or (directories is not None and directories != found):
+    if inventory.files.keys() != expected.keys() or directories != inventory.directories | {""}:
         raise UnsafeArtifactStore("ARTIFACT_TREE_MISMATCH")
-    return node, found
+    return node
 
 
 def _exact_names(directory: int, expected: dict) -> None:
@@ -286,6 +291,63 @@ def _exact_names(directory: int, expected: dict) -> None:
             remaining.remove(entry.name)
     if remaining:
         raise UnsafeArtifactStore("ARTIFACT_TREE_CHANGED")
+
+
+def _extra_entries(directory: int, required: set[str]) -> dict[str, os.stat_result]:
+    extras = {}
+    remaining = set(required)
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            if entry.name in remaining:
+                remaining.remove(entry.name)
+                continue
+            if len(extras) >= _MAX_RESIDUES:
+                raise ArtifactLimitExceeded("ARTIFACT_RESIDUE_LIMIT_EXCEEDED")
+            extras[entry.name] = entry.stat(follow_symlinks=False)
+    if remaining:
+        raise UnsafeArtifactStore("ARTIFACT_TREE_CHANGED")
+    return extras
+
+
+def _residue_name(name: str, *, perception: bool) -> bool:
+    prefix, _, suffix = name.rpartition("-")
+    if not prefix.startswith(".") or not _GENERATION.fullmatch(suffix):
+        return False
+    # The scheduler stages beside perception and publishes within it. Quarantine
+    # normally goes beside perception but can remain inside it across mounts.
+    return prefix == ".discard" or (prefix == ".publish" if perception else _valid_name(prefix[1:]))
+
+
+def _residue_stage(parent: int, name: str, mount: str, info: os.stat_result, hashes: set[str]) -> _Node:
+    inventory = _Inventory()
+
+    def inspect(parent_fd: int, name: str, prefix: str, info: os.stat_result, depth: int) -> _Node:
+        children = {}
+        with _open_entry(parent_fd, name, mount, info, directory=True) as directory:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    child = f"{prefix}/{entry.name}" if prefix else entry.name
+                    child_info = entry.stat(follow_symlinks=False)
+                    inventory.add(child, depth + 1, child_info)
+                    if stat.S_ISDIR(child_info.st_mode):
+                        children[entry.name] = inspect(directory, entry.name, child, child_info, depth + 1)
+                    else:
+                        hashes.add(_hash_file(directory, entry.name, mount, child_info))
+                        children[entry.name] = _Node(child_info)
+            # A completed validation may be the only durable place the source
+            # digest exists when a crash prevents final manifest registration.
+            receipt = children.get("validation.json")
+            if depth == 0 and receipt and receipt.children is None and receipt.info.st_size <= _MAX_RECEIPT_BYTES:
+                try:
+                    fields = _read_json_entry(directory, "validation.json", mount, receipt.info, _MAX_RECEIPT_BYTES)
+                except (json.JSONDecodeError, UnicodeError, RecursionError):
+                    fields = None
+                if isinstance(fields, dict) and _digest(fields.get("sha256")):
+                    hashes.add(fields["sha256"])
+        _require_entry(parent_fd, name, info)
+        return _Node(info, children)
+
+    return inspect(parent, name, "", info, 0)
 
 
 def _walk_plan(parent: int, name: str, node: _Node, mount: str, attached: Callable[[], None], *,
@@ -324,15 +386,16 @@ class TurnArtifacts:
 
     def record(self, result: PerceptionResult) -> str:
         """Atomically retain sealed output and return a path-free manifest digest."""
-        files = {}
+        files, folders = {}, []
         fence = result._fence
         if fence is not None:
             if fence.root != self.root / "perception" or set(result.artifacts) != fence.hashes.keys():
                 raise UnsafeArtifactStore("ARTIFACTS_FROM_ANOTHER_TURN")
             files = {path.relative_to(self.root).as_posix(): digest for path, digest in fence.hashes.items()}
+            folders = sorted(path.relative_to(self.root).as_posix() for path in fence.directories)
         elif result.artifacts or result.evidence.media:
             raise UnsafeArtifactStore("ARTIFACT_SEAL_REQUIRED")
-        stages = _stages(files, None)
+        stages = _stages(files, folders)
         source = result.evidence.media[0].get("sha256") if result.evidence.media else None
         if source is not None and not _digest(source):
             raise UnsafeArtifactStore("ARTIFACT_MEDIA_HASH_INVALID")
@@ -345,16 +408,13 @@ class TurnArtifacts:
                 manifest, manifest_info = _read_manifest(directory, mount, self.request_id)
                 if manifest["generation"] != self._generation:
                     raise UnsafeArtifactStore("ARTIFACT_REQUEST_CHANGED")
-                folders = []
                 if stages:
                     perception_info = _entry(directory, "perception")
                     with _open_entry(directory, "perception", mount, perception_info, directory=True) as perception:
-                        for stage, (expected, _) in stages.items():
-                            _, names = _sealed_stage(perception, stage, mount, expected, None)
-                            prefix = f"perception/{stage}"
-                            folders.extend(f"{prefix}/{name}" if name else prefix for name in names)
+                        for stage, (expected, directories) in stages.items():
+                            _sealed_stage(perception, stage, mount, expected, directories)
                     _require_entry(directory, "perception", perception_info)
-                payload = {"files": files, "directories": sorted(folders), "media_sha256": source}
+                payload = {"files": files, "directories": folders, "media_sha256": source}
                 if manifest["files"] is None:
                     self._store._require_root(root)
                     _require_entry(root, self.request_id, info)
@@ -448,14 +508,22 @@ class ArtifactStore:
         info = _entry(root, request_id)
         with _open_entry(root, request_id, mount, info, directory=True) as directory:
             manifest, manifest_info = _read_manifest(directory, mount, request_id)
-            if manifest["files"] is None or _utc(datetime.fromisoformat(manifest["created_at"])) > cutoff:
+            if _utc(datetime.fromisoformat(manifest["created_at"])) > cutoff:
                 return None
-            if manifest["directories"] is None:
-                raise UnsafeArtifactStore("ARTIFACT_MANIFEST_INVALID")
-            stages = _stages(manifest["files"], manifest["directories"])
+            incomplete = manifest["files"] is None
+            hashes: set[str] = set()
+            if incomplete:
+                if manifest["directories"] != [] or manifest["media_sha256"] is not None:
+                    raise UnsafeArtifactStore("ARTIFACT_MANIFEST_INVALID")
+                stages = {}
+            else:
+                stages = _stages(manifest["files"], manifest["directories"])
+                hashes.update(manifest["files"].values())
+                if manifest["media_sha256"]:
+                    hashes.add(manifest["media_sha256"])
+                payload = {key: manifest[key] for key in ("files", "directories", "media_sha256")}
+                hashes.add(hashlib.sha256(_json(payload)).hexdigest())
             entries = {}
-            # Validation can time out before the pipeline publishes any stage.
-            # An empty perception root is owned by this request as well.
             try:
                 perception_info = _entry(directory, "perception")
             except FileNotFoundError:
@@ -464,18 +532,27 @@ class ArtifactStore:
             else:
                 children = {}
                 with _open_entry(directory, "perception", mount, perception_info, directory=True) as perception:
-                    _exact_names(perception, stages)
+                    residue = _extra_entries(perception, set(stages))
                     for stage, (expected, folders) in stages.items():
-                        children[stage], _ = _sealed_stage(perception, stage, mount, expected, folders)
+                        children[stage] = _sealed_stage(perception, stage, mount, expected, folders)
+                    for name, stage_info in residue.items():
+                        if not (_residue_name(name, perception=True) or (incomplete and _valid_name(name))):
+                            raise UnsafeArtifactStore("ARTIFACT_UNREGISTERED_ENTRY")
+                        children[name] = _residue_stage(perception, name, mount, stage_info, hashes)
                 entries["perception"] = _Node(perception_info, children)
+            for name, residue_info in _extra_entries(directory, {*entries, _MANIFEST}).items():
+                if name.startswith(".manifest-") and _GENERATION.fullmatch(name.removeprefix(".manifest-")):
+                    _regular(residue_info, _MAX_MANIFEST_BYTES)
+                    hashes.add(_hash_file(directory, name, mount, residue_info))
+                    entries[name] = _Node(residue_info)
+                elif _residue_name(name, perception=False):
+                    entries[name] = _residue_stage(directory, name, mount, residue_info, hashes)
+                else:
+                    raise UnsafeArtifactStore("ARTIFACT_UNREGISTERED_ENTRY")
             entries[_MANIFEST] = _Node(manifest_info)
-            _exact_names(directory, entries)
-            return self._delete_expired(root, request_id, _Node(os.fstat(directory), entries), manifest)
+            return self._delete_expired(root, request_id, _Node(os.fstat(directory), entries), hashes)
 
-    def _delete_expired(self, root: int, request_id: str, plan: _Node, manifest: dict) -> str:
-        hashes = set(manifest["files"].values())
-        if manifest["media_sha256"]:
-            hashes.add(manifest["media_sha256"])
+    def _delete_expired(self, root: int, request_id: str, plan: _Node, hashes: set[str]) -> str:
         with self.events.media_pin_guard(hashes) as pinned:
             if pinned:
                 return "pinned"

@@ -18,6 +18,7 @@ import requests
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import ara_common as C
+from ara_mcp.ara_capabilities import capability_prompt, load_registry
 from ara_mcp.ara_conversation import ConversationRequest, ConversationService, SensoryEvidence
 from ara_mcp.ara_persona import clean_reply
 from ara_runtime.client import RuntimeClient
@@ -216,6 +217,7 @@ def conversation_service() -> ConversationService:
         notes=_notes,
         clock=lambda: datetime.now(timezone.utc),
         local_resolution_timeout=LOCAL_TURN_TIMEOUT,
+        capabilities=lambda: capability_prompt(load_registry()),
     )
     _conversation_service_key = key
     return _conversation_service

@@ -15,6 +15,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ara_common as C
+import ara_capabilities as CAP
 from ara_runtime.client import RuntimeClient
 
 SECRET = C.E("ARA_MCP_SECRET", "")
@@ -29,6 +30,22 @@ mcp = MCPServer("ara-mcp", instructions="Ara's tools for messaging Byron on Tele
                 "comfy_* tools drive the local ComfyUI (127.0.0.1:8188) directly: list/get/convert workflows, submit API prompts with node "
                 "overrides, queue/history/interrupt, fetch results; comfy_render_graph returns the exact graph behind a render. "
                 "tailscale_* report the tailnet; ssh_* are restricted, allowlisted SSH actions (logs, processes, GPU, workflow JSON, a few unit restarts).")
+
+
+_LIVE_REGISTRY = None   # filled once every tool is registered (bottom of this module)
+
+
+def _registry():
+    return _LIVE_REGISTRY if _LIVE_REGISTRY is not None else CAP.load_registry()
+
+
+def _ground(text: str) -> str | None:
+    """Outgoing-message truthfulness guard: a JSON refusal, or None when the text is grounded."""
+    verdict = CAP.outgoing_guard(text, _registry())
+    if verdict.get("ok"):
+        return None
+    log.info("outgoing message refused: %d ungrounded capability claim(s)", len(verdict.get("claims") or []))
+    return json.dumps({"sent": False, **verdict})
 
 
 def _chat(chat_id: str) -> str:
@@ -48,9 +65,8 @@ def ara_status() -> str:
     return json.dumps({"status": "here", "time": C.now_iso(), "voice": C.VOICE_BACKEND,
                        "spend_today_usd": round(C.spend_today(), 4),
                        "runtime": local,
-                       "tools": ["ara_status", "ara_health", "ara_turn", "ara_camera_snapshot",
-                                 "ara_render_status", "ara_cancel_render", "ara_continue_session",
-                                 "ara_note", "ara_generate_photo", "ara_photo_preview", "ara_photo_status", "send_telegram", "send_voice_note", "get_incoming"] + OPS_TOOLS})
+                       "tool_count": (_registry() or {}).get("tool_count"),
+                       "tools": (_registry() or {}).get("tools")})
 
 
 @mcp.tool()
@@ -110,7 +126,11 @@ def ara_note(message: str, priority: str = "normal") -> str:
 
 @mcp.tool()
 def send_telegram(text: str, chat_id: str = "") -> str:
-    """Send a Telegram text message to Byron as Ara. Leave chat_id empty to message Byron."""
+    """Send a Telegram text message to Byron as Ara. Leave chat_id empty to message Byron.
+    Refuses (sent=false, UNGROUNDED_CAPABILITY_CLAIM) if the text claims tools/access Ara does not have or a wrong tool count."""
+    refusal = _ground(text)
+    if refusal:
+        return refusal
     chat = _chat(chat_id)
     res = C.tg("sendMessage", json={"chat_id": chat, "text": text[:4096]})
     C.log_message(chat, "Ara", "out", "text", text, mcp_read=1)
@@ -120,7 +140,11 @@ def send_telegram(text: str, chat_id: str = "") -> str:
 
 @mcp.tool()
 def send_voice_note(text: str, chat_id: str = "") -> str:
-    """Speak text aloud in Ara's voice and send it to Byron as a Telegram voice note. Leave chat_id empty to message Byron."""
+    """Speak text aloud in Ara's voice and send it to Byron as a Telegram voice note. Leave chat_id empty to message Byron.
+    Refuses (sent=false, UNGROUNDED_CAPABILITY_CLAIM) if the text claims tools/access Ara does not have or a wrong tool count."""
+    refusal = _ground(text)
+    if refusal:
+        return refusal
     chat = _chat(chat_id)
     t0 = time.time()
     info = C.send_voice(chat, C.speakable(text), source="mcp")
@@ -270,7 +294,31 @@ import ara_obs
 ara_obs.install(mcp)   # method/tool-count logging, no args or secrets
 
 
+@mcp.tool()
+def ara_capabilities() -> str:
+    """Ara's real, current tools from this server's live registry (count, names, grouped summary, and what she does
+    NOT have). Use this before telling Byron what Ara can do. Does not message anyone."""
+    reg = _registry()
+    return json.dumps({"registry": reg, "summary": CAP.capability_prompt(reg)})
+
+
+def _live_tool_names() -> list[str]:
+    import asyncio
+    return [t.name for t in asyncio.run(mcp.list_tools())]
+
+
+try:
+    _LIVE_REGISTRY = CAP.registry_from_names(_live_tool_names())
+except Exception as exc:   # never let self-knowledge break the server; guard then falls back to the file or None
+    log.warning("could not build live tool registry: %s", type(exc).__name__)
+
+
 if __name__ == "__main__":
+    if _LIVE_REGISTRY is not None:
+        try:
+            CAP.write_registry(_LIVE_REGISTRY["tools"])
+        except OSError as exc:
+            log.warning("could not write capabilities registry: %s", type(exc).__name__)
     log.info("ara_mcp on 127.0.0.1:%d path=%s token=%s chat=%s voice=%s", PORT,
              "/mcp/<secret>" if SECRET else "/mcp", bool(C.TELEGRAM_TOKEN), bool(C.TELEGRAM_CHAT_ID), C.VOICE_BACKEND)
     mcp.run(transport="streamable-http", host="127.0.0.1", port=PORT,

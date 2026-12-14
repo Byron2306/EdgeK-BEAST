@@ -100,9 +100,16 @@ def style_examples(style_path: Path) -> list[str]:
 
 def build_persona(
     style_path: Path, notes: Sequence, memories: Sequence[str], local_time: datetime,
+    capabilities: str | None = None,
 ) -> str:
-    """Build the same presentation persona for cloud and local cognition."""
+    """Build the same presentation persona for cloud and local cognition.
+
+    ``capabilities`` is the grounded self-knowledge text from
+    ``ara_capabilities.capability_prompt`` (built from the live tool registry).
+    """
     parts = [PERSONA, VOICE_RULES, SENSORY_RULES]
+    if capabilities:
+        parts.append(capabilities)
     examples = style_examples(style_path)
     if examples:
         parts.append(

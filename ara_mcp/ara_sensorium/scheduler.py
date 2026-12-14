@@ -259,16 +259,18 @@ class ArtifactFence:
     def __init__(self, root: Path) -> None:
         self.root = _secure_directory(Path(root)); self._parent = None; self._stage_name = None
         self._committed: list[Path] = []; self._hashes: dict[Path, str] = {}; self._registered: list[str] = []
-        self._closed = False
+        self._directories: set[Path] = set(); self._closed = False
     @classmethod
     def _worker(cls, root: Path) -> "ArtifactFence":
         item = cls.__new__(cls); item.root = Path(root).absolute(); item._parent = None; item._stage_name = None
-        item._committed = []; item._hashes = {}; item._registered = []; item._closed = False
+        item._committed = []; item._hashes = {}; item._registered = []; item._directories = set(); item._closed = False
         return item
     @property
     def committed(self) -> tuple[Path, ...]: return tuple(self._committed)
     @property
     def hashes(self) -> Mapping[Path, str]: return dict(self._hashes)
+    @property
+    def directories(self) -> frozenset[Path]: return frozenset(self._directories)
     def close(self) -> None: self._closed = True
     def child(self, stage_name: str = "stage") -> "ArtifactFence":
         if not _valid_name(stage_name): raise ValueError("INVALID_STAGE_NAME")
@@ -433,16 +435,22 @@ class ArtifactFence:
             return self.committed
         temporary = temporary_name or f".publish-{uuid.uuid4().hex}"
         try:
-            hashes, _ = self._seal(registered if registered is not None else self._registered,
-                                   deadline, temporary, probe)
+            hashes, directories = self._seal(registered if registered is not None else self._registered,
+                                             deadline, temporary, probe)
         except BaseException:
             _discard_trees([parent.root / temporary], parent.root.parent)
             raise
         target = parent.root / self._stage_name
-        published = tuple(target / item for item in sorted(hashes))
-        parent._committed.extend(published)
-        parent._hashes.update({target / item: digest for item, digest in hashes.items()})
+        published = parent._record_publication(target, hashes, directories)
         self.abort()
+        return published
+
+    def _record_publication(self, target: Path, hashes: dict[str, str], directories: Sequence[str]) -> tuple[Path, ...]:
+        published = tuple(target / relative for relative in sorted(hashes))
+        self._committed.extend(published)
+        self._hashes.update({target / relative: digest for relative, digest in hashes.items()})
+        self._directories.add(target)
+        self._directories.update(target / relative for relative in directories)
         return published
 
     def abort(self, *, cleanup: list[Path] | None = None) -> None:
@@ -566,7 +574,7 @@ def _rollback_publication(fence: ArtifactFence, temporary_name: str, cleanup: li
 
 
 def _verify_publication(fence: ArtifactFence, manifest: dict, registered: Sequence[str],
-                        deadline: float) -> dict[str, str]:
+                        deadline: float) -> tuple[dict[str, str], list[str]]:
     parent = fence._parent
     if parent is None or fence._stage_name is None:
         raise UnsafeArtifact("ARTIFACT_PARENT_MISSING")
@@ -592,7 +600,7 @@ def _verify_publication(fence: ArtifactFence, manifest: dict, registered: Sequen
     finally:
         os.close(root_fd)
     ArtifactFence._check_deadline(deadline)
-    return files
+    return files, directories
 
 def _terminate(process) -> None:
     pid = process.pid
@@ -695,7 +703,7 @@ class StageScheduler:
             value = envelope["value"]
             if not isinstance(value, dict) or set(value) != {"manifest"} or not isinstance(value["manifest"], dict):
                 raise ValueError("PUBLISH_MANIFEST_SCHEMA")
-            manifest = _verify_publication(fence, value["manifest"], registered, due)
+            hashes, directories = _verify_publication(fence, value["manifest"], registered, due)
             if time.monotonic() >= due: raise ArtifactDeadlineExceeded("PUBLISH_VERIFY_DEADLINE")
         except ArtifactDeadlineExceeded as exc:
             _rollback_publication(fence, temporary, cleanup)
@@ -704,9 +712,7 @@ class StageScheduler:
         except BaseException as exc:
             _rollback_publication(fence, temporary, cleanup)
             return "failed", type(exc).__name__, str(exc)[:500]
-        published = tuple(target / relative for relative in sorted(manifest))
-        parent._committed.extend(published)
-        parent._hashes.update({target / relative: digest for relative, digest in manifest.items()})
+        parent._record_publication(target, hashes, directories)
         fence.abort(cleanup=cleanup)
         return "ok", None, None
     def run(self, stages: Sequence[Stage], fence: ArtifactFence, *, deadline_s: float | None = None,
