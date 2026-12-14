@@ -24,7 +24,29 @@ from ara_mcp.ara_persona import clean_reply
 from ara_runtime.client import RuntimeClient
 from ara_runtime.events import EventStore
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+_SECRET_PATTERNS = (
+    (re.compile(r"bot[0-9]{5,}:[A-Za-z0-9_-]{20,}"), "bot<redacted>"),
+    (re.compile(r"(xai-)[A-Za-z0-9]{8,}"), r"\1<redacted>"),
+)
+
+
+def redact_secrets(text: str) -> str:
+    """Scrub Telegram bot tokens and xAI keys from text before it reaches a log."""
+    for pattern, replacement in _SECRET_PATTERNS:
+        text = pattern.sub(replacement, text)
+    return text
+
+
+class _RedactingFormatter(logging.Formatter):
+    """Redacts the fully formatted record, including exception tracebacks and request URLs."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        return redact_secrets(super().format(record))
+
+
+_log_handler = logging.StreamHandler()
+_log_handler.setFormatter(_RedactingFormatter("%(asctime)s %(levelname)s %(message)s"))
+logging.basicConfig(level=logging.INFO, handlers=[_log_handler])
 log = logging.getLogger("ara_bridge")
 
 MODEL = C.E("ARA_MODEL", "grok-4.20-0309-non-reasoning")
@@ -476,6 +498,35 @@ def _handle(update: dict):
     _deliver(reply, want_voice, _turn.source)
 
 
+POLL_BACKOFF_BASE = 5.0
+POLL_BACKOFF_MAX = 120.0
+POLL_STALL_SECONDS = float(C.E("ARA_POLL_STALL_SECONDS", "240"))   # > getUpdates timeout (70s) with margin
+_poll_progress = [time.monotonic()]
+_handling = threading.Event()   # set while a received update is being processed
+
+
+def poll_backoff(failures: int) -> float:
+    """Exponential backoff for consecutive poll failures: 5s, 10s, 20s ... capped at 120s."""
+    return min(POLL_BACKOFF_MAX, POLL_BACKOFF_BASE * (2 ** max(0, failures - 1)))
+
+
+def _start_poll_watchdog() -> None:
+    """Exit (so systemd restarts us) if the poll loop makes no progress, e.g. a hung DNS lookup.
+
+    Python socket timeouts do not cover name resolution, so a stuck getaddrinfo() can wedge the loop
+    with no log output. handle() can legitimately run long, so progress is only judged while polling.
+    """
+    def watch():
+        while True:
+            time.sleep(30)
+            idle = time.monotonic() - _poll_progress[0]
+            if idle > POLL_STALL_SECONDS and not _handling.is_set():
+                log.error("poll loop stalled for %.0fs with no progress; exiting for systemd restart", idle)
+                logging.shutdown()
+                os._exit(75)
+    threading.Thread(target=watch, name="poll-watchdog", daemon=True).start()
+
+
 def main():
     if not (C.TELEGRAM_TOKEN and OWNER):
         log.error("missing TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID in %s", C.ENV_FILE)
@@ -495,22 +546,35 @@ def main():
              C.VOICE_BACKEND, RATE_PER_HOUR, DAILY_CAP)
     if "--online" in sys.argv:
         send_text("Ara bridge online")
+    _start_poll_watchdog()
+    failures = 0
     while True:
         try:
             offset = int(C.kv_get("tg_offset", "0"))
+            _poll_progress[0] = time.monotonic()
             ups = C.tg("getUpdates", timeout=70, json={"offset": offset, "timeout": 50,
                                                       "allowed_updates": ["message", "edited_message"]})
+            if failures:
+                log.info("poll recovered after %d failed attempt(s)", failures)
+                failures = 0
+            _poll_progress[0] = time.monotonic()
             for u in ups:
                 C.kv_set("tg_offset", u["update_id"] + 1)  # advance first: never re-answer on crash
+                _handling.set()
                 try:
                     handle(u)
                 except Exception:
                     log.error("handle failed:\n%s", traceback.format_exc())
+                finally:
+                    _handling.clear()
+                    _poll_progress[0] = time.monotonic()
         except requests.exceptions.ReadTimeout:
             continue
         except Exception as e:
-            log.error("poll error: %s", e)
-            time.sleep(5)
+            failures += 1
+            delay = poll_backoff(failures)
+            log.error("poll error (attempt %d, retrying in %.0fs): %s", failures, delay, e)
+            time.sleep(delay)
 
 
 if __name__ == "__main__":
