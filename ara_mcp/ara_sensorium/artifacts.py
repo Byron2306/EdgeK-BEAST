@@ -37,7 +37,8 @@ RETENTION = timedelta(days=7)
 _MANIFEST = "manifest.json"
 _MAX_MANIFEST_BYTES = 2 * 1024 * 1024
 _MAX_STAGES = 16
-_MAX_RESIDUES = _MAX_STAGES * 3
+# A failed stage can leave a staging, publication, and quarantine name.
+_MAX_RESIDUES = _MAX_STAGES * 3 + 1
 _MAX_RECEIPT_BYTES = 16 * 1024
 _REQUEST_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -541,7 +542,8 @@ class ArtifactStore:
                         children[name] = _residue_stage(perception, name, mount, stage_info, hashes)
                 entries["perception"] = _Node(perception_info, children)
             for name, residue_info in _extra_entries(directory, {*entries, _MANIFEST}).items():
-                if name.startswith(".manifest-") and _GENERATION.fullmatch(name.removeprefix(".manifest-")):
+                if (not stat.S_ISDIR(residue_info.st_mode) and name.startswith(".manifest-")
+                        and _GENERATION.fullmatch(name.removeprefix(".manifest-"))):
                     _regular(residue_info, _MAX_MANIFEST_BYTES)
                     hashes.add(_hash_file(directory, name, mount, residue_info))
                     entries[name] = _Node(residue_info)

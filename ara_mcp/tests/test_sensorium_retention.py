@@ -16,7 +16,7 @@ from ara_mcp.ara_runtime.events import EventStore
 from ara_mcp.ara_sensorium import artifacts
 from ara_mcp.ara_sensorium.contracts import MediaInput
 from ara_mcp.ara_sensorium.pipeline import FullPerceptionPipeline, PerceptionResult
-from ara_mcp.ara_sensorium.scheduler import ArtifactFence
+from ara_mcp.ara_sensorium.scheduler import MAX_ARTIFACT_DEPTH, ArtifactFence
 
 START = datetime(2026, 12, 8, tzinfo=timezone.utc)
 CUTOFF = START + timedelta(days=7)
@@ -339,6 +339,19 @@ def test_cleanup_refuses_symlink_in_scheduler_residue(tmp_path, store):
     assert store.cleanup(CUTOFF).refused == ("unsafe-residue",)
     assert outside.read_bytes() == b"untouched"
     assert discarded.is_dir()
+
+
+def test_cleanup_refuses_overdeep_scheduler_residue(store):
+    turn = store.begin("oversized-residue")
+    discarded = turn.root / (".discard-" + "d" * 32)
+    discarded.mkdir()
+    leaf = discarded
+    for _ in range(MAX_ARTIFACT_DEPTH + 1):
+        leaf /= "nested"
+        leaf.mkdir()
+
+    assert store.cleanup(CUTOFF).refused == ("oversized-residue",)
+    assert leaf.is_dir()
 
 
 def test_manifest_rejects_artifacts_from_another_turn(store):
