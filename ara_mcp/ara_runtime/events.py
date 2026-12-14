@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import sqlite3
 import threading
@@ -13,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from time import monotonic, sleep, time
 from types import MappingProxyType
-from typing import Literal, Mapping
+from typing import Iterable, Iterator, Literal, Mapping
 
 
 ZERO_HASH = "0" * 64
@@ -42,6 +43,88 @@ def _plain_body(body: Mapping[str, object]) -> dict[str, object]:
     if not isinstance(parsed, dict):
         raise ValueError("EVENT_BODY_MUST_BE_MAPPING")
     return parsed
+
+
+def _digests(values: object, limit: int = 32) -> list[str]:
+    if not isinstance(values, (tuple, list)):
+        return []
+    return list(dict.fromkeys(
+        value for value in values[:limit]
+        if isinstance(value, str) and _SHA256.fullmatch(value)
+    ))
+
+
+def _mapping(value: object) -> Mapping[str, object]:
+    return value if isinstance(value, Mapping) else {}
+
+
+def _observations(value: object, limit: int) -> tuple | list:
+    return value[:limit] if isinstance(value, (tuple, list)) else ()
+
+
+def _number_fields(source: Mapping[str, object], *keys: str) -> dict[str, object]:
+    result = {}
+    for key in keys:
+        value = source.get(key)
+        if type(value) in (int, float) and 0 <= value <= 1e12 and math.isfinite(value):
+            result[key] = value
+    return result
+
+
+def _compact_sensory(value: object) -> dict[str, object]:
+    """Project known evidence fields before any generic JSON serialization."""
+    source = _mapping(value)
+    summary = {}
+    if acoustic := _mapping(source.get("acoustic")):
+        fields = _number_fields(acoustic, "duration_s", "dominant_hz", "onset_density")
+        if regions := _observations(acoustic.get("speech_regions"), 32):
+            fields["speech_region_count"] = len(regions)
+        calibration = acoustic.get("calibration")
+        if isinstance(calibration, str) and calibration == "relative_uncalibrated":
+            fields["calibration"] = calibration
+        if fields:
+            summary["acoustic"] = fields
+    visual = _observations(source.get("visual"), 4)
+    if visual:
+        frames = [
+            frame for item in visual
+            for frame in _observations(_mapping(item).get("frames"), 25)
+        ]
+        fields = {"observation_count": len(visual), "frame_count": len(frames)}
+        if hashes := _digests([_mapping(frame).get("frame_sha256") for frame in frames]):
+            fields["frame_sha256"] = hashes
+        summary["visual"] = fields
+    media = _observations(source.get("media"), 1)
+    if media and (receipt := _mapping(media[0])):
+        fields = _number_fields(receipt, "duration_s", "size", "width", "height")
+        if hashes := _digests([receipt.get("sha256")]):
+            fields["sha256"] = hashes[0]
+        kind = receipt.get("kind")
+        if isinstance(kind, str) and kind in ("audio", "image", "video"):
+            fields["kind"] = kind
+        if fields:
+            summary["media"] = fields
+    return summary
+
+
+_SENSORY_FIELDS = {"sensory_observation": _compact_sensory, "artifact_hashes": _digests}
+
+
+def _event_body(kind: str, body: Mapping[str, object]) -> dict[str, object]:
+    if not isinstance(body, Mapping):
+        raise ValueError("EVENT_BODY_MUST_BE_MAPPING")
+    provenance = _mapping(body.get("provenance"))
+    if not any(key in provenance or key in body for key in _SENSORY_FIELDS):
+        return _plain_body(body)
+    fields = dict(body)
+    if _SENSORY_FIELDS.keys() & provenance.keys():
+        fields["provenance"] = {key: value for key, value in provenance.items() if key not in _SENSORY_FIELDS}
+    for key, compact in _SENSORY_FIELDS.items():
+        if kind == "turn_completed" and (key in body or key in provenance):
+            fields[key] = compact(body[key] if key in body else provenance[key])
+        else:
+            fields.pop(key, None)
+    return _plain_body(fields)
 
 
 def _freeze(value: object) -> object:
@@ -220,7 +303,7 @@ class EventStore:
     ) -> EventRecord:
         if not kind or not session_id:
             raise ValueError("EVENT_KIND_AND_SESSION_REQUIRED")
-        normalized = _plain_body(body)
+        normalized = _event_body(kind, body)
         last = connection.execute(
             "SELECT seq, hash FROM runtime_events ORDER BY seq DESC LIMIT 1"
         ).fetchone()
@@ -405,6 +488,8 @@ class EventStore:
         dedupe_by_request: bool | None = None,
         scope_session: str | None = None,
         conversation_fingerprint: str | None = None,
+        sensory_observation: Mapping[str, object] | None = None,
+        artifact_hashes: tuple[str, ...] = (),
     ) -> tuple[EventRecord, bool]:
         """Append one exchange, honoring local claims and terminal failures.
 
@@ -471,6 +556,10 @@ class EventStore:
             result = {**metadata, "reply": reply, "degraded": list(degraded)}
             if memory_refs:
                 result["memory_refs"] = list(memory_refs)
+            if sensory_observation is not None:
+                result["sensory_observation"] = sensory_observation
+            if artifact_hashes:
+                result["artifact_hashes"] = artifact_hashes
             completed = self._append_in_transaction(connection, "turn_completed", result, session_id)
             return completed, True
 
@@ -688,3 +777,13 @@ class EventStore:
                 (sha256.lower(),),
             ).fetchone()
         return bool(row and row[0] == 1)
+
+
+    @contextmanager
+    def media_pin_guard(self, digests: Iterable[str]) -> Iterator[bool]:
+        """Serialize an irreversible cleanup decision against media pin writes."""
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            yield any(connection.execute(
+                "SELECT 1 FROM runtime_media WHERE sha256=? AND pinned=1", (digest,),
+            ).fetchone() is not None for digest in digests)

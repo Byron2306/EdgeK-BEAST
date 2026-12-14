@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import time
-from dataclasses import asdict, dataclass, is_dataclass
+from dataclasses import asdict, dataclass, field, is_dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -22,6 +22,7 @@ class PerceptionResult:
     degraded: tuple[str, ...]
     timings: Mapping[str, float]
     artifacts: tuple[Path, ...]
+    _fence: ArtifactFence | None = field(default=None, repr=False, compare=False)
 
 @dataclass(frozen=True)
 class _DecodedDescriptor:
@@ -187,13 +188,13 @@ class FullPerceptionPipeline:
             label = f"media_invalid:{validation.detail}" if validation.status == "failed" and validation.error == "ValueError" else (
                 "media_validation_timeout" if validation.status == "timeout" else "media_validation_failed")
             labels = (label, "perception_overall_timeout") if validation.error == "OVERALL_TIMEOUT" else (label,)
-            return PerceptionResult(SensoryEvidence(), labels, timings, fence.committed)
+            return PerceptionResult(SensoryEvidence(), labels, timings, fence.committed, _fence=fence)
         receipt = MediaReceipt(**validation.value, _data=media.data)
         decode_result = batch([Stage("media_decode", _Decode(self.decode, receipt), remaining())])["media_decode"]
         if decode_result.status != "ok":
             label = "media_decode_timeout" if decode_result.status == "timeout" else f"media_decode_failed:{decode_result.detail or decode_result.error}"
             labels = (label, "perception_overall_timeout") if decode_result.error == "OVERALL_TIMEOUT" else (label,)
-            return PerceptionResult(SensoryEvidence(media=(receipt.compact(),)), labels, timings, fence.committed)
+            return PerceptionResult(SensoryEvidence(media=(receipt.compact(),)), labels, timings, fence.committed, _fence=fence)
         descriptor = decode_result.value
         decoded = _DecodedSource(descriptor, fence.root / "media_decode", receipt)
 
@@ -235,4 +236,4 @@ class FullPerceptionPipeline:
         sight_result = results.get("sight_fusion")
         if sight_result and sight_result.status == "ok": visual_evidence = (sight_result.value.to_compact(),)
         evidence = SensoryEvidence(transcript=transcript, acoustic=acoustic, visual=visual_evidence, media=(receipt.compact(),))
-        return PerceptionResult(evidence, tuple(dict.fromkeys(degraded)), timings, fence.committed)
+        return PerceptionResult(evidence, tuple(dict.fromkeys(degraded)), timings, fence.committed, _fence=fence)
