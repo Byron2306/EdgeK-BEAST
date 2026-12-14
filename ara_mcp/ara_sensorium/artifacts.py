@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import errno
 import fcntl
 import hashlib
 import json
@@ -132,12 +133,13 @@ def _regular(info: os.stat_result, limit: int) -> None:
         raise UnsafeArtifactStore("ARTIFACT_FILE_UNSAFE")
 
 
-def _rename_new(root: int, source: str, target: str) -> None:
-    """Publish a complete directory without replacing a concurrent entry."""
+def _rename_new(parent: int, source: str, target: str, *, destination: int | None = None) -> None:
+    """Move an entry without replacing a concurrent entry."""
     renameat2 = ctypes.CDLL(None, use_errno=True).renameat2
     renameat2.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
     renameat2.restype = ctypes.c_int
-    if renameat2(root, os.fsencode(source), root, os.fsencode(target), _RENAME_NOREPLACE) != 0:
+    target_parent = parent if destination is None else destination
+    if renameat2(parent, os.fsencode(source), target_parent, os.fsencode(target), _RENAME_NOREPLACE) != 0:
         code = ctypes.get_errno()
         raise OSError(code, os.strerror(code), target)
 
@@ -286,14 +288,14 @@ def _exact_names(directory: int, expected: dict) -> None:
         raise UnsafeArtifactStore("ARTIFACT_TREE_CHANGED")
 
 
-def _walk_plan(parent: int, name: str, node: _Node, mount: str, attached: Callable[[], None],
-               *, remove: bool) -> None:
+def _walk_plan(parent: int, name: str, node: _Node, mount: str, attached: Callable[[], None], *,
+               discard: Callable[[int, str, _Node, Callable[[], None]], None] | None = None) -> None:
     """Verify the bounded plan again after detaching, then remove only its entries."""
     attached()
     _require_entry(parent, name, node.info, file=node.children is None)
     if node.children is None:
-        if remove:
-            os.unlink(name, dir_fd=parent)
+        if discard is not None:
+            discard(parent, name, node, attached)
         return
 
     def check_attached() -> None:
@@ -302,14 +304,14 @@ def _walk_plan(parent: int, name: str, node: _Node, mount: str, attached: Callab
 
     with _open_entry(parent, name, mount, node.info, directory=True) as directory:
         _exact_names(directory, node.children)
-        if remove and not node.info.st_mode & stat.S_IWUSR:
+        if discard is not None and not node.info.st_mode & stat.S_IWUSR:
             check_attached()
             os.fchmod(directory, 0o700)
+            check_attached()
         for child, child_node in node.children.items():
-            _walk_plan(directory, child, child_node, mount, check_attached, remove=remove)
-    if remove:
-        check_attached()
-        os.rmdir(name, dir_fd=parent)
+            _walk_plan(directory, child, child_node, mount, check_attached, discard=discard)
+        if discard is not None:
+            discard(parent, name, node, attached)
 
 
 @dataclass(frozen=True)
@@ -451,7 +453,7 @@ class ArtifactStore:
             if manifest["directories"] is None:
                 raise UnsafeArtifactStore("ARTIFACT_MANIFEST_INVALID")
             stages = _stages(manifest["files"], manifest["directories"])
-            entries = {_MANIFEST: _Node(manifest_info)}
+            entries = {}
             # Validation can time out before the pipeline publishes any stage.
             # An empty perception root is owned by this request as well.
             try:
@@ -466,6 +468,7 @@ class ArtifactStore:
                     for stage, (expected, folders) in stages.items():
                         children[stage], _ = _sealed_stage(perception, stage, mount, expected, folders)
                 entries["perception"] = _Node(perception_info, children)
+            entries[_MANIFEST] = _Node(manifest_info)
             _exact_names(directory, entries)
             return self._delete_expired(root, request_id, _Node(os.fstat(directory), entries), manifest)
 
@@ -476,16 +479,56 @@ class ArtifactStore:
         with self.events.media_pin_guard(hashes) as pinned:
             if pinned:
                 return "pinned"
-            detached = f".expire-{uuid.uuid4().hex}"
             self._require_root(root)
-            _require_entry(root, request_id, plan.info)
-            _rename_new(root, request_id, detached)
+            quarantine_name = f".expire-{uuid.uuid4().hex}"
+            os.mkdir(quarantine_name, 0o700, dir_fd=root)
+            quarantine_info = _entry(root, quarantine_name)
+
+            def require_quarantine() -> None:
+                self._require_root(root)
+                _require_entry(root, quarantine_name, quarantine_info)
+
             try:
-                _walk_plan(root, detached, plan, self._mount_id, lambda: self._require_root(root), remove=False)
-            except (OSError, UnsafeArtifactStore):
-                _rename_new(root, detached, request_id)
-                raise
-            _walk_plan(root, detached, plan, self._mount_id, lambda: self._require_root(root), remove=True)
+                with _open_entry(root, quarantine_name, self._mount_id, quarantine_info, directory=True) as quarantine:
+                    def discard(parent: int, name: str, node: _Node, attached: Callable[[], None]) -> None:
+                        # Claim the entry in the private quarantine before deleting it. A moved
+                        # source parent can only cause a refused claim, with the name put back.
+                        claimed_name = f".entry-{uuid.uuid4().hex}"
+                        _require_entry(parent, name, node.info, file=node.children is None)
+                        attached()
+                        _rename_new(parent, name, claimed_name, destination=quarantine)
+                        claimed = _entry(quarantine, claimed_name)
+                        try:
+                            attached()
+                            require_quarantine()
+                            _require_entry(quarantine, claimed_name, node.info)
+                            if node.children is None:
+                                os.unlink(claimed_name, dir_fd=quarantine)
+                            else:
+                                os.rmdir(claimed_name, dir_fd=quarantine)
+                        except (OSError, UnsafeArtifactStore):
+                            require_quarantine()
+                            _require_entry(quarantine, claimed_name, claimed)
+                            _rename_new(quarantine, claimed_name, name, destination=parent)
+                            raise
+
+                    require_quarantine()
+                    _require_entry(root, request_id, plan.info)
+                    _rename_new(root, request_id, request_id, destination=quarantine)
+                    try:
+                        _walk_plan(quarantine, request_id, plan, self._mount_id, require_quarantine)
+                    except (OSError, UnsafeArtifactStore):
+                        require_quarantine()
+                        _rename_new(quarantine, request_id, request_id, destination=root)
+                        raise
+                    _walk_plan(quarantine, request_id, plan, self._mount_id, require_quarantine, discard=discard)
+            finally:
+                require_quarantine()
+                try:
+                    os.rmdir(quarantine_name, dir_fd=root)
+                except OSError as exc:
+                    if exc.errno != errno.ENOTEMPTY:
+                        raise
             os.fsync(root)
             return "deleted"
 

@@ -21,6 +21,7 @@ ZERO_HASH = "0" * 64
 _DIALOGUE_KINDS = ("user_message", "assistant_message")
 _COMPANION_SCOPE = re.compile(r"companion:[A-Za-z0-9_.-]{1,118}")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
+_MAX_DIGESTS = 32
 _SQLITE_BUSY_TIMEOUT_S = 30.0
 _LOCAL_LEASE_SECONDS = 12.0
 _LEGACY_CLAIM_GRACE_SECONDS = 900.0
@@ -45,7 +46,7 @@ def _plain_body(body: Mapping[str, object]) -> dict[str, object]:
     return parsed
 
 
-def _digests(values: object, limit: int = 32) -> list[str]:
+def _digests(values: object, limit: int = _MAX_DIGESTS) -> list[str]:
     if not isinstance(values, (tuple, list)):
         return []
     return list(dict.fromkeys(
@@ -489,7 +490,7 @@ class EventStore:
         scope_session: str | None = None,
         conversation_fingerprint: str | None = None,
         sensory_observation: Mapping[str, object] | None = None,
-        artifact_hashes: tuple[str, ...] = (),
+        artifact_hashes: tuple[str, ...] | list[str] | None = None,
     ) -> tuple[EventRecord, bool]:
         """Append one exchange, honoring local claims and terminal failures.
 
@@ -508,6 +509,15 @@ class EventStore:
             or any(character not in "0123456789abcdef" for character in conversation_fingerprint)
         ):
             raise ValueError("INVALID_CONVERSATION_FINGERPRINT")
+        if artifact_hashes is None:
+            hashes = ()
+        elif type(artifact_hashes) not in (tuple, list) or len(artifact_hashes) > _MAX_DIGESTS:
+            raise ValueError("INVALID_SHA256")
+        else:
+            hashes = tuple(artifact_hashes)
+            if len(hashes) > _MAX_DIGESTS or any(type(value) is not str or not _SHA256.fullmatch(value)
+                                                for value in hashes):
+                raise ValueError("INVALID_SHA256")
         metadata = {
             "request_id": request_id,
             "source": source,
@@ -558,8 +568,8 @@ class EventStore:
                 result["memory_refs"] = list(memory_refs)
             if sensory_observation is not None:
                 result["sensory_observation"] = sensory_observation
-            if artifact_hashes:
-                result["artifact_hashes"] = artifact_hashes
+            if hashes:
+                result["artifact_hashes"] = hashes
             completed = self._append_in_transaction(connection, "turn_completed", result, session_id)
             return completed, True
 

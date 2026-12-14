@@ -160,12 +160,12 @@ def test_cleanup_refuses_a_tree_replaced_between_preflight_and_rename(tmp_path, 
     moved = tmp_path / "moved"
     rename_new = artifacts._rename_new
 
-    def swap_before_rename(root, src, dst):
-        if src == "old":
+    def swap_before_rename(root, src, dst, **kwargs):
+        if src == "old" and not moved.exists():
             turn.root.rename(moved)
             turn.root.mkdir()
             (turn.root / "foreign").write_text("leave intact")
-        return rename_new(root, src, dst)
+        return rename_new(root, src, dst, **kwargs)
 
     monkeypatch.setattr(artifacts, "_rename_new", swap_before_rename)
     receipt = store.cleanup(CUTOFF)
@@ -174,6 +174,42 @@ def test_cleanup_refuses_a_tree_replaced_between_preflight_and_rename(tmp_path, 
     assert receipt.deleted == ()
     assert (moved / "perception/hearing_cpu/nested/feature.bin").read_bytes() == b"feature"
     assert (turn.root / "foreign").read_text() == "leave intact"
+
+
+@pytest.mark.parametrize("moment", ["after-validation", "during-claim"])
+def test_cleanup_refuses_nested_directory_moved_after_file_validation(tmp_path, store, monkeypatch, moment):
+    turn = store.begin("old")
+    turn.record(_published(turn))
+    outside = tmp_path / "outside"
+    require_entry = artifacts._require_entry
+    rename_new = artifacts._rename_new
+
+    def move_if_feature(parent, name):
+        if name == "feature.bin" and os.fstat(parent).st_mode & 0o200 and not outside.exists():
+            os.rename(os.readlink(f"/proc/self/fd/{parent}"), outside)
+
+    def move_after_validation(parent, name, expected, *, file=False):
+        require_entry(parent, name, expected, file=file)
+        move_if_feature(parent, name)
+
+    def move_during_claim(parent, name, target, **kwargs):
+        move_if_feature(parent, name)
+        return rename_new(parent, name, target, **kwargs)
+
+    if moment == "after-validation":
+        monkeypatch.setattr(artifacts, "_require_entry", move_after_validation)
+    else:
+        monkeypatch.setattr(artifacts, "_rename_new", move_during_claim)
+    receipt = store.cleanup(CUTOFF)
+
+    assert (outside / "feature.bin").read_bytes() == b"feature"
+    assert receipt.refused == ("old",)
+    assert receipt.deleted == ()
+    assert not turn.root.exists()
+    (quarantine,) = store.root.iterdir()
+    assert quarantine.name.startswith(".expire-")
+    assert quarantine.stat().st_mode & 0o777 == 0o700
+    assert (quarantine / "old/manifest.json").is_file()
 
 
 def test_cleanup_refuses_unknown_nested_tree_without_descending(store, monkeypatch):
@@ -258,6 +294,7 @@ def test_completion_persists_only_projected_sensory_observation_and_hashes(event
     fingerprint = "f" * 64
     fields = {"sensory_observation": observation, "artifact_hashes": (FEATURE, "/tmp/private-path")}
     if external:
+        fields["artifact_hashes"] = (FEATURE,)
         event, created = events.append_external_turn_once(
             session, "request", "hello", "reply", source="cloud", scope_session=link_scope,
             conversation_fingerprint=fingerprint, provenance={"channel_request_id": "first"}, **fields,
@@ -329,6 +366,35 @@ def test_arrays_in_scalar_fields_cannot_break_a_completion(events):
     assert completed.body["sensory_observation"] == {
         "acoustic": {"duration_s": 1.2}, "media": {"sha256": "a" * 64},
     }
+
+
+@pytest.mark.parametrize("value", [
+    FEATURE, False, {"feature": FEATURE}, {}, ("",), (FEATURE.upper(),),
+    ("/tmp/private",), (FEATURE,) * 33, [[FEATURE]],
+])
+def test_external_completion_rejects_invalid_artifact_hashes(events, value):
+    with pytest.raises(ValueError, match="^INVALID_SHA256$"):
+        events.append_external_turn_once(
+            "dashboard:hashes", "request", "hello", "reply", source="cloud", artifact_hashes=value,
+        )
+
+    assert events.verify_chain().events == 0
+
+
+def test_external_completion_rejects_artifact_array_before_appending(events):
+    import numpy as np
+
+    with pytest.raises(ValueError, match="^INVALID_SHA256$"):
+        events.append_external_turn_once(
+            "dashboard:hashes", "request", "hello", "reply", source="cloud",
+            artifact_hashes=np.array([FEATURE, "a" * 64]),
+        )
+
+    assert events.verify_chain().events == 0
+    completed, created = events.append_external_turn_once(
+        "dashboard:hashes", "request", "hello", "reply", source="cloud", artifact_hashes=[FEATURE, FEATURE],
+    )
+    assert created and completed.body["artifact_hashes"] == (FEATURE,)
 
 
 def test_old_turn_handle_cannot_record_into_a_reused_request(store):
