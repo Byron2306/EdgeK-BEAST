@@ -17,6 +17,9 @@
         <img id="ara-portrait"
              src="/api/identity/portrait"
              alt="Ara's canonical identity portrait">
+        <video id="speaking" hidden controls playsinline style="width:100%"></video>
+        <audio id="voice" controls hidden style="width:100%"></audio>
+        <small id="play-state" role="status"></small>
         <div class="presence-caption">
           <h2>Ara</h2>
           <p id="portrait-state">Verifying portrait</p>
@@ -34,6 +37,7 @@
         <button type="button" id="talk">Push to talk</button>
         <button type="button" id="camera">Camera snapshot</button>
         <label><input id="speak" type="checkbox"> Speak reply</label>
+        <label><input id="animate" type="checkbox"> Animate speech (up to 12s)</label>
         <label><input id="appearance" type="checkbox"> Let Ara propose her look</label>
         <button type="submit">Send</button>
       </div>

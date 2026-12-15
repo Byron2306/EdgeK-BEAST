@@ -59,15 +59,19 @@ $('#composer').addEventListener('submit', async (event) => {
   event.preventDefault(); await ensureSession();
   const text = $('#text').value.trim();
   if (!text && !audioPayload && !imagePayload) return;
+  const turnId = ++latestTurn;
+  resetPlayback();
+  if ($("#speak").checked && $("#animate").checked) $("#play-state").textContent = "Preparing reply…";
   if (text) append('you', text);
   const response = await fetch('/api/turn', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({
     session_id: sessionId, request_id: crypto.randomUUID(), text, audio: audioPayload, image: imagePayload,
-    speak: $('#speak').checked, allow_appearance: $('#appearance').checked
+    speak: $("#speak").checked, animate: $("#animate").checked, allow_appearance: $('#appearance').checked
   })});
   const result = await response.json();
+  if (turnId === latestTurn) $("#play-state").textContent = "";
   if (!response.ok) append('error', `Runtime: ${result.error}`); else {
     append('ara', result.reply);
-    if (result.speech?.base64 && result.speech?.mime) new Audio(`data:${result.speech.mime};base64,${result.speech.base64}`).play();
+    if (result.speech?.base64 && result.speech?.mime && turnId === latestTurn) playReply(result);
     if (result.observation) append('evidence', `Current visual evidence: ${result.observation}`);
     if (result.appearance_job) { $('#render-card').hidden = false; $('#render-status').textContent = 'Candidate queued'; }
   }
@@ -110,3 +114,44 @@ async function refreshRuntimeHealth() {
 }
 
 refreshRuntimeHealth();
+
+let latestTurn = 0;
+
+function resetPlayback() {
+  for (const player of [$('#speaking'), $('#voice')]) {
+    player.onerror = player.onended = null;
+    player.pause();
+    player.hidden = true;
+    player.removeAttribute('src');
+    player.load();
+  }
+  portrait.style.display = '';
+  $('#play-state').textContent = '';
+}
+
+function playReply(result) {
+  const video = $('#speaking'), audio = $('#voice'), status = $('#play-state');
+  const id = latestTurn;
+  function play(player) {
+    player.hidden = false;
+    player.onended = resetPlayback;
+    player.play().catch(() => {
+      if (id === latestTurn && !player.hidden) status.textContent = 'Press play to hear Ara.';
+    });
+  }
+  function speak() {
+    if (id !== latestTurn || !audio.hidden) return;
+    video.onerror = null;
+    video.pause();
+    video.hidden = true;
+    portrait.style.display = '';
+    if (result.animation_status) status.textContent = 'Animation unavailable · audio only';
+    audio.src = `data:${result.speech.mime};base64,${result.speech.base64}`;
+    play(audio);
+  }
+  if (!result.animation) return speak();
+  portrait.style.display = 'none';
+  video.onerror = speak;
+  video.src = 'data:video/mp4;base64,' + result.animation;
+  play(video);
+}

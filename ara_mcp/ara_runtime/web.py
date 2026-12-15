@@ -20,6 +20,7 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from .controller import TurnRequest
+from .lipsync import animate
 
 
 PORTRAIT_SHA256 = (
@@ -179,7 +180,7 @@ def create_app(controller) -> Starlette:
     async def turn(request: Request):
         try:
             body = await _body(request)
-            allowed = {"request_id", "session_id", "text", "audio", "image", "speak", "allow_appearance", "presentation_persona", "recent_dialogue",
+            allowed = {"request_id", "session_id", "text", "audio", "image", "speak", "animate", "allow_appearance", "presentation_persona", "recent_dialogue",
                        "scope_session", "provenance", "degraded", "conversation_fingerprint"}
             if not set(body) <= allowed:
                 raise ValueError("UNKNOWN_TURN_FIELD")
@@ -233,6 +234,8 @@ def create_app(controller) -> Starlette:
                 "provenance": _jsonable(result.provenance),
                 "speech": _jsonable(getattr(result, "speech", None)),
             }
+            if body.get("animate") is True and body.get("speak") is True and payload["speech"]:
+                payload["animation_status"] = await run_in_threadpool(animate, controller, body, payload)
             if getattr(result, "scope_session", None) is not None:
                 payload["scope_session"] = result.scope_session
             return JSONResponse(payload)

@@ -93,3 +93,24 @@ def test_simultaneous_local_sessions_are_not_globally_serialized():
     def send(index): return web.post("/api/turn", json={"session_id": f"local:{index}", "request_id": str(index), "text": "hi"}).status_code
     with ThreadPoolExecutor(max_workers=2) as pool:
         assert list(pool.map(send, range(2))) == [200, 200]
+
+
+def test_animation_requires_explicit_speech_and_animation(monkeypatch):
+    controller, web = client()
+    turn = controller.turn
+    def with_audio(request):
+        result = turn(request)
+        result.speech = {"base64": "AAAA", "mime": "audio/wav"}
+        return result
+
+    controller.turn = with_audio
+    def animate(controller, body, payload):
+        payload["animation"] = "clip"
+        return "ready"
+
+    monkeypatch.setattr("ara_mcp.ara_runtime.web.animate", animate)
+    for i, (speak, enabled) in enumerate([(True, False), (False, True), (True, True)]):
+        response = web.post("/api/turn", json={"session_id": "local:a", "request_id": str(i),
+                             "text": "hi", "speak": speak, "animate": enabled})
+        assert response.status_code == 200
+        assert ("animation" in response.json()) == (speak and enabled)
