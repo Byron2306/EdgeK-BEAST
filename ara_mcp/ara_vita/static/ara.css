@@ -83,6 +83,7 @@ body {
 }
 
 .portrait video { position: absolute; width: 100%; height: 100%; object-fit: cover; }
+.portrait .presence-layer { transition: opacity 260ms ease; }
 .portrait h1 {
   z-index: 1;
   margin: 0;

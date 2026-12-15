@@ -28,6 +28,7 @@ from ara_mcp.ara_sensorium.artifacts import ArtifactStore
 from ara_mcp.ara_sensorium.contracts import MediaInput
 from ara_mcp.ara_sensorium.media import MAX_AUDIO_VIDEO_BYTES, MAX_IMAGE_BYTES, validate_attachment_schema
 from ara_mcp.ara_sensorium.pipeline import FullPerceptionPipeline
+from ara_mcp.ara_presence.registry import PresenceRegistry, PresenceClip, CANONICAL_LOOP_ID
 
 from .state import Playback, VitaState, progress_reporter
 
@@ -209,10 +210,13 @@ def create_app(
     synthesize: Callable[[str], Playback] | None = None,
     render: Callable[[str, Playback], Playback] | None = None,
     idle: Playback | None = None,
+    presence: PresenceRegistry | None = None,
+    presence_root: Path | None = None,
 ) -> Starlette:
     if not token or not all(33 <= ord(character) <= 126 for character in token):
         raise ValueError("INVALID_VITA_TOKEN")
     state = VitaState()
+    presence_base = (presence_root or _STATIC).resolve()
     submissions = asyncio.Lock()
     jobs: set[asyncio.Task] = set()
 
@@ -360,6 +364,36 @@ def create_app(
             return _error("NOT_FOUND", 404)
         return _media_response(request, idle)
 
+    async def get_presence(_: Request):
+        if presence is None:
+            return JSONResponse({"fallback": None, "clips": []}, headers=_HEADERS)
+        clips = [{"id": clip.id, "state": clip.state, "path": f"/asset/presence/{clip.id}",
+                  "duration_s": clip.duration_s, "fps": clip.fps, "width": clip.width,
+                  "height": clip.height, "entry_signature": clip.entry_signature,
+                  "exit_signature": clip.exit_signature, "cooldown_s": clip.cooldown_s,
+                  "weight": clip.weight} for clip in presence.approved_clips]
+        return JSONResponse({"fallback": CANONICAL_LOOP_ID, "clips": clips}, headers=_HEADERS)
+
+    async def get_presence_asset(request: Request):
+        if presence is None:
+            return _error("NOT_FOUND", 404)
+        clip_id = request.path_params["clip_id"]
+        if clip_id != clip_id.strip() or "/" in clip_id or "\\" in clip_id:
+            return _error("NOT_FOUND", 404)
+        clip = next((item for item in presence.approved_clips if item.id == clip_id), None)
+        if clip is None:
+            clip = presence.fallback if clip_id == CANONICAL_LOOP_ID else None
+        if clip is None:
+            return _error("NOT_FOUND", 404)
+        target = (presence_base / clip.path).resolve()
+        try:
+            target.relative_to(presence_base)
+        except ValueError:
+            return _error("NOT_FOUND", 404)
+        if not target.is_file() or target.is_symlink():
+            return _error("NOT_FOUND", 404)
+        return FileResponse(target, media_type="video/mp4", headers={**_HEADERS, "Cache-Control": "public, max-age=3600, immutable"})
+
     async def clean_artifacts():
         while True:
             try:
@@ -388,10 +422,15 @@ def create_app(
     async def js(_: Request):
         return FileResponse(_STATIC / "ara.js", media_type="text/javascript", headers=_HEADERS)
 
+    async def presence_js(_: Request):
+        return FileResponse(_STATIC / "presence.js", media_type="text/javascript", headers=_HEADERS)
+
     app = Starlette(routes=[
         Route("/", index), Route("/static/ara.css", css), Route("/static/ara.js", js),
+        Route("/static/presence.js", presence_js), Route("/api/presence", get_presence),
         Route("/api/turn", submit, methods=["POST"]), Route("/api/state", get_state),
         Route("/turn/{turn_id}/{kind}", get_media), Route("/asset/idle", get_idle),
+        Route("/asset/presence/{clip_id}", get_presence_asset),
     ], lifespan=lifespan)
     app.add_middleware(_LocalBoundary, port=port, token=token)
     app.state.vita = state

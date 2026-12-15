@@ -6,6 +6,7 @@
   <title>Ara · Vita Continua</title>
   <link rel="stylesheet" href="/static/ara.css">
   <script src="/static/ara.js" defer></script>
+  <script src="/static/presence.js" defer></script>
 </head>
 <body>
   <header class="masthead">
@@ -16,7 +17,9 @@
   <main class="room">
     <section class="presence" aria-labelledby="ara-title">
       <div class="portrait">
-        <video id="idle" muted loop playsinline aria-hidden="true" hidden></video>
+        <video id="idle" class="presence-layer" muted loop playsinline aria-hidden="true" hidden></video>
+        <video id="presence-a" class="presence-layer" muted playsinline aria-hidden="true" hidden></video>
+        <video id="presence-b" class="presence-layer" muted playsinline aria-hidden="true" hidden></video>
         <h1 id="ara-title">Ara</h1>
       </div>
       <div class="perception" aria-live="polite" aria-atomic="true">
