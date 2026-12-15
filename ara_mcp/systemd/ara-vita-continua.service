@@ -5,7 +5,7 @@ After=network.target
 [Service]
 Type=simple
 WorkingDirectory=%h/EdgeK-BEAST/.worktrees/ara-shared-presence
-ExecStart=/usr/bin/python3 -m ara_mcp.ara_vita_main --port 8790
+ExecStart=%h/EdgeK-BEAST/.worktrees/ara-shared-presence/.venv/bin/python -m ara_mcp.ara_vita_main --port 8790
 Restart=always
 RestartSec=3
 Environment=PYTHONUNBUFFERED=1
