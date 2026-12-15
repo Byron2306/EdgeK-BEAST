@@ -4,6 +4,7 @@ import { PresenceController } from '../../ara_vita/static/presence.js';
 
 function video() {
   return { hidden: true, dataset: {}, paused: true, playCount: 0, pauseCount: 0,
+    src: '', muted: false, removeAttribute(name) { if (name === 'src') this.src = ''; },
     play() { this.paused = false; this.playCount += 1; return Promise.resolve(); },
     pause() { this.paused = true; this.pauseCount += 1; } };
 }
@@ -29,4 +30,20 @@ test('presence handoff pauses idle, plays explicit speaking once, and returns ne
   controller.setState('resting');
   assert.equal(controller.videos[controller.active].dataset.clipId, 'canonical-loop');
   controller.destroy();
+});
+
+test('speaking video is mirrored silently and restores presence on pause', () => {
+  const a = video(); const b = video();
+  const registry = { fallback: { id: 'canonical-loop', state: 'resting', approved: true, path: '/idle.mp4' }, clips: [] };
+  const controller = new PresenceController(a, b, registry, { reducedMotion: true });
+  controller.setState('resting');
+  const source = video(); source.src = 'blob:speaking'; source.currentSrc = source.src;
+  controller.mirrorSpeaking(source);
+  const mirror = controller.videos[controller.active];
+  assert.equal(mirror.src, source.src);
+  assert.equal(mirror.muted, true);
+  assert.equal(mirror.dataset.clipId, 'speaking-mirror');
+  controller.stopSpeakingMirror(source);
+  assert.equal(controller.currentClip.id, 'canonical-loop');
+  assert.equal(mirror.src, '');
 });

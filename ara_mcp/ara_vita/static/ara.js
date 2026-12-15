@@ -230,9 +230,14 @@ async function installPlayer(row, item, kind, play) {
     if (activePlayback !== player) activePlayback?.pause();
     activePlayback = player;
     idle.pause();
+    if (kind === "video") presenceController?.mirrorSpeaking(player);
   });
-  player.addEventListener("ended", resumeIdle);
+  player.addEventListener("ended", () => {
+    if (kind === "video") presenceController?.stopSpeakingMirror(player);
+    resumeIdle();
+  });
   player.addEventListener("pause", () => {
+    if (kind === "video") presenceController?.stopSpeakingMirror(player);
     if (activePlayback === player) resumeIdle();
   });
   item.node.replaceWith(player);

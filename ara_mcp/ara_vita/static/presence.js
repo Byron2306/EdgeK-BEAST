@@ -19,6 +19,7 @@ class PresenceController {
     this.lastId = null;
     this.lastAt = -Infinity;
     this.currentClip = null;
+    this.speakingMirror = null;
     this.cooldowns = new Map();
     this.active = 0;
   }
@@ -112,7 +113,42 @@ class PresenceController {
     }, delay);
   }
 
-  destroy() { this._cancel(); for (const video of this.videos) { try { video.pause && video.pause(); } catch (_) {} } }
+  // Mirror an explicit MuseTalk video into the portrait layer while the
+  // source player owns audio and controls. The mirror is always muted so the
+  // dashboard cannot play Bella's audio twice.
+  mirrorSpeaking(source) {
+    if (!source || !this.visible) return;
+    this._cancel();
+    const target = this.videos[this.active];
+    if (!target) return;
+    for (const video of this.videos) {
+      if (video !== target) { try { video.pause && video.pause(); } catch (_) {} video.hidden = true; }
+    }
+    target.pause?.();
+    target.muted = true;
+    target.loop = false;
+    target.controls = false;
+    target.src = source.currentSrc || source.src || "";
+    target.dataset.clipId = "speaking-mirror";
+    target.dataset.transition = "hard";
+    target.hidden = false;
+    this.speakingMirror = { source, target };
+    try { const promise = target.play && target.play(); if (promise?.catch) promise.catch(() => {}); } catch (_) {}
+  }
+
+  stopSpeakingMirror(source) {
+    if (!this.speakingMirror || (source && this.speakingMirror.source !== source)) return;
+    const target = this.speakingMirror.target;
+    this.speakingMirror = null;
+    try { target.pause && target.pause(); } catch (_) {}
+    target.removeAttribute?.("src");
+    target.hidden = true;
+    this.currentClip = null;
+    this._cancel();
+    if (this.visible) this._show(this._pick(this.state), this.generation);
+  }
+
+  destroy() { this.stopSpeakingMirror(); this._cancel(); for (const video of this.videos) { try { video.pause && video.pause(); } catch (_) {} } }
 }
 
 if (typeof module !== "undefined") module.exports = { PresenceController };
