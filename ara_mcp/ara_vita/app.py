@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import hashlib
 import hmac
 import ipaddress
 import json
@@ -140,9 +141,12 @@ def _attachment(item: object) -> MediaInput:
     return MediaInput(data, mime, "uploaded")
 
 
-def _turn_input(payload: object) -> tuple[str, MediaInput | None]:
-    if not isinstance(payload, dict) or payload.keys() - {"text", "attachments", "attachment"}:
+def _turn_input(payload: object) -> tuple[str, MediaInput | None, str | None, str | None]:
+    if not isinstance(payload, dict) or payload.keys() - {"text", "attachments", "attachment", "request_id"}:
         raise ValueError("INVALID_TURN")
+    request_id = payload.get("request_id")
+    if "request_id" in payload and (not isinstance(request_id, str) or not _TURN_ID.fullmatch(request_id)):
+        raise ValueError("INVALID_REQUEST_ID")
     text = payload.get("text", "")
     if not isinstance(text, str) or len(text) > 4000:
         raise ValueError("INVALID_TEXT")
@@ -160,9 +164,15 @@ def _turn_input(payload: object) -> tuple[str, MediaInput | None]:
     if len(items) > 1:
         raise ValueError("ONE_ATTACHMENT_ONLY")
     media = validate_attachment_schema(_attachment(item) for item in items)
-    if not text.strip() and media is None:
+    text = text.strip()
+    if not text and media is None:
         raise ValueError("EMPTY_TURN")
-    return text.strip(), media
+    fingerprint = None
+    if request_id is not None:
+        digest = hashlib.sha256(media.data).hexdigest() if media else None
+        original = json.dumps((text, media.mime if media else None, digest), separators=(",", ":"))
+        fingerprint = hashlib.sha256(original.encode("ascii")).hexdigest()
+    return text, media, request_id, fingerprint
 
 
 def _degradations(labels: tuple[str, ...]) -> tuple[str, ...]:
@@ -203,6 +213,7 @@ def create_app(
     if not token or not all(33 <= ord(character) <= 126 for character in token):
         raise ValueError("INVALID_VITA_TOKEN")
     state = VitaState()
+    submissions = asyncio.Lock()
     jobs: set[asyncio.Task] = set()
 
     def run_turn(turn_id: str, text: str, media: MediaInput | None) -> None:
@@ -215,7 +226,13 @@ def create_app(
         try:
             if media is not None:
                 progress("validating")
-                turn_artifacts = artifacts.begin(turn_id)
+                artifact_id = turn_id
+                try:
+                    turn_artifacts = artifacts.begin(artifact_id)
+                except FileExistsError:
+                    # An interrupted attempt can leave an existing artifact directory.
+                    artifact_id = uuid.uuid4().hex
+                    turn_artifacts = artifacts.begin(artifact_id)
                 result = pipeline.run(media, text, turn_artifacts.root)
                 manifest = turn_artifacts.record(result)
                 for label in result.degraded:
@@ -229,6 +246,7 @@ def create_app(
                 state.update(turn_id, "integrating", degraded=degraded)
                 events.append("perception_completed", {
                     "request_id": turn_id,
+                    "artifact_id": artifact_id,
                     "manifest_sha256": manifest,
                     "observation": _compact_sensory({
                         "acoustic": evidence.acoustic, "visual": evidence.visual, "media": evidence.media,
@@ -273,21 +291,47 @@ def create_app(
 
     async def submit(request: Request):
         try:
-            text, media = await asyncio.to_thread(_turn_input, await _read_json(request))
+            text, media, request_id, fingerprint = await asyncio.to_thread(_turn_input, await _read_json(request))
         except ClientDisconnect:
             return _error("CLIENT_DISCONNECTED", 400)
         except ValueError as exc:
             return _error(str(exc), 422)
         except OverflowError as exc:
             return _error(str(exc), 413)
-        turn_id = uuid.uuid4().hex
+        turn_id = request_id or uuid.uuid4().hex
         kind = media.mime.partition("/")[0] if media else None
-        if not state.start(turn_id, text, kind if kind in {"image", "audio", "video"} else None):
-            return _error("TURN_IN_PROGRESS", 409)
-        job = asyncio.create_task(asyncio.to_thread(run_turn, turn_id, text, media))
-        jobs.add(job)
-        job.add_done_callback(jobs.discard)
-        return JSONResponse({"id": turn_id}, status_code=202, headers=_HEADERS)
+        kind = kind if kind in {"image", "audio", "video"} else None
+        acknowledgment = JSONResponse({"id": turn_id}, status_code=202, headers=_HEADERS)
+        async with submissions:
+            accept_new = not state.busy()
+            if fingerprint is not None:
+                try:
+                    accepted, answer = await asyncio.to_thread(
+                        conversation.reconcile_submission, channel_session, turn_id, fingerprint,
+                        accept_new=accept_new,
+                    )
+                except ValueError as exc:
+                    if str(exc) in {"REQUEST_ID_CONFLICT", "REQUEST_SCOPE_CONFLICT"}:
+                        return _error(str(exc), 409)
+                    raise
+                if state.contains(turn_id):
+                    return acknowledgment if accepted else _error("REQUEST_ID_CONFLICT", 409)
+                if answer is not None:
+                    receipt = None
+                    if media is not None:
+                        receipt = await asyncio.to_thread(
+                            events.first_request_event, channel_session, turn_id, "perception_completed",
+                        )
+                    perceived = receipt.body["degraded"] if receipt else ()
+                    state.restore(turn_id, text, kind, answer.reply, _degradations((*perceived, *answer.degraded)))
+                    return acknowledgment
+            if not accept_new:
+                return _error("TURN_IN_PROGRESS", 409)
+            state.start(turn_id, text, kind)
+            job = asyncio.create_task(asyncio.to_thread(run_turn, turn_id, text, media))
+            jobs.add(job)
+            job.add_done_callback(jobs.discard)
+            return acknowledgment
 
     def continuity() -> str:
         try:

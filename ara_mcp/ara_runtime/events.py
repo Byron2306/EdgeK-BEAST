@@ -349,6 +349,32 @@ class EventStore:
         ).fetchone()
         return EventStore._record(row) if row is not None else None
 
+    def accept_turn_submission(
+        self, session_id: str, request_id: str, fingerprint: str, *, accept_new: bool,
+    ) -> bool:
+        """Bind an adapter's input fingerprint before it acknowledges processing."""
+        if not session_id or not request_id or not _SHA256.fullmatch(fingerprint):
+            raise ValueError("INVALID_TURN_SUBMISSION")
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE" if accept_new else "BEGIN")
+            row = connection.execute(
+                "SELECT json_extract(body, '$.fingerprint') FROM runtime_events "
+                "WHERE session_id=? AND json_extract(body, '$.request_id')=? AND kind='turn_submitted'",
+                (session_id, request_id),
+            ).fetchone()
+            if row is not None:
+                if row[0] != fingerprint:
+                    raise ValueError("REQUEST_ID_CONFLICT")
+                return True
+            if self._request_event(connection, session_id, request_id) is not None:
+                raise ValueError("REQUEST_ID_CONFLICT")
+            if not accept_new:
+                return False
+            self._append_in_transaction(
+                connection, "turn_submitted", {"request_id": request_id, "fingerprint": fingerprint}, session_id,
+            )
+            return True
+
     @staticmethod
     def _expired(connection: sqlite3.Connection, event: EventRecord) -> bool:
         if event.kind != "turn_received":
@@ -575,11 +601,14 @@ class EventStore:
 
     def completed_turn(self, session_id: str, request_id: str) -> EventRecord | None:
         """Return the original completion for a request within one session."""
+        return self.first_request_event(session_id, request_id, "turn_completed")
+
+    def first_request_event(self, session_id: str, request_id: str, kind: str) -> EventRecord | None:
         with self._connect() as connection:
             row = connection.execute(
-                "SELECT * FROM runtime_events WHERE kind='turn_completed' AND session_id=? "
+                "SELECT * FROM runtime_events WHERE kind=? AND session_id=? "
                 "AND json_extract(body, '$.request_id')=? ORDER BY seq LIMIT 1",
-                (session_id, request_id),
+                (kind, session_id, request_id),
             ).fetchone()
         return self._record(row) if row is not None else None
 

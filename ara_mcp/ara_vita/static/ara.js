@@ -18,6 +18,7 @@ const labels = {
   validating: "Checking attachment",
   listening: "Listening",
   seeing: "Seeing",
+  listening_and_seeing: "Listening and seeing",
   integrating: "Integrating observations",
   remembering: "Remembering",
   thinking: "Thinking",
@@ -38,6 +39,7 @@ const stageLabels = {
 const errors = {
   TOKEN_REQUIRED: "Enter the dashboard access token.",
   TURN_IN_PROGRESS: "Ara is still working on a turn.",
+  REQUEST_ID_CONFLICT: "This submission ID already belongs to a different turn.",
   MEDIA_TOO_LARGE: "This attachment exceeds the upload limit.",
   REQUEST_TOO_LARGE: "This attachment exceeds the upload limit.",
   MEDIA_DURATION_EXCEEDED: "Audio and video must be 12 seconds or shorter.",
@@ -56,6 +58,8 @@ const extensions = {
 const supported = new Set([...Object.values(extensions), "audio/webm"]);
 let token = sessionStorage.getItem("ara-vita-token") || "";
 let pending = null;
+let messageRevision = 0;
+let retryDraft = null;
 let busy = false;
 let connected = false;
 let submitting = false;
@@ -85,13 +89,16 @@ async function authorized(path, options = {}) {
   });
   if (!result.ok) {
     const {error} = await result.json().catch(() => ({}));
-    throw new Error(error || "REQUEST_FAILED");
+    const failure = new Error(error || "REQUEST_FAILED");
+    failure.status = result.status;
+    throw failure;
   }
   return result;
 }
 
 function updateSend() {
-  send.disabled = !connected || busy || submitting || !(input.value.trim() || pending);
+  updateText(send, retryDraft ? "Retry previous turn" : "Send");
+  send.disabled = !connected || submitting || (!retryDraft && (busy || !(input.value.trim() || pending)));
 }
 
 function removeAttachment() {
@@ -338,7 +345,10 @@ unlock.addEventListener("submit", (event) => {
   tokenField.value = "";
   poll();
 });
-input.addEventListener("input", updateSend);
+input.addEventListener("input", () => {
+  messageRevision += 1;
+  updateSend();
+});
 attachment.addEventListener("change", () => preview(attachment.files[0]));
 element("remove").addEventListener("click", () => {
   removeAttachment();
@@ -352,26 +362,41 @@ composer.addEventListener("submit", async (event) => {
   event.preventDefault();
   if (send.disabled) return;
   notice("composer-error", "");
+  const draft = retryDraft || {
+    id: crypto.randomUUID().replaceAll("-", ""),
+    text: input.value.trim(),
+    revision: messageRevision,
+    attachment: pending,
+  };
   submitting = true;
   updateSend();
+  let posted = false;
   try {
-    const payload = {text: input.value.trim()};
-    const selected = pending;
+    const payload = {request_id: draft.id, text: draft.text};
+    const selected = draft.attachment;
     if (selected) payload.attachments = [{mime: selected.mime, base64: await encode(selected.file)}];
+    posted = true;
     const response = await authorized("/api/turn", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify(payload),
     });
     const turn = await response.json();
+    if (turn.id !== draft.id) throw new Error("REQUEST_FAILED");
     spoken.add(turn.id);
     busy = true;
-    input.value = "";
-    removeAttachment();
+    retryDraft = null;
+    if (messageRevision === draft.revision) input.value = "";
+    if (selected && pending === selected) removeAttachment();
     updateText(element("phase"), labels.queued);
     if (connected) poll();
   } catch (error) {
-    notice("composer-error", problem(error));
+    const uncertain = posted && (!error.status || error.status >= 500);
+    const retryBlocked = retryDraft && ["TURN_IN_PROGRESS", "TOKEN_REQUIRED"].includes(error.message);
+    retryDraft = uncertain || retryBlocked ? draft : null;
+    notice("composer-error", uncertain
+      ? "The dashboard did not confirm this turn. Retry to submit the same message and attachment."
+      : problem(error));
   } finally {
     submitting = false;
     updateSend();

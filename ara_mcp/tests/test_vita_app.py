@@ -10,6 +10,7 @@ import threading
 import time
 import wave
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image
@@ -20,9 +21,10 @@ from ara_mcp.ara_runtime.events import EventStore
 from ara_mcp.ara_sensorium.artifacts import ArtifactStore
 from ara_mcp.ara_sensorium.media import validate_media
 from ara_mcp.ara_sensorium.pipeline import FullPerceptionPipeline, PerceptionResult
+from ara_mcp.ara_sensorium.scheduler import StageScheduler
 from ara_mcp.ara_vita import app as vita_app
 from ara_mcp.ara_vita.app import create_app
-from ara_mcp.ara_vita.state import Playback, ProgressScheduler, report_progress
+from ara_mcp.ara_vita.state import Playback, ProgressScheduler, progress_reporter, report_progress
 
 
 ORIGIN = "http://127.0.0.1:8790"
@@ -227,6 +229,7 @@ def test_schema_rejects_two_empty_bad_base64_and_unknown_fields(deps):
             ({"attachments": [], "text": "  "}, "EMPTY_TURN"),
             ({"attachments": [{"mime": "image/png", "base64": "a====!"}]}, "INVALID_BASE64"),
             ({"text": "Hello", "audio": item}, "INVALID_TURN"),
+            ({"text": "Hello", "request_id": "../bad"}, "INVALID_REQUEST_ID"),
         ]:
             response = client.post("/api/turn", headers=SUBMIT, json=payload)
             assert response.status_code == 422
@@ -317,6 +320,22 @@ def test_progress_degradation_busy_and_path_privacy(deps):
     assert "/private/" not in str(receipt.body)
 
 
+def test_combined_progress_publishes_both_senses_in_one_update(monkeypatch):
+    names = ("hearing_cpu", "hearing_asr", "sight_selection")
+    seen = []
+
+    def run(_scheduler, _stages, _fence, **_options):
+        assert seen == [("listening_and_seeing", names)]
+        return {}
+
+    monkeypatch.setattr(StageScheduler, "run", run)
+    reset = progress_reporter.set(lambda phase, stages: seen.append((phase, stages)))
+    try:
+        ProgressScheduler().run([SimpleNamespace(name=name) for name in names], None)
+    finally:
+        progress_reporter.reset(reset)
+
+
 def test_disconnect_after_request_body_does_not_cancel_shared_turn(deps):
     conversation = deps[3]
     app = build(deps)
@@ -351,6 +370,76 @@ def test_disconnect_after_request_body_does_not_cancel_shared_turn(deps):
 
     asyncio.run(scenario())
     assert conversation.calls[0].text == "Finish this turn"
+
+
+def test_lost_ack_retry_reconciles_one_persisted_turn(deps, tmp_path):
+    events, _, perception, _ = deps
+    prompts = []
+
+    def cloud(messages):
+        prompts.append(messages)
+        return "This is the original reply.", {"model": "fake"}
+
+    perception.degraded = ("hearing_asr_timeout",)
+    conversation = ConversationService(
+        events=events, scope_session=SCOPE, cloud_chat=cloud, local_turn=None, local_status=None,
+        recall=lambda *a, **kw: {"hits": []}, lock_root=tmp_path / "locks", notes=lambda: (),
+        style_path=tmp_path / "style.json", clock=lambda: datetime.now(timezone.utc),
+    )
+    turn_id = "ab" * 16
+    payload = {"request_id": turn_id, "text": "Listen to this", "attachment": attachment("audio/wav", wav())}
+    app = build(deps, conversation=conversation)
+
+    async def drop_ack():
+        body = json.dumps(payload).encode()
+
+        async def receive():
+            return {"type": "http.request", "body": body}
+
+        async def send(message):
+            assert message["type"] == "http.response.start"
+            assert message["status"] == 202
+            raise OSError("submission acknowledgment lost")
+
+        scope = {
+            "type": "http", "method": "POST", "path": "/api/turn", "root_path": "",
+            "scheme": "http", "query_string": b"", "client": ("127.0.0.1", 45678),
+            "headers": [(b"host", b"127.0.0.1:8790"), (b"content-type", b"application/json"),
+                        (b"origin", ORIGIN.encode()), (b"authorization", AUTH["Authorization"].encode())],
+        }
+        with pytest.raises(OSError, match="submission acknowledgment lost"):
+            await app(scope, receive, send)
+
+    def assert_conflict(client, altered):
+        response = client.post("/api/turn", json={**payload, **altered}, headers=SUBMIT)
+        assert (response.status_code, response.json()) == (409, {"error": "REQUEST_ID_CONFLICT"})
+
+    perception.release.clear()
+    with client_for(app) as client:
+        try:
+            client.portal.call(drop_ack)
+            assert perception.entered.wait(5)
+            assert submit(client, payload) == turn_id
+            assert_conflict(client, {"text": "Different caption"})
+            assert_conflict(client, {"attachment": attachment("audio/wav", wav().replace(b"\x10", b"\x11"))})
+        finally:
+            perception.release.set()
+        original = wait_turn(client, turn_id, phase="complete")
+        assert original["reply"] == "This is the original reply."
+        assert submit(client, payload) == turn_id
+        assert wait_turn(client, turn_id, phase="complete") == original
+
+    with client_for(build(deps, conversation=conversation)) as restarted:
+        assert_conflict(restarted, {"text": "Different caption"})
+        assert submit(restarted, payload) == turn_id
+        restored = wait_turn(restarted, turn_id, phase="complete")
+        assert restored["reply"] == original["reply"]
+        assert restored["degraded"] == original["degraded"] == ["hearing_asr_timeout"]
+
+    assert len(prompts) == len(perception.calls) == 1
+    kinds = [event.kind for event in events.session_context(CHANNEL, 20)]
+    for kind in ("turn_submitted", "user_message", "assistant_message", "turn_completed", "perception_completed"):
+        assert kinds.count(kind) == 1
 
 
 def test_playback_ready_before_video_and_authorized_ranges(deps, mp4):

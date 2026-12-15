@@ -82,10 +82,9 @@ class _PendingWrite:
         staging.replace(path)
 
 
-def _persistence_id(request: ConversationRequest) -> str:
-    channel = request.channel_session
+def _persistence_id(channel: str, request_id: str) -> str:
     # The length prefix separates the channel even when either identifier contains colons.
-    identity = f"conversation:{len(channel)}:{channel}:{request.request_id}"
+    identity = f"conversation:{len(channel)}:{channel}:{request_id}"
     if len(identity) <= 128:
         return identity
     return f"conversation-sha256:{hashlib.sha256(identity.encode('utf-8')).hexdigest()}"
@@ -274,6 +273,18 @@ class ConversationService:
             from .ara_capabilities import capability_prompt
             return capability_prompt(None)
         return text if isinstance(text, str) and text.strip() else None
+
+    def reconcile_submission(
+        self, channel: str, request_id: str, fingerprint: str, *, accept_new: bool,
+    ) -> tuple[bool, ConversationResult | None]:
+        """Check an adapter's original input and recover a reply before rerunning perception."""
+        self.events.validate_scope(self.scope_session, channel)
+        persisted_id = _persistence_id(channel, request_id)
+        if not self.events.accept_turn_submission(channel, persisted_id, fingerprint, accept_new=accept_new):
+            return False, None
+        completed = self.events.completed_turn(channel, persisted_id)
+        return True, _completed_result(completed, self.scope_session) if completed is not None else None
+
     def respond(self, request: ConversationRequest) -> ConversationResult:
         if not all(isinstance(value, str) and value.strip() for value in (
             request.request_id, request.scope_session, request.channel_session,
@@ -294,7 +305,7 @@ class ConversationService:
         scope = self.scope_session
         if channel == scope or channel not in self.events.linked_sessions(scope):
             raise ValueError("UNLINKED_CONVERSATION_CHANNEL")
-        request_id = _persistence_id(request)
+        request_id = _persistence_id(channel, request.request_id)
         fingerprint = _conversation_fingerprint(request)
         completed = self.events.completed_turn(channel, request_id)
         if completed is not None:

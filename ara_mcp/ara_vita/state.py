@@ -30,14 +30,13 @@ class ProgressScheduler(StageScheduler):
 
     def run(self, stages, fence, *, deadline_s=None, gpu_lease=None):
         names = tuple(stage.name for stage in stages)
-        phases = []
-        if any(name.startswith("hearing_") for name in names):
-            phases.append("listening")
-        if any(name.startswith("sight_") for name in names):
-            phases.append("seeing")
-        if names and not phases:
-            phases.append("validating")
-        for phase in phases:
+        hearing = any(name.startswith("hearing_") for name in names)
+        sight = any(name.startswith("sight_") for name in names)
+        if names:
+            phase = {
+                (True, True): "listening_and_seeing", (True, False): "listening",
+                (False, True): "seeing", (False, False): "validating",
+            }[hearing, sight]
             report_progress(phase, names)
         return super().run(stages, fence, deadline_s=deadline_s, gpu_lease=gpu_lease)
 
@@ -84,15 +83,33 @@ class VitaState:
         self._turns: dict[str, _Turn] = {}
         self._active: str | None = None
 
-    def start(self, turn_id: str, text: str, kind: str | None) -> bool:
+    def contains(self, turn_id: str) -> bool:
         with self._lock:
-            if self._active is not None:
-                return False
+            return turn_id in self._turns
+
+    def busy(self) -> bool:
+        with self._lock:
+            return self._active is not None
+
+    def start(self, turn_id: str, text: str, kind: str | None) -> None:
+        with self._lock:
             self._turns[turn_id] = _Turn(turn_id, text, kind)
             self._active = turn_id
-            if len(self._turns) > _MAX_TURNS:
-                del self._turns[next(iter(self._turns))]
-            return True
+            self._trim_turns()
+
+    def restore(
+        self, turn_id: str, text: str, kind: str | None, reply: str, degraded: tuple[str, ...],
+    ) -> None:
+        with self._lock:
+            self._turns[turn_id] = _Turn(
+                turn_id, text, kind, phase="complete", phases=["complete"], degraded=degraded, reply=reply,
+            )
+            self._trim_turns()
+
+    def _trim_turns(self) -> None:
+        if len(self._turns) > _MAX_TURNS:
+            oldest = next(turn_id for turn_id in self._turns if turn_id != self._active)
+            del self._turns[oldest]
 
     def update(self, turn_id: str, phase: str | None = None, *, stages=(), **changes) -> None:
         with self._lock:
