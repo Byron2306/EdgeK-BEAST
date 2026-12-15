@@ -1,0 +1,26 @@
+{
+  "status": "staged_non_live",
+  "branch": "Ara",
+  "dashboard": "127.0.0.1:8790",
+  "service_unit": "ara_mcp/systemd/ara-vita-continua.service",
+  "restart_policy": "Restart=always",
+  "live_install": false,
+  "live_restart": false,
+  "live_database_mutation": false,
+  "manual_telegram_poller": false,
+  "verification": {
+    "runtime_health": "ok",
+    "full_perception_focused_tests": 108,
+    "dashboard_focused_tests": 167,
+    "task5_focused_tests": 266,
+    "browser_smoke_widths": [390, 1280],
+    "model_execution_live": "deferred",
+    "bella_musetalk_live": "deferred"
+  },
+  "known_environment_failures": [
+    "six pre-existing cognition baseline failures",
+    "missing external identity fixture tests",
+    "missing external runtime interpreter smoke test"
+  ],
+  "rollback": "Restore prior code/configuration while retaining append-only events. Emergency database restore requires stopping both event writers, restoring an online backup, verifying the chain, then restarting runtime followed by bridge."
+}

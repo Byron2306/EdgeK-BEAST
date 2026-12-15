@@ -60,6 +60,8 @@ Run it a second time and require `imported=0` with unchanged link event IDs. Bef
 
 Live link/import application and sequential service restarts are intentionally deferred until the shared-continuity, full-perception, and living-presence changes pass final review. During that rollout, verify runtime health and a clean error journal after restarting the runtime, then restart the bridge and confirm it is still the only poller. The non-live acceptance receipt is at `ara_mcp/evidence/ara-continuity-acceptance.json`.
 
+The staged full-perception Vita unit is `ara_mcp/systemd/ara-vita-continua.service`; its non-live acceptance receipt is `ara_mcp/evidence/ara-full-perception-acceptance.json`. It is intentionally not installed or restarted by this branch yet. Install only during the explicit final rollout after perception and living-presence review.
+
 
 ## Photo presets (poses / lingerie / acts / toys)
 
