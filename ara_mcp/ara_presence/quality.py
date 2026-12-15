@@ -120,10 +120,21 @@ def analyze_clip(path: Path, neutral_reference: Path) -> QualityReport:
 
 def compatible(a: PresenceClip, b: PresenceClip, threshold: float) -> bool:
     """Return whether two registry clips can be cross-faded without a jump."""
-    if not isinstance(threshold, (int, float)) or not math.isfinite(threshold) or threshold < 0:
+    if (not isinstance(threshold, (int, float)) or not math.isfinite(threshold)
+            or threshold < 0 or threshold > 1):
         return False
+    left, right = a.exit_signature, b.entry_signature
+    if left == right:
+        distance = 0.0
+    elif (len(left) == len(right) and len(left) > 0
+          and all(ch in "0123456789abcdefABCDEF" for ch in left + right)):
+        # Boundary signatures are compact perceptual digests. Normalized bit
+        # distance gives callers a real tolerance while retaining exact-match
+        # behavior; it is intentionally only a transition heuristic.
+        distance = sum((x ^ y).bit_count() for x, y in zip(bytes.fromhex(left), bytes.fromhex(right))) / (4 * len(left))
+    else:
+        distance = 1.0
     return (
         a.width == b.width and a.height == b.height and a.fps == b.fps
-        and a.exit_signature == b.entry_signature
-        and threshold >= 0
+        and distance <= threshold
     )
