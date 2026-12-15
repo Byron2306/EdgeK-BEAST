@@ -62,6 +62,8 @@ Live link/import application and sequential service restarts are intentionally d
 
 The staged full-perception Vita unit is `ara_mcp/systemd/ara-vita-continua.service`; its non-live acceptance receipt is `ara_mcp/evidence/ara-full-perception-acceptance.json`. It is intentionally not installed or restarted by this branch yet. Install only during the explicit final rollout after perception and living-presence review.
 
+Living Presence handoff checks are staged at `ara_mcp/evidence/ara-presence-acceptance.json`. They verify the browser's silent idle-to-speaking-to-idle transition and canonical fallback in-process. MuseTalk playback, GPU-idle behavior, browser soak, and service restart remain live rollout checks; no service was restarted by this branch.
+
 
 ## Photo presets (poses / lingerie / acts / toys)
 

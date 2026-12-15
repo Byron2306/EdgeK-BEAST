@@ -53,6 +53,7 @@ class PresenceController {
   setState(name) {
     const allowed = ["resting", "listening", "thinking", "warm_reply", "speaking", "disconnected"];
     if (!allowed.includes(name)) name = "resting";
+    if (name === this.state && this.currentClip) return this.state;
     this.state = name;
     this._cancel();
     if (this.visible) this._show(this._pick(name), this.generation);
@@ -80,6 +81,7 @@ class PresenceController {
     this.active = 1 - this.active;
     const next = this.videos[this.active];
     if (!next) return;
+    if (target && target !== next) { try { target.pause && target.pause(); } catch (_) {} }
     next.dataset.clipId = clip.id;
     next.dataset.transition = compatible && requested.id === clip.id ? "crossfade" : "hard";
     if (clip.path) next.src = clip.path;

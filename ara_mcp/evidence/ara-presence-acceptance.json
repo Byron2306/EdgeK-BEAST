@@ -1,0 +1,20 @@
+{
+  "status": "staged_non_live",
+  "branch": "Ara",
+  "tests": {
+    "presence_handoff": "node --test ara_mcp/tests/js/presence_handoff.test.mjs",
+    "result": "passed"
+  },
+  "verified": [
+    "silent idle controller is replaced by explicit speaking state",
+    "speaking media is not replayed by idle resume logic",
+    "return to resting selects canonical fallback"
+  ],
+  "not_verified": [
+    "live MuseTalk render",
+    "GPU memory during idle",
+    "browser soak",
+    "ara-vita-continua.service restart"
+  ],
+  "rollback": "Remove the presence registry configuration and stop using the staged dashboard unit; canonical loop remains fallback."
+}
