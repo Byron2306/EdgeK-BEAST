@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ara · Vita Continua</title>
+  <link rel="stylesheet" href="/static/ara.css">
+  <script src="/static/ara.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <a class="wordmark" href="/" aria-label="Vita Continua home">Vita <em>Continua</em></a>
+    <p class="continuity" id="continuity">Local dashboard</p>
+  </header>
+
+  <main class="room">
+    <section class="presence" aria-labelledby="ara-title">
+      <div class="portrait">
+        <video id="idle" muted loop playsinline aria-hidden="true" hidden></video>
+        <h1 id="ara-title">Ara</h1>
+      </div>
+      <div class="perception" aria-live="polite" aria-atomic="true">
+        <p class="phase" id="phase">Locked</p>
+        <p class="stages" id="stages" hidden></p>
+      </div>
+    </section>
+
+    <section class="conversation" aria-label="Conversation with Ara">
+      <form id="unlock" class="console">
+        <label for="token">Dashboard access token</label>
+        <div class="entry">
+          <input id="token" type="password" autocomplete="off" required>
+          <button type="submit">Connect</button>
+        </div>
+        <p id="unlock-error" class="error" role="alert" hidden></p>
+      </form>
+
+      <div id="dialogue" hidden>
+        <div id="timeline" role="log" aria-label="Recent turns"></div>
+        <form id="composer" class="console">
+          <label for="message">Message to Ara</label>
+          <textarea id="message" rows="3" maxlength="4000"></textarea>
+          <div class="attachment-preview" id="preview" hidden>
+            <div id="preview-media"></div>
+            <div>
+              <p id="preview-name"></p>
+              <button id="remove" class="secondary" type="button">Remove attachment</button>
+            </div>
+          </div>
+          <div class="composer-actions">
+            <div class="file-control">
+              <input id="attachment" type="file" accept="image/*,audio/*,video/*">
+              <label for="attachment">Attach a file</label>
+            </div>
+            <button id="send" type="submit" disabled>Send</button>
+          </div>
+          <p id="composer-error" class="error" role="alert" hidden></p>
+        </form>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
