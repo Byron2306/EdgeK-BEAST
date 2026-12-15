@@ -25,6 +25,7 @@ if __package__ in {None, ""}:
 from ara_mcp.ara_sensorium.artifacts import ArtifactStore
 from ara_mcp.ara_sensorium.pipeline import FullPerceptionPipeline
 from ara_mcp.ara_vita.app import create_app
+from ara_mcp.ara_presence.registry import PresenceRegistry
 from ara_mcp.ara_vita.state import PLAYBACK_LIMIT, Playback, ProgressScheduler, report_progress
 
 
@@ -121,6 +122,18 @@ def build_app(*, token: str, port: int = 8790):
         "ARA_VITA_LEGACY_ADAPTER", str(Path.home() / "Downloads/vita_continua_arae_r4.py"),
     )).expanduser()
     presentation = _Presentation(script, pipeline)
+    presence = None
+    presence_root = None
+    configured_presence = os.environ.get("ARA_VITA_PRESENCE_REGISTRY")
+    default_presence = Path(__file__).resolve().parent / "ara_presence/assets/presence.json"
+    manifest = Path(configured_presence).expanduser() if configured_presence else default_presence
+    if manifest.is_file():
+        try:
+            presence = PresenceRegistry.load(manifest)
+            presence_root = manifest.parent
+        except (OSError, ValueError) as exc:
+            # A bad optional library must never prevent the cognition dashboard from starting.
+            print(f"Vita presence registry unavailable: {type(exc).__name__}", file=sys.stderr)
     try:
         idle = _playback(_asset("ARA_VITA_IDLE_VIDEO", "forma", "render/samples/ara-cream.mp4"), "video/mp4")
     except (OSError, ValueError):
@@ -130,6 +143,7 @@ def build_app(*, token: str, port: int = 8790):
         artifacts=ArtifactStore(artifact_root, events), channel_session=channel,
         token=token, port=port, synthesize=presentation.synthesize, idle=idle,
         render=presentation.render if os.environ.get("ARA_VITA_MUSETALK") == "1" else None,
+        presence=presence, presence_root=presence_root,
     )
 
 

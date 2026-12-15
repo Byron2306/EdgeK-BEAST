@@ -66,6 +66,33 @@ let submitting = false;
 let pollTimer;
 let idleRequested = false;
 let activePlayback;
+let presenceController;
+let presenceLoaded = false;
+
+async function loadPresence() {
+  try {
+    const response = await authorized("/api/presence");
+    const registry = await response.json();
+    if (typeof window.PresenceController !== "function") return;
+    presenceController?.destroy();
+    presenceController = new window.PresenceController(element("presence-a"), element("presence-b"), registry, {
+      reducedMotion: reducedMotion.matches,
+    });
+    presenceLoaded = true;
+    presenceController.setState("resting");
+  } catch (_) {
+    presenceLoaded = false;
+  }
+}
+
+function presenceState(phase) {
+  if (["validating", "listening", "seeing", "listening_and_seeing"].includes(phase)) return "listening";
+  if (["integrating", "remembering", "thinking"].includes(phase)) return "thinking";
+  if (["synthesizing", "rendering"].includes(phase)) return "speaking";
+  if (phase === "complete") return "warm_reply";
+  if (phase === "failed") return "disconnected";
+  return "resting";
+}
 
 function updateText(node, value) {
   if (node.textContent !== value) node.textContent = value;
@@ -287,6 +314,7 @@ function display(snapshot) {
   };
   updateText(element("continuity"), continuity[snapshot.continuity] || "Local dashboard");
   updateText(element("phase"), labels[current?.phase] || "Available");
+  if (presenceLoaded) presenceController.setState(presenceState(current?.phase));
   notice("stages", current?.stages.map((name) => stageLabels[name] || name).join(" · ") || "");
   showTurns(snapshot.turns);
   showIdle(snapshot.idle);
@@ -306,6 +334,7 @@ function lock() {
   idle.removeAttribute("src");
   idle.hidden = true;
   idleRequested = false;
+  presenceController?.setState("disconnected");
   updateText(element("continuity"), "Local dashboard");
   updateText(element("phase"), "Locked");
   notice("stages", "");
@@ -324,6 +353,7 @@ async function poll() {
     dialogue.hidden = false;
     notice("unlock-error", "");
     display(snapshot);
+    if (!presenceLoaded) loadPresence();
     if (firstConnection) input.focus();
   } catch (error) {
     if (error.message === "TOKEN_REQUIRED" || !unlock.hidden) {
@@ -357,6 +387,7 @@ element("remove").addEventListener("click", () => {
 reducedMotion.addEventListener("change", () => {
   if (reducedMotion.matches) idle.pause();
   else resumeIdle();
+  presenceController?.setReducedMotion(reducedMotion.matches);
 });
 composer.addEventListener("submit", async (event) => {
   event.preventDefault();
