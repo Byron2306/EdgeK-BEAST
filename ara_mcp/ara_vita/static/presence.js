@@ -18,6 +18,7 @@ class PresenceController {
     this.generation = 0;
     this.lastId = null;
     this.lastAt = -Infinity;
+    this.currentClip = null;
     this.cooldowns = new Map();
     this.active = 0;
   }
@@ -35,6 +36,16 @@ class PresenceController {
     let cursor = this.random() * total;
     for (const clip of pool) { cursor -= Math.max(0, Number(clip.weight) || 1); if (cursor <= 0) return clip; }
     return pool[pool.length - 1];
+  }
+
+  _compatible(from, to) {
+    if (!from || !to || from.id === to.id) return true;
+    if (typeof this.registry.compatible === "function") {
+      return !!this.registry.compatible(from, to, this.registry.compatibilityThreshold ?? 0);
+    }
+    if (["width", "height", "fps"].some(key => from[key] != null && to[key] != null && from[key] !== to[key])) return false;
+    if (from.exit_signature == null || to.entry_signature == null) return true;
+    return from.exit_signature === to.entry_signature;
   }
 
   _cancel() { if (this.timer !== null) { this.clearTimer(this.timer); this.timer = null; } this.generation += 1; }
@@ -62,16 +73,21 @@ class PresenceController {
 
   _show(clip, generation) {
     if (!clip || generation !== this.generation || !this.visible) return;
+    const requested = clip;
+    const compatible = this._compatible(this.currentClip, clip);
+    if (!compatible && clip.id !== this.registry.fallback.id) clip = this.registry.fallback;
     const target = this.videos[this.active];
     this.active = 1 - this.active;
     const next = this.videos[this.active];
     if (!next) return;
     next.dataset.clipId = clip.id;
+    next.dataset.transition = compatible && requested.id === clip.id ? "crossfade" : "hard";
     if (clip.path) next.src = clip.path;
     next.hidden = false;
     if (target && target !== next) target.hidden = true;
     try { const p = next.play && next.play(); if (p && p.catch) p.catch(() => {}); } catch (_) {}
     this.lastId = clip.id;
+    this.currentClip = clip;
     this.lastAt = this.now();
     this.cooldowns.set(clip.id, this.now() + Math.max(0, Number(clip.cooldown_s) || 0) * 1000);
     if (!this.reducedMotion && this.state === "resting") this._scheduleGesture(generation);
@@ -83,7 +99,13 @@ class PresenceController {
       this.timer = null;
       if (generation !== this.generation || !this.visible || this.state !== "resting") return;
       const gestures = (this.registry.clips || []).filter(c => c.approved !== false && ["blink", "glance_left", "glance_right", "head_tilt", "soft_smile", "mouth_relaxation"].includes(c.state));
-      if (gestures.length) this._show(gestures[Math.floor(this.random() * gestures.length)], generation);
+      if (gestures.length) {
+        const total = gestures.reduce((n, item) => n + Math.max(0, Number(item.weight) || 1), 0) || gestures.length;
+        let cursor = this.random() * total;
+        let selected = gestures[gestures.length - 1];
+        for (const item of gestures) { cursor -= Math.max(0, Number(item.weight) || 1); if (cursor <= 0) { selected = item; break; } }
+        this._show(selected, generation);
+      }
       else this._show(this._pick("resting"), generation);
     }, delay);
   }
