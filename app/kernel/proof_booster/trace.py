@@ -78,17 +78,62 @@ def verify_canonical_trace(trace: dict[str, Any]) -> dict[str, Any]:
     return {"ok": not errors, "event_count": len(events), "trace_hash": actual_hash, "history_heads": histories.get("history_heads", {}), "errors": errors}
 
 
+def _accepted_as_original(candidate: list[dict[str, Any]], *, reference_event_count: int, reference_history_heads: dict[str, str]) -> bool:
+    """Missed-mutation predicate: the candidate verifies, is canonical, and matches the reference envelope.
+
+    A candidate is only "accepted as original" when its per-run chains verify,
+    its global event IDs are unique, its order is canonical, and both the event
+    count and per-run head map equal the baseline reference.
+    """
+    try:
+        histories = verify_event_histories(candidate)
+        return bool(histories["ok"] and _events_are_canonical(candidate) and len(candidate) == reference_event_count
+                    and histories.get("history_heads") == reference_history_heads)
+    except (TypeError, ValueError, AttributeError):
+        return False
+
+
+def _shrink_counterexample(counterexample: list[dict[str, Any]], still_failing: Any, *, max_checks: int = 10000) -> tuple[list[dict[str, Any]], int]:
+    """Greedy deterministic deletion shrinker; every kept candidate must still satisfy ``still_failing``.
+
+    Bounded by ``max_checks`` predicate evaluations. Returns the shrunk trace and the number of checks used.
+    """
+    shrunk = list(counterexample)
+    checks = 0
+    changed = True
+    while changed and len(shrunk) > 1 and checks < max_checks:
+        changed = False
+        for i in range(len(shrunk)):
+            if checks >= max_checks:
+                break
+            candidate = shrunk[:i] + shrunk[i + 1:]
+            checks += 1
+            if still_failing(candidate):
+                shrunk, changed = candidate, True
+                break
+    return shrunk, checks
+
+
 def fuzz_trace(events: list[dict[str, Any]], *, seed: int, cases: int = 100) -> dict[str, Any]:
     rng = random.Random(seed)
     failures = []
     detected = 0
+    executed = 0
     mutations = ["swap", "drop", "payload", "previous_hash", "event_hash"]
+    requested = max(0, int(cases))
     baseline = verify_event_histories(events)
     if not _events_are_canonical(events):
         baseline = {**baseline, "ok": False, "errors": [*baseline.get("errors", []), {"reason": "event_order_not_canonical"}]}
+    reference_heads = baseline.get("history_heads", {})
     if not baseline["ok"]:
-        return {"ok": False, "seed": seed, "cases": 0, "first_divergence": {"case": 0, "mutation": "baseline_invalid", "result": baseline}, "minimal_counterexample": events[:1]}
-    for case in range(max(0, int(cases))):
+        return {"ok": False, "reason": "baseline_invalid", "seed": seed, "cases": 0, "executed_cases": 0, "requested_cases": requested, "first_divergence": {"case": 0, "mutation": "baseline_invalid", "result": baseline}, "minimal_counterexample": events[:1]}
+    if not events:
+        # An empty baseline offers nothing to mutate: every case would be skipped,
+        # so the campaign proves nothing and must not report success.
+        return {"ok": False, "reason": "empty_baseline", "seed": seed, "cases": 0, "executed_cases": 0, "requested_cases": requested, "mutations": mutations, "detected": 0,
+                "first_divergence": {"case": 0, "mutation": "empty_baseline", "reason": "empty_baseline"}, "shrunk": False, "baseline": baseline,
+                "reference_event_count": 0, "reference_history_heads": reference_heads}
+    for case in range(requested):
         mutated = [dict(event) for event in events]
         mutation = rng.choice(mutations)
         if len(mutated) < 2 and mutation == "swap":
@@ -107,25 +152,26 @@ def fuzz_trace(events: list[dict[str, Any]], *, seed: int, cases: int = 100) -> 
             mutated[index]["previous_hash"] = "sha256:forged"
         elif mutation == "event_hash":
             mutated[index]["event_hash"] = "sha256:forged"
+        executed += 1
         # The supplied trace length and authenticated head are the reference
         # envelope. A valid prefix after tail truncation is still divergent.
-        histories = verify_event_histories(mutated)
-        accepted_as_original = histories["ok"] and _events_are_canonical(mutated) and len(mutated) == len(events) and histories.get("history_heads") == baseline.get("history_heads")
-        if accepted_as_original:
+        if _accepted_as_original(mutated, reference_event_count=len(events), reference_history_heads=reference_heads):
             failures.append({"case": case, "mutation": mutation, "index": index, "trace": mutated})
             break
         detected += 1
+    if executed == 0:
+        return {"ok": False, "reason": "insufficient_coverage", "seed": seed, "cases": 0, "executed_cases": 0, "requested_cases": requested, "mutations": mutations, "detected": 0,
+                "first_divergence": {"case": 0, "mutation": "insufficient_coverage", "reason": "insufficient_coverage"}, "shrunk": False, "baseline": baseline,
+                "reference_event_count": len(events), "reference_history_heads": reference_heads}
     first = failures[0] if failures else None
     if first:
-        # Greedy deterministic deletion shrinker, preserving the discovered failure.
-        shrunk = list(first["trace"])
-        changed = True
-        while changed and len(shrunk) > 1:
-            changed = False
-            for i in range(len(shrunk)):
-                candidate = shrunk[:i] + shrunk[i + 1:]
-                if not verify_history(candidate)["ok"]:
-                    shrunk, changed = candidate, True
-                    break
+        # Shrink with the exact missed-mutation predicate that flagged the counterexample,
+        # against the same original reference count and per-run heads.
+        def still_failing(candidate: list[dict[str, Any]]) -> bool:
+            return _accepted_as_original(candidate, reference_event_count=len(events), reference_history_heads=reference_heads)
+        shrunk, shrink_checks = _shrink_counterexample(first["trace"], still_failing)
         first["minimal_counterexample"] = shrunk
-    return {"ok": not failures, "seed": seed, "cases": max(0, int(cases)), "mutations": mutations, "detected": detected, "first_divergence": first, "shrunk": bool(first), "baseline": baseline, "reference_event_count": len(events), "reference_history_heads": baseline.get("history_heads", {})}
+        first["minimal_counterexample_still_failing"] = still_failing(shrunk)
+        first["shrink_checks"] = shrink_checks
+    return {"ok": not failures, "reason": "missed_mutation" if failures else "all_mutations_detected", "seed": seed, "cases": requested, "executed_cases": executed, "requested_cases": requested,
+            "mutations": mutations, "detected": detected, "first_divergence": first, "shrunk": bool(first), "baseline": baseline, "reference_event_count": len(events), "reference_history_heads": reference_heads}

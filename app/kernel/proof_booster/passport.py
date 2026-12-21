@@ -40,8 +40,15 @@ def issue_passport(subject: str, audience: str, *, binding: str = "", secret: st
     return body + "." + sig
 
 
-def admit_passport(token: str, audience: str, *, binding: str = "", secret: str | bytes | None = None, replay_db: str | Path, now: int | None = None, leeway_seconds: int = 15) -> dict[str, Any]:
-    """Validate and atomically consume jti; a valid token is admitted once only."""
+def admit_passport(token: str, audience: str, *, binding: str = "", secret: str | bytes | None = None, replay_db: str | Path, now: int | None = None, leeway_seconds: int = 15, consume: bool = True) -> dict[str, Any]:
+    """Validate and atomically consume jti; a valid token is admitted once only.
+
+    With ``consume=False`` the passport is fully validated (signature, audience,
+    binding, claims, freshness) and checked against already-consumed nonces, but
+    nothing is written to the replay database: no table creation, no expiry
+    pruning and no nonce insert. Shadow/kill-switch observation therefore never
+    spends a passport that enforcement may need later.
+    """
     try:
         body, supplied = str(token or "").split(".", 1)
         expected = _b64(hmac.new(_secret(secret), body.encode("ascii"), hashlib.sha256).digest())
@@ -58,24 +65,40 @@ def admit_passport(token: str, audience: str, *, binding: str = "", secret: str 
         if int(claims.get("iat", 0)) > current + int(leeway_seconds) or int(claims.get("exp", 0)) <= current:
             return {"ok": False, "reason": "expired_or_not_yet_valid"}
         path = Path(replay_db)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(str(path), timeout=5) as db:
-            db.execute("CREATE TABLE IF NOT EXISTS consumed_passports(jti TEXT PRIMARY KEY, expires INTEGER NOT NULL)")
-            db.execute("DELETE FROM consumed_passports WHERE expires < ?", (current,))
-            try:
-                db.execute("INSERT INTO consumed_passports(jti,expires) VALUES(?,?)", (str(claims["jti"]), int(claims["exp"])))
-            except sqlite3.IntegrityError:
-                return {"ok": False, "reason": "replay"}
-        return {"ok": True, "subject": str(claims["sub"]), "audience": audience, "expires_at": int(claims["exp"]), "jti_hash": hashlib.sha256(str(claims["jti"]).encode()).hexdigest()}
+        if not consume:
+            if path.exists():
+                db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
+                try:
+                    has_table = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='consumed_passports'").fetchone()
+                    if has_table and db.execute("SELECT 1 FROM consumed_passports WHERE jti=? AND expires >= ?", (str(claims["jti"]), current)).fetchone():
+                        return {"ok": False, "reason": "replay"}
+                finally:
+                    db.close()
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with sqlite3.connect(str(path), timeout=5) as db:
+                db.execute("CREATE TABLE IF NOT EXISTS consumed_passports(jti TEXT PRIMARY KEY, expires INTEGER NOT NULL)")
+                db.execute("DELETE FROM consumed_passports WHERE expires < ?", (current,))
+                try:
+                    db.execute("INSERT INTO consumed_passports(jti,expires) VALUES(?,?)", (str(claims["jti"]), int(claims["exp"])))
+                except sqlite3.IntegrityError:
+                    return {"ok": False, "reason": "replay"}
+        return {"ok": True, "subject": str(claims["sub"]), "audience": audience, "expires_at": int(claims["exp"]), "jti_hash": hashlib.sha256(str(claims["jti"]).encode()).hexdigest(), "nonce_consumed": bool(consume)}
     except (ValueError, TypeError, KeyError, json.JSONDecodeError, OSError, sqlite3.Error):
         return {"ok": False, "reason": "malformed_or_unavailable"}
 
 
 def admission_decision(request: Any, root: str | Path, audience: str, *, binding: str = "") -> dict[str, Any]:
-    """Feature policy: shadow reports; enforce requires cookie; kill switch disables enforcement."""
+    """Feature policy: shadow reports; enforce requires cookie; kill switch disables enforcement.
+
+    The one-use nonce is consumed only when enforcement is active (enforce mode
+    and kill switch off). In default/shadow mode or with the kill switch on, a
+    presented passport is validated read-only so it is not spent before
+    enforcement is enabled.
+    """
     mode = os.environ.get("BEAST_PROOF_BOOSTER_MODE", "shadow").strip().lower()
     killed = os.environ.get("BEAST_PROOF_BOOSTER_KILL_SWITCH", "0").strip().lower() in {"1", "true", "yes", "on"}
     enforce = mode == "enforce" and not killed
     token = request.cookies.get("beast_passport", "") if request is not None else ""
-    result = admit_passport(token, audience, binding=binding, replay_db=Path(root) / ".beast" / "proof_booster" / "passport_replay.sqlite3") if token else {"ok": False, "reason": "missing_cookie"}
+    result = admit_passport(token, audience, binding=binding, replay_db=Path(root) / ".beast" / "proof_booster" / "passport_replay.sqlite3", consume=enforce) if token else {"ok": False, "reason": "missing_cookie"}
     return {**result, "mode": mode, "enforced": enforce, "allowed": bool(result.get("ok") or not enforce), "kill_switch": killed}
