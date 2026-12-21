@@ -1,0 +1,2563 @@
+{
+  "track": "A_HARDENING_CROSS_COMPILER_FUZZ_CI",
+  "generated_local": "2026-12-21T08:11:59+02:00",
+  "host": "Lenovo (nice -n19 ionice -c3)",
+  "sources": {
+    "graph.c": "d11ac133ef57e19a849f857d4faee2163efeb4ac09ea3aa9b1195aedd6c7aa08",
+    "split.bin": "a52bc999fd6afded9bc2905240f37cbf2f43c12bb32ee84b17643e40aa17f63f",
+    "identical_to_PROBATIO_R24_QUAL_track_a": true
+  },
+  "compilers": {
+    "gcc": "gcc (Debian 14.2.0-19) 14.2.0",
+    "clang": "Debian clang version 19.1.7 (3+b1)"
+  },
+  "libraries": {
+    "libgraph_gcc_o2.so": "b6ed42760861f5272e879b5dccc5d2a3b118ef14c67944d3b7ba8d267f930dfc",
+    "libgraph_clang_o2.so": "82bc9f5f7a5d7449b227c42f5d3a89d4efed4eaec5df31482c2b23c1ef6f5ae1",
+    "gcc_lib_identical_to_QUAL_libgraph_r24": true,
+    "build_warnings": {
+      "gcc": "",
+      "clang": ""
+    }
+  },
+  "abi_probe": {
+    "gcc": [
+      "sizeof(int)=4 sizeof(void*)=8 sizeof(Node)=100 alignof(Node)=4",
+      "Node.p=0 Node.head=8 Node.next=12 Node.prev=20 Node.value=28",
+      "Node.on=32 Node.dirty=33 Node.defined=34 Node.def=35 Node.id=67",
+      "offsetof(Graph,nodes)=560 offsetof(Graph,table)=28 offsetof(Graph,failed)=24 offsetof(Graph,ctx)=544"
+    ],
+    "clang": [
+      "sizeof(int)=4 sizeof(void*)=8 sizeof(Node)=100 alignof(Node)=4",
+      "Node.p=0 Node.head=8 Node.next=12 Node.prev=20 Node.value=28",
+      "Node.on=32 Node.dirty=33 Node.defined=34 Node.def=35 Node.id=67",
+      "offsetof(Graph,nodes)=560 offsetof(Graph,table)=28 offsetof(Graph,failed)=24 offsetof(Graph,ctx)=544"
+    ],
+    "gcc_eq_clang": true
+  },
+  "sweep": {
+    "pairs_per_mode": 65536,
+    "modes": [
+      0,
+      1,
+      2
+    ],
+    "gcc_eq_clang_bit_for_bit": true,
+    "matches_nand_reference": true,
+    "random_tables_gcc_eq_clang": 64,
+    "bad_sweep_args_refused_per_compiler": 5
+  },
+  "fuzz": {
+    "transitions": 100000,
+    "valid_batches": 84780,
+    "topologies": 400,
+    "lane_compares": 85180,
+    "oracle_checks": 8911,
+    "snapshot_sha256_checks": 8510,
+    "refusals": 57244,
+    "refusal_state_unchanged": 13415,
+    "zero_batch_noop": 909,
+    "withdrawals": 27810,
+    "reissues": 23499,
+    "rewires": 112664,
+    "input_edits": 72170,
+    "toggles": 18608,
+    "multi_edit_batches": 60623,
+    "sel_dirty_total": 10684943,
+    "dense_eval_total": 18447329,
+    "make_graph_refusals": 17,
+    "selective_work_ratio": 0.5792,
+    "refusal_kinds": {
+      "forward_parent": 790,
+      "input_byte_negative": 903,
+      "self_cycle": 823,
+      "rewire_input_node": 809,
+      "atomic_partial_batch": 826,
+      "huge_m": 883,
+      "bad_toggle_value": 907,
+      "input_edit_on_gate": 801,
+      "null_edits": 890,
+      "negative_m": 883,
+      "negative_index": 941,
+      "input_byte_oob": 897,
+      "oob_index": 1339,
+      "bad_kind": 888,
+      "parent_below_minus1": 835,
+      "null_graph": 896
+    },
+    "make_graph_negative_cases": {
+      "n=2": "refused_both",
+      "n=0": "refused_both",
+      "n=-5": "refused_both",
+      "n=1000001": "refused_both",
+      "mode=3": "refused_both",
+      "mode=-1": "refused_both",
+      "sel=2": "refused_both",
+      "null_p": "refused_both",
+      "null_enabled": "refused_both",
+      "null_inputs": "refused_both",
+      "null_table": "refused_both",
+      "input=256": "refused_both",
+      "input=-1": "refused_both",
+      "enabled=2": "refused_both",
+      "self_parent": "refused_both",
+      "forward_parent": "refused_both",
+      "parent=-2": "refused_both"
+    },
+    "topologies_list": [
+      {
+        "n": 4,
+        "mode": 2,
+        "density_class": 0,
+        "start_transition": 0
+      },
+      {
+        "n": 1024,
+        "mode": 1,
+        "density_class": 3,
+        "start_transition": 250
+      },
+      {
+        "n": 5,
+        "mode": 1,
+        "density_class": 1,
+        "start_transition": 500
+      },
+      {
+        "n": 1024,
+        "mode": 0,
+        "density_class": 3,
+        "start_transition": 750
+      },
+      {
+        "n": 64,
+        "mode": 0,
+        "density_class": 1,
+        "start_transition": 1000
+      },
+      {
+        "n": 256,
+        "mode": 0,
+        "density_class": 0,
+        "start_transition": 1250
+      },
+      {
+        "n": 5,
+        "mode": 1,
+        "density_class": 0,
+        "start_transition": 1500
+      },
+      {
+        "n": 100,
+        "mode": 0,
+        "density_class": 2,
+        "start_transition": 1750
+      },
+      {
+        "n": 8,
+        "mode": 2,
+        "density_class": 1,
+        "start_transition": 2000
+      },
+      {
+        "n": 3,
+        "mode": 1,
+        "density_class": 3,
+        "start_transition": 2250
+      },
+      {
+        "n": 64,
+        "mode": 1,
+        "density_class": 2,
+        "start_transition": 2500
+      },
+      {
+        "n": 17,
+        "mode": 0,
+        "density_class": 3,
+        "start_transition": 2750
+      },
+      {
+        "n": 32,
+        "mode": 2,
+        "density_class": 2,
+        "start_transition": 3000
+      },
+      {
+        "n": 64,
+        "mode": 2,
+        "density_class": 0,
+        "start_transition": 3250
+      },
+      {
+        "n": 255,
+        "mode": 2,
+        "density_class": 0,
+        "start_transition": 3500
+      },
+      {
+        "n": 3,
+        "mode": 0,
+        "density_class": 2,
+        "start_transition": 3750
+      },
+      {
+        "n": 3,
+        "mode": 1,
+        "density_class": 0,
+        "start_transition": 4000
+      },
+      {
+        "n": 4,
+        "mode": 2,
+        "density_class": 2,
+        "start_transition": 4250
+      },
+      {
+        "n": 3,
+        "mode": 1,
+        "density_class": 0,
+        "start_transition": 4500
+      },
+      {
+        "n": 255,
+        "mode": 1,
+        "density_class": 1,
+        "start_transition": 4750
+      },
+      {
+        "n": 16,
+        "mode": 1,
+        "density_class": 0,
+        "start_transition": 5000
+      },
+      {
+        "n": 3,
+        "mode": 1,
+        "density_class": 0,
+        "start_transition": 5250
+      },
+      {
+        "n": 100,
+        "mode": 0,
+        "density_class": 2,
+        "start_transition": 5500
+      },
+      {
+        "n": 512,
+        "mode": 1,
+        "density_class": 2,
+        "start_transition": 5750
+      },
+      {
+        "n": 128,
+        "mode": 0,
+        "density_class": 3,
+        "start_transition": 6000
+      },
+      {
+        "n": 777,
+        "mode": 1,
+        "density_class": 3,
+        "start_transition": 6250
+      },
+      {
+        "n": 3,
+        "mode": 0,
+        "density_class": 0,
+        "start_transition": 6500
+      },
+      {
+        "n": 64,
+        "mode": 0,
+        "density_class": 2,
+        "start_transition": 6750
+      },
+      {
+        "n": 16,
+        "mode": 2,
+        "density_class": 3,
+        "start_transition": 7000
+      },
+      {
+        "n": 17,
+        "mode": 2,
+        "density_class": 1,
+        "start_transition": 7250
+      },
+      {
+        "n": 100,
+        "mode": 2,
+        "density_class": 2,
+        "start_transition": 7500
+      },
+      {
+        "n": 3,
+        "mode": 0,
+        "density_class": 1,
+        "start_transition": 7750
+      },
+      {
+        "n": 777,
+        "mode": 2,
+        "density_class": 3,
+        "start_transition": 8000
+      },
+      {
+        "n": 512,
+        "mode": 0,
+        "density_class": 1,
+        "start_transition": 8250
+      },
+      {
+        "n": 64,
+        "mode": 1,
+        "density_class": 1,
+        "start_transition": 8500
+      },
+      {
+        "n": 8,
+        "mode": 1,
+        "density_class": 0,
+        "start_transition": 8750
+      },
+      {
+        "n": 16,
+        "mode": 0,
+        "density_class": 3,
+        "start_transition": 9000
+      },
+      {
+        "n": 100,
+        "mode": 1,
+        "density_class": 0,
+        "start_transition": 9250
+      },
+      {
+        "n": 17,
+        "mode": 0,
+        "density_class": 3,
+        "start_transition": 9500
+      },
+      {
+        "n": 100,
+        "mode": 2,
+        "density_class": 2,
+        "start_transition": 9750
+      },
+      {
+        "n": 1024,
+        "mode": 2,
+        "density_class": 1,
+        "start_transition": 10000
+      },
+      {
+        "n": 1024,
+        "mode": 1,
+        "density_class": 3,
+        "start_transition": 10250
+      },
+      {
+        "n": 4,
+        "mode": 0,
+        "density_class": 1,
+        "start_transition": 10500
+      },
+      {
+        "n": 100,
+        "mode": 2,
+        "density_class": 0,
+        "start_transition": 10750
+      },
+      {
+        "n": 8,
+        "mode": 1,
+        "density_class": 2,
+        "start_transition": 11000
+      },
+      {
+        "n": 300,
+        "mode": 0,
+        "density_class": 1,
+        "start_transition": 11250
+      },
+      {
+        "n": 32,
+        "mode": 0,
+        "density_class": 1,
+        "start_transition": 11500
+      },
+      {
+        "n": 1024,
+        "mode": 0,
+        "density_class": 0,
+        "start_transition": 11750
+      },
+      {
+        "n": 512,
+        "mode": 1,
+        "density_class": 0,
+        "start_transition": 12000
+      },
+      {
+        "n": 300,
+        "mode": 2,
+        "density_class": 3,
+        "start_transition": 12250
+      },
+      {
+        "n": 17,
+        "mode": 2,
+        "density_class": 2,
+        "start_transition": 12500
+      },
+      {
+        "n": 4,
+        "mode": 2,
+        "density_class": 1,
+        "start_transition": 12750
+      },
+      {
+        "n": 255,
+        "mode": 2,
+        "density_class": 3,
+        "start_transition": 13000
+      },
+      {
+        "n": 300,
+        "mode": 2,
+        "density_class": 1,
+        "start_transition": 13250
+      },
+      {
+        "n": 3,
+        "mode": 2,
+        "density_class": 3,
+        "start_transition": 13500
+      },
+      {
+        "n": 8,
+        "mode": 1,
+        "density_class": 2,
+        "start_transition": 13750
+      },
+      {
+        "n": 32,
+        "mode": 2,
+        "density_class": 0,
+        "start_transition": 14000
+      },
+      {
+        "n": 255,
+        "mode": 0,
+        "density_class": 1,
+        "start_transition": 14250
+      },
+      {
+        "n": 256,
+        "mode": 0,
+        "density_class": 0,
+        "start_transition": 14500
+      },
+      {
+        "n": 17,
+        "mode": 2,
+        "density_class": 3,
+        "start_transition": 14750
+      },
+      {
+        "n": 64,
+        "mode": 1,
+        "density_class": 2,
+        "start_transition": 15000
+      },
+      {
+        "n": 777,
+        "mode": 2,
+        "density_class": 1,
+        "start_transition": 15250
+      },
+      {
+        "n": 512,
+        "mode": 1,
+        "density_class": 1,
+        "start_transition": 15500
+      },
+      {
+        "n": 3,
+        "mode": 0,
+        "density_class": 0,
+        "start_transition": 15750
+      },
+      {
+        "n": 512,
+        "mode": 2,
+        "density_class": 0,
+        "start_transition": 16000
+      },
+      {
+        "n": 300,
+        "mode": 2,
+        "density_class": 2,
+        "start_transition": 16250
+      },
+      {
+        "n": 128,
+        "mode": 2,
+        "density_class": 2,
+        "start_transition": 16500
+      },
+      {
+        "n": 32,
+        "mode": 1,
+        "density_class": 2,
+        "start_transition": 16750
+      },
+      {
+        "n": 255,
+        "mode": 2,
+        "density_class": 1,
+        "start_transition": 17000
+      },
+      {
+        "n": 100,
+        "mode": 1,
+        "density_class": 3,
+        "start_transition": 17250
+      },
+      {
+        "n": 300,
+        "mode": 2,
+        "density_class": 0,
+        "start_transition": 17500
+      },
+      {
+        "n": 1024,
+        "mode": 0,
+        "density_class": 0,
+        "start_transition": 17750
+      },
+      {
+        "n": 100,
+        "mode": 0,
+        "density_class": 2,
+        "start_transition": 18000
+      },
+      {
+        "n": 4,
+        "mode": 0,
+        "density_class": 3,
+        "start_transition": 18250
+      },
+      {
+        "n": 300,
+        "mode": 2,
+        "density_class": 2,
+        "start_transition": 18500
+      },
+      {
+        "n": 16,
+        "mode": 2,
+        "density_class": 2,
+        "start_transition": 18750
+      },
+      {
+        "n": 64,
+        "mode": 1,
+        "density_class": 2,
+        "start_transition": 19000
+      },
+      {
+        "n": 32,
+        "mode": 0,
+        "density_class": 1,
+        "start_transition": 19250
+      },
+      {
+        "n": 1024,
+        "mode": 2,
+        "density_class": 1,
+        "start_transition": 19500
+      },
+      {
+        "n": 255,
+        "mode": 2,
+        "density_class": 3,
+        "start_transition": 19750
+      },
+      {
+        "n": 17,
+        "mode": 1,
+        "density_class": 3,
+        "start_transition": 20000
+      },
+      {
+        "n": 3,
+        "mode": 2,
+        "density_class": 1,
+        "start_transition": 20250
+      },
+      {
+        "n": 3,
+        "mode": 2,
+        "density_class": 0,
+        "start_transition": 20500
+      },
+      {
+        "n": 8,
+        "mode": 1,
+        "density_class": 3,
+        "start_transition": 20750
+      },
+      {
+        "n": 1024,
+        "mode": 1,
+        "density_class": 0,
+        "start_transition": 21000
+      },
+      {
+        "n": 5,
+        "mode": 2,
+        "density_class": 3,
+        "start_transition": 21250
+      },
+      {
+        "n": 8,
+        "mode": 2,
+        "density_class": 0,
+        "start_transition": 21500
+      },
+      {
+        "n": 1024,
+        "mode": 0,
+        "density_class": 0,
+        "start_transition": 21750
+      },
+      {
+        "n": 64,
+        "mode": 1,
+        "density_class": 2,
+        "start_transition": 22000
+      },
+      {
+        "n": 5,
+        "mode": 0,
+        "density_class": 3,
+        "start_transition": 22250
+      },
+      {
+        "n": 17,
+        "mode": 2,
+        "density_class": 2,
+        "start_transition": 22500
+      },
+      {
+        "n": 1024,
+        "mode": 1,
+        "density_class": 3,
+        "start_transition": 22750
+      },
+      {
+        "n": 8,
+        "mode": 1,
+        "density_class": 2,
+        "start_transition": 23000
+      },
+      {
+        "n": 8,
+        "mode": 0,
+        "density_class": 2,
+        "start_transition": 23250
+      },
+      {
+        "n": 5,
+        "mode": 0,
+        "density_class": 3,
+        "start_transition": 23500
+      },
+      {
+        "n": 1024,
+        "mode": 1,
+        "density_class": 0,
+        "start_transition": 23750
+      },
+      {
+        "n": 17,
+        "mode": 2,
+        "density_class": 2,
+        "start_transition": 24000
+      },
+      {
+        "n": 128,
+        "mode": 0,
+        "density_class": 0,
+        "start_transition": 24250
+      },
+      {
+        "n": 64,
+        "mode": 0,
+        "density_class": 3,
+        "start_transition": 24500
+      },
+      {
+        "n": 777,
+        "mode": 1,
+        "density_class": 0,
+        "start_transition": 24750
+      },
+      {
+        "n": 512,
+        "mode": 0,
+        "density_class": 3,
+        "start_transition": 25000
+      },
+      {
+        "n": 5,
+        "mode": 0,
+        "density_class": 2,
+        "start_transition": 25250
+      },
+      {
+        "n": 256,
+        "mode": 1,
+        "density_class": 0,
+        "start_transition": 25500
+      },
+      {
+        "n": 100,
+        "mode": 0,
+        "density_class": 2,
+        "start_transition": 25750
+      },
+      {
+        "n": 3,
+        "mode": 2,
+        "density_class": 0,
+        "start_transition": 26000
+      },
+      {
+        "n": 100,
+        "mode": 2,
+        "density_class": 0,
+        "start_transition": 26250
+      },
+      {
+        "n": 3,
+        "mode": 0,
+        "density_class": 2,
+        "start_transition": 26500
+      },
+      {
+        "n": 128,
+        "mode": 1,
+        "density_class": 3,
+        "start_transition": 26750
+      },
+      {
+        "n": 8,
+        "mode": 1,
+        "density_class": 3,
+        "start_transition": 27000
+      },
+      {
+        "n": 32,
+        "mode": 0,
+        "density_class": 2,
+        "start_transition": 27250
+      },
+      {
+        "n": 32,
+        "mode": 2,
+        "density_class": 0,
+        "start_transition": 27500
+      },
+      {
+        "n": 32,
+        "mode": 2,
+        "density_class": 3,
+        "start_transition": 27750
+      },
+      {
+        "n": 256,
+        "mode": 1,
+        "density_class": 1,
+        "start_transition": 28000
+      },
+      {
+        "n": 64,
+        "mode": 0,
+        "density_class": 1,
+        "start_transition": 28250
+      },
+      {
+        "n": 300,
+        "mode": 1,
+        "density_class": 1,
+        "start_transition": 28500
+      },
+      {
+        "n": 128,
+        "mode": 1,
+        "density_class": 1,
+        "start_transition": 28750
+      },
+      {
+        "n": 128,
+        "mode": 1,
+        "density_class": 2,
+        "start_transition": 29000
+      },
+      {
+        "n": 100,
+        "mode": 0,
+        "density_class": 2,
+        "start_transition": 29250
+      },
+      {
+        "n": 512,
+        "mode": 0,
+        "density_class": 1,
+        "start_transition": 29500
+      },
+      {
+        "n": 4,
+        "mode": 0,
+        "density_class": 2,
+        "start_transition": 29750
+      },
+      {
+        "n": 16,
+        "mode": 2,
+        "density_class": 1,
+        "start_transition": 30000
+      },
+      {
+        "n": 17,
+        "mode": 0,
+        "density_class": 2,
+        "start_transition": 30250
+      },
+      {
+        "n": 512,
+        "mode": 0,
+        "density_class": 3,
+        "start_transition": 30500
+      },
+      {
+        "n": 64,
+        "mode": 0,
+        "density_class": 0,
+        "start_transition": 30750
+      },
+      {
+        "n": 4,
+        "mode": 0,
+        "density_class": 1,
+        "start_transition": 31000
+      },
+      {
+        "n": 3,
+        "mode": 1,
+        "density_class": 1,
+        "start_transition": 31250
+      },
+      {
+        "n": 100,
+        "mode": 1,
+        "density_class": 2,
+        "start_transition": 31500
+      },
+      {
+        "n": 1024,
+        "mode": 1,
+        "density_class": 3,
+        "start_transition": 31750
+      },
+      {
+        "n": 3,
+        "mode": 2,
+        "density_class": 3,
+        "start_transition": 32000
+      },
+      {
+        "n": 32,
+        "mode": 2,
+        "density_class": 0,
+        "start_transition": 32250
+      },
+      {
+        "n": 255,
+        "mode": 0,
+        "density_class": 2,
+        "start_transition": 32500
+      },
+      {
+        "n": 100,
+        "mode": 2,
+        "density_class": 2,
+        "start_transition": 32750
+      },
+      {
+        "n": 64,
+        "mode": 0,
+        "density_class": 3,
+        "start_transition": 33000
+      },
+      {
+        "n": 300,
+        "mode": 0,
+        "density_class": 1,
+        "start_transition": 33250
+      },
+      {
+        "n": 1024,
+        "mode": 1,
+        "density_class": 3,
+        "start_transition": 33500
+      },
+      {
+        "n": 4,
+        "mode": 0,
+        "density_class": 2,
+        "start_transition": 33750
+      },
+      {
+        "n": 255,
+        "mode": 0,
+        "density_class": 1,
+        "start_transition": 34000
+      },
+      {
+        "n": 8,
+        "mode": 2,
+        "density_class": 1,
+        "start_transition": 34250
+      },
+      {
+        "n": 32,
+        "mode": 1,
+        "density_class": 0,
+        "start_transition": 34500
+      },
+      {
+        "n": 100,
+        "mode": 0,
+        "density_class": 1,
+        "start_transition": 34750
+      },
+      {
+        "n": 300,
+        "mode": 2,
+        "density_class": 0,
+        "start_transition": 35000
+      },
+      {
+        "n": 128,
+        "mode": 0,
+        "density_class": 1,
+        "start_transition": 35250
+      },
+      {
+        "n": 3,
+        "mode": 1,
+        "density_class": 3,
+        "start_transition": 35500
+      },
+      {
+        "n": 64,
+        "mode": 1,
+        "density_class": 3,
+        "start_transition": 35750
+      },
+      {
+        "n": 3,
+        "mode": 1,
+        "density_class": 2,
+        "start_transition": 36000
+      },
+      {
+        "n": 5,
+        "mode": 2,
+        "density_class": 3,
+        "start_transition": 36250
+      },
+      {
+        "n": 17,
+        "mode": 0,
+        "density_class": 0,
+        "start_transition": 36500
+      },
+      {
+        "n": 64,
+        "mode": 1,
+        "density_class": 0,
+        "start_transition": 36750
+      },
+      {
+        "n": 255,
+        "mode": 0,
+        "density_class": 0,
+        "start_transition": 37000
+      },
+      {
+        "n": 3,
+        "mode": 0,
+        "density_class": 3,
+        "start_transition": 37250
+      },
+      {
+        "n": 255,
+        "mode": 1,
+        "density_class": 0,
+        "start_transition": 37500
+      },
+      {
+        "n": 300,
+        "mode": 1,
+        "density_class": 3,
+        "start_transition": 37750
+      },
+      {
+        "n": 1024,
+        "mode": 1,
+        "density_class": 3,
+        "start_transition": 38000
+      },
+      {
+        "n": 300,
+        "mode": 0,
+        "density_class": 0,
+        "start_transition": 38250
+      },
+      {
+        "n": 16,
+        "mode": 0,
+        "density_class": 3,
+        "start_transition": 38500
+      },
+      {
+        "n": 777,
+        "mode": 2,
+        "density_class": 1,
+        "start_transition": 38750
+      },
+      {
+        "n": 256,
+        "mode": 0,
+        "density_class": 2,
+        "start_transition": 39000
+      },
+      {
+        "n": 128,
+        "mode": 2,
+        "density_class": 1,
+        "start_transition": 39250
+      },
+      {
+        "n": 1024,
+        "mode": 2,
+        "density_class": 2,
+        "start_transition": 39500
+      },
+      {
+        "n": 256,
+        "mode": 1,
+        "density_class": 0,
+        "start_transition": 39750
+      },
+      {
+        "n": 17,
+        "mode": 1,
+        "density_class": 0,
+        "start_transition": 40000
+      },
+      {
+        "n": 32,
+        "mode": 0,
+        "density_class": 0,
+        "start_transition": 40250
+      },
+      {
+        "n": 8,
+        "mode": 2,
+        "density_class": 0,
+        "start_transition": 40500
+      },
+      {
+        "n": 128,
+        "mode": 1,
+        "density_class": 2,
+        "start_transition": 40750
+      },
+      {
+        "n": 64,
+        "mode": 0,
+        "density_class": 1,
+        "start_transition": 41000
+      },
+      {
+        "n": 64,
+        "mode": 1,
+        "density_class": 2,
+        "start_transition": 41250
+      },
+      {
+        "n": 32,
+        "mode": 0,
+        "density_class": 1,
+        "start_transition": 41500
+      },
+      {
+        "n": 777,
+        "mode": 2,
+        "density_class": 3,
+        "start_transition": 41750
+      },
+      {
+        "n": 8,
+        "mode": 0,
+        "density_class": 3,
+        "start_transition": 42000
+      },
+      {
+        "n": 3,
+        "mode": 0,
+        "density_class": 1,
+        "start_transition": 42250
+      },
+      {
+        "n": 4,
+        "mode": 2,
+        "density_class": 0,
+        "start_transition": 42500
+      },
+      {
+        "n": 777,
+        "mode": 0,
+        "density_class": 1,
+        "start_transition": 42750
+      },
+      {
+        "n": 16,
+        "mode": 2,
+        "density_class": 1,
+        "start_transition": 43000
+      },
+      {
+        "n": 3,
+        "mode": 2,
+        "density_class": 2,
+        "start_transition": 43250
+      },
+      {
+        "n": 512,
+        "mode": 2,
+        "density_class": 2,
+        "start_transition": 43500
+      },
+      {
+        "n": 32,
+        "mode": 0,
+        "density_class": 3,
+        "start_transition": 43750
+      },
+      {
+        "n": 300,
+        "mode": 2,
+        "density_class": 2,
+        "start_transition": 44000
+      },
+      {
+        "n": 512,
+        "mode": 0,
+        "density_class": 3,
+        "start_transition": 44250
+      },
+      {
+        "n": 128,
+        "mode": 0,
+        "density_class": 1,
+        "start_transition": 44500
+      },
+      {
+        "n": 3,
+        "mode": 1,
+        "density_class": 2,
+        "start_transition": 44750
+      },
+      {
+        "n": 3,
+        "mode": 1,
+        "density_class": 1,
+        "start_transition": 45000
+      },
+      {
+        "n": 300,
+        "mode": 2,
+        "density_class": 2,
+        "start_transition": 45250
+      },
+      {
+        "n": 4,
+        "mode": 2,
+        "density_class": 2,
+        "start_transition": 45500
+      },
+      {
+        "n": 777,
+        "mode": 0,
+        "density_class": 0,
+        "start_transition": 45750
+      },
+      {
+        "n": 512,
+        "mode": 2,
+        "density_class": 0,
+        "start_transition": 46000
+      },
+      {
+        "n": 128,
+        "mode": 0,
+        "density_class": 3,
+        "start_transition": 46250
+      },
+      {
+        "n": 3,
+        "mode": 1,
+        "density_class": 0,
+        "start_transition": 46500
+      },
+      {
+        "n": 8,
+        "mode": 0,
+        "density_class": 0,
+        "start_transition": 46750
+      },
+      {
+        "n": 256,
+        "mode": 0,
+        "density_class": 1,
+        "start_transition": 47000
+      },
+      {
+        "n": 255,
+        "mode": 0,
+        "density_class": 3,
+        "start_transition": 47250
+      },
+      {
+        "n": 1024,
+        "mode": 0,
+        "density_class": 0,
+        "start_transition": 47500
+      },
+      {
+        "n": 8,
+        "mode": 2,
+        "density_class": 1,
+        "start_transition": 47750
+      },
+      {
+        "n": 128,
+        "mode": 0,
+        "density_class": 3,
+        "start_transition": 48000
+      },
+      {
+        "n": 17,
+        "mode": 2,
+        "density_class": 3,
+        "start_transition": 48250
+      },
+      {
+        "n": 32,
+        "mode": 0,
+        "density_class": 1,
+        "start_transition": 48500
+      },
+      {
+        "n": 8,
+        "mode": 2,
+        "density_class": 0,
+        "start_transition": 48750
+      },
+      {
+        "n": 17,
+        "mode": 1,
+        "density_class": 0,
+        "start_transition": 49000
+      },
+      {
+        "n": 100,
+        "mode": 1,
+        "density_class": 2,
+        "start_transition": 49250
+      },
+      {
+        "n": 64,
+        "mode": 0,
+        "density_class": 3,
+        "start_transition": 49500
+      },
+      {
+        "n": 256,
+        "mode": 0,
+        "density_class": 2,
+        "start_transition": 49750
+      },
+      {
+        "n": 300,
+        "mode": 1,
+        "density_class": 0,
+        "start_transition": 50000
+      },
+      {
+        "n": 255,
+        "mode": 2,
+        "density_class": 0,
+        "start_transition": 50250
+      },
+      {
+        "n": 4,
+        "mode": 0,
+        "density_class": 3,
+        "start_transition": 50500
+      },
+      {
+        "n": 100,
+        "mode": 2,
+        "density_class": 3,
+        "start_transition": 50750
+      },
+      {
+        "n": 5,
+        "mode": 0,
+        "density_class": 0,
+        "start_transition": 51000
+      },
+      {
+        "n": 17,
+        "mode": 1,
+        "density_class": 0,
+        "start_transition": 51250
+      },
+      {
+        "n": 4,
+        "mode": 0,
+        "density_class": 3,
+        "start_transition": 51500
+      },
+      {
+        "n": 777,
+        "mode": 2,
+        "density_class": 2,
+        "start_transition": 51750
+      },
+      {
+        "n": 64,
+        "mode": 1,
+        "density_class": 3,
+        "start_transition": 52000
+      },
+      {
+        "n": 777,
+        "mode": 1,
+        "density_class": 3,
+        "start_transition": 52250
+      },
+      {
+        "n": 100,
+        "mode": 2,
+        "density_class": 0,
+        "start_transition": 52500
+      },
+      {
+        "n": 5,
+        "mode": 0,
+        "density_class": 3,
+        "start_transition": 52750
+      },
+      {
+        "n": 777,
+        "mode": 0,
+        "density_class": 1,
+        "start_transition": 53000
+      },
+      {
+        "n": 5,
+        "mode": 1,
+        "density_class": 3,
+        "start_transition": 53250
+      },
+      {
+        "n": 5,
+        "mode": 2,
+        "density_class": 0,
+        "start_transition": 53500
+      },
+      {
+        "n": 300,
+        "mode": 0,
+        "density_class": 0,
+        "start_transition": 53750
+      },
+      {
+        "n": 16,
+        "mode": 2,
+        "density_class": 0,
+        "start_transition": 54000
+      },
+      {
+        "n": 8,
+        "mode": 2,
+        "density_class": 3,
+        "start_transition": 54250
+      },
+      {
+        "n": 255,
+        "mode": 1,
+        "density_class": 2,
+        "start_transition": 54500
+      },
+      {
+        "n": 255,
+        "mode": 0,
+        "density_class": 1,
+        "start_transition": 54750
+      },
+      {
+        "n": 16,
+        "mode": 0,
+        "density_class": 1,
+        "start_transition": 55000
+      },
+      {
+        "n": 32,
+        "mode": 2,
+        "density_class": 1,
+        "start_transition": 55250
+      },
+      {
+        "n": 256,
+        "mode": 2,
+        "density_class": 2,
+        "start_transition": 55500
+      },
+      {
+        "n": 256,
+        "mode": 0,
+        "density_class": 1,
+        "start_transition": 55750
+      },
+      {
+        "n": 256,
+        "mode": 2,
+        "density_class": 2,
+        "start_transition": 56000
+      },
+      {
+        "n": 100,
+        "mode": 1,
+        "density_class": 3,
+        "start_transition": 56250
+      },
+      {
+        "n": 300,
+        "mode": 1,
+        "density_class": 1,
+        "start_transition": 56500
+      },
+      {
+        "n": 5,
+        "mode": 0,
+        "density_class": 1,
+        "start_transition": 56750
+      },
+      {
+        "n": 3,
+        "mode": 0,
+        "density_class": 0,
+        "start_transition": 57000
+      },
+      {
+        "n": 32,
+        "mode": 1,
+        "density_class": 3,
+        "start_transition": 57250
+      },
+      {
+        "n": 1024,
+        "mode": 0,
+        "density_class": 1,
+        "start_transition": 57500
+      },
+      {
+        "n": 5,
+        "mode": 2,
+        "density_class": 1,
+        "start_transition": 57750
+      },
+      {
+        "n": 32,
+        "mode": 2,
+        "density_class": 2,
+        "start_transition": 58000
+      },
+      {
+        "n": 64,
+        "mode": 1,
+        "density_class": 1,
+        "start_transition": 58250
+      },
+      {
+        "n": 16,
+        "mode": 1,
+        "density_class": 1,
+        "start_transition": 58500
+      },
+      {
+        "n": 16,
+        "mode": 1,
+        "density_class": 3,
+        "start_transition": 58750
+      },
+      {
+        "n": 256,
+        "mode": 2,
+        "density_class": 1,
+        "start_transition": 59000
+      },
+      {
+        "n": 255,
+        "mode": 0,
+        "density_class": 2,
+        "start_transition": 59250
+      },
+      {
+        "n": 17,
+        "mode": 1,
+        "density_class": 2,
+        "start_transition": 59500
+      },
+      {
+        "n": 255,
+        "mode": 2,
+        "density_class": 1,
+        "start_transition": 59750
+      },
+      {
+        "n": 5,
+        "mode": 0,
+        "density_class": 3,
+        "start_transition": 60000
+      },
+      {
+        "n": 3,
+        "mode": 1,
+        "density_class": 0,
+        "start_transition": 60250
+      },
+      {
+        "n": 300,
+        "mode": 1,
+        "density_class": 1,
+        "start_transition": 60500
+      },
+      {
+        "n": 32,
+        "mode": 2,
+        "density_class": 3,
+        "start_transition": 60750
+      },
+      {
+        "n": 8,
+        "mode": 1,
+        "density_class": 2,
+        "start_transition": 61000
+      },
+      {
+        "n": 4,
+        "mode": 1,
+        "density_class": 2,
+        "start_transition": 61250
+      },
+      {
+        "n": 256,
+        "mode": 0,
+        "density_class": 2,
+        "start_transition": 61500
+      },
+      {
+        "n": 8,
+        "mode": 0,
+        "density_class": 2,
+        "start_transition": 61750
+      },
+      {
+        "n": 17,
+        "mode": 1,
+        "density_class": 0,
+        "start_transition": 62000
+      },
+      {
+        "n": 100,
+        "mode": 2,
+        "density_class": 1,
+        "start_transition": 62250
+      },
+      {
+        "n": 256,
+        "mode": 0,
+        "density_class": 0,
+        "start_transition": 62500
+      },
+      {
+        "n": 1024,
+        "mode": 2,
+        "density_class": 2,
+        "start_transition": 62750
+      },
+      {
+        "n": 8,
+        "mode": 1,
+        "density_class": 0,
+        "start_transition": 63000
+      },
+      {
+        "n": 32,
+        "mode": 1,
+        "density_class": 1,
+        "start_transition": 63250
+      },
+      {
+        "n": 64,
+        "mode": 2,
+        "density_class": 1,
+        "start_transition": 63500
+      },
+      {
+        "n": 300,
+        "mode": 0,
+        "density_class": 3,
+        "start_transition": 63750
+      },
+      {
+        "n": 32,
+        "mode": 2,
+        "density_class": 2,
+        "start_transition": 64000
+      },
+      {
+        "n": 255,
+        "mode": 1,
+        "density_class": 2,
+        "start_transition": 64250
+      },
+      {
+        "n": 32,
+        "mode": 1,
+        "density_class": 1,
+        "start_transition": 64500
+      },
+      {
+        "n": 17,
+        "mode": 0,
+        "density_class": 0,
+        "start_transition": 64750
+      },
+      {
+        "n": 17,
+        "mode": 1,
+        "density_class": 2,
+        "start_transition": 65000
+      },
+      {
+        "n": 256,
+        "mode": 1,
+        "density_class": 2,
+        "start_transition": 65250
+      },
+      {
+        "n": 128,
+        "mode": 0,
+        "density_class": 0,
+        "start_transition": 65500
+      },
+      {
+        "n": 255,
+        "mode": 1,
+        "density_class": 3,
+        "start_transition": 65750
+      },
+      {
+        "n": 8,
+        "mode": 2,
+        "density_class": 1,
+        "start_transition": 66000
+      },
+      {
+        "n": 128,
+        "mode": 1,
+        "density_class": 2,
+        "start_transition": 66250
+      },
+      {
+        "n": 255,
+        "mode": 1,
+        "density_class": 3,
+        "start_transition": 66500
+      },
+      {
+        "n": 777,
+        "mode": 0,
+        "density_class": 3,
+        "start_transition": 66750
+      },
+      {
+        "n": 3,
+        "mode": 0,
+        "density_class": 1,
+        "start_transition": 67000
+      },
+      {
+        "n": 777,
+        "mode": 2,
+        "density_class": 2,
+        "start_transition": 67250
+      },
+      {
+        "n": 128,
+        "mode": 1,
+        "density_class": 0,
+        "start_transition": 67500
+      },
+      {
+        "n": 100,
+        "mode": 2,
+        "density_class": 3,
+        "start_transition": 67750
+      },
+      {
+        "n": 5,
+        "mode": 2,
+        "density_class": 3,
+        "start_transition": 68000
+      },
+      {
+        "n": 100,
+        "mode": 2,
+        "density_class": 1,
+        "start_transition": 68250
+      },
+      {
+        "n": 128,
+        "mode": 0,
+        "density_class": 2,
+        "start_transition": 68500
+      },
+      {
+        "n": 64,
+        "mode": 0,
+        "density_class": 3,
+        "start_transition": 68750
+      },
+      {
+        "n": 8,
+        "mode": 1,
+        "density_class": 1,
+        "start_transition": 69000
+      },
+      {
+        "n": 64,
+        "mode": 2,
+        "density_class": 3,
+        "start_transition": 69250
+      },
+      {
+        "n": 256,
+        "mode": 0,
+        "density_class": 3,
+        "start_transition": 69500
+      },
+      {
+        "n": 3,
+        "mode": 0,
+        "density_class": 3,
+        "start_transition": 69750
+      },
+      {
+        "n": 255,
+        "mode": 1,
+        "density_class": 2,
+        "start_transition": 70000
+      },
+      {
+        "n": 300,
+        "mode": 2,
+        "density_class": 1,
+        "start_transition": 70250
+      },
+      {
+        "n": 17,
+        "mode": 2,
+        "density_class": 1,
+        "start_transition": 70500
+      },
+      {
+        "n": 5,
+        "mode": 2,
+        "density_class": 3,
+        "start_transition": 70750
+      },
+      {
+        "n": 1024,
+        "mode": 2,
+        "density_class": 1,
+        "start_transition": 71000
+      },
+      {
+        "n": 17,
+        "mode": 2,
+        "density_class": 2,
+        "start_transition": 71250
+      },
+      {
+        "n": 64,
+        "mode": 2,
+        "density_class": 1,
+        "start_transition": 71500
+      },
+      {
+        "n": 100,
+        "mode": 2,
+        "density_class": 2,
+        "start_transition": 71750
+      },
+      {
+        "n": 128,
+        "mode": 2,
+        "density_class": 2,
+        "start_transition": 72000
+      },
+      {
+        "n": 1024,
+        "mode": 1,
+        "density_class": 1,
+        "start_transition": 72250
+      },
+      {
+        "n": 8,
+        "mode": 1,
+        "density_class": 0,
+        "start_transition": 72500
+      },
+      {
+        "n": 8,
+        "mode": 1,
+        "density_class": 3,
+        "start_transition": 72750
+      },
+      {
+        "n": 100,
+        "mode": 0,
+        "density_class": 3,
+        "start_transition": 73000
+      },
+      {
+        "n": 128,
+        "mode": 0,
+        "density_class": 1,
+        "start_transition": 73250
+      },
+      {
+        "n": 1024,
+        "mode": 0,
+        "density_class": 0,
+        "start_transition": 73500
+      },
+      {
+        "n": 255,
+        "mode": 0,
+        "density_class": 0,
+        "start_transition": 73750
+      },
+      {
+        "n": 3,
+        "mode": 0,
+        "density_class": 3,
+        "start_transition": 74000
+      },
+      {
+        "n": 255,
+        "mode": 1,
+        "density_class": 1,
+        "start_transition": 74250
+      },
+      {
+        "n": 128,
+        "mode": 1,
+        "density_class": 0,
+        "start_transition": 74500
+      },
+      {
+        "n": 512,
+        "mode": 1,
+        "density_class": 2,
+        "start_transition": 74750
+      },
+      {
+        "n": 3,
+        "mode": 0,
+        "density_class": 1,
+        "start_transition": 75000
+      },
+      {
+        "n": 3,
+        "mode": 1,
+        "density_class": 1,
+        "start_transition": 75250
+      },
+      {
+        "n": 5,
+        "mode": 1,
+        "density_class": 2,
+        "start_transition": 75500
+      },
+      {
+        "n": 256,
+        "mode": 2,
+        "density_class": 0,
+        "start_transition": 75750
+      },
+      {
+        "n": 1024,
+        "mode": 0,
+        "density_class": 0,
+        "start_transition": 76000
+      },
+      {
+        "n": 300,
+        "mode": 2,
+        "density_class": 0,
+        "start_transition": 76250
+      },
+      {
+        "n": 4,
+        "mode": 2,
+        "density_class": 0,
+        "start_transition": 76500
+      },
+      {
+        "n": 16,
+        "mode": 0,
+        "density_class": 2,
+        "start_transition": 76750
+      },
+      {
+        "n": 16,
+        "mode": 2,
+        "density_class": 0,
+        "start_transition": 77000
+      },
+      {
+        "n": 777,
+        "mode": 0,
+        "density_class": 0,
+        "start_transition": 77250
+      },
+      {
+        "n": 777,
+        "mode": 2,
+        "density_class": 3,
+        "start_transition": 77500
+      },
+      {
+        "n": 16,
+        "mode": 1,
+        "density_class": 0,
+        "start_transition": 77750
+      },
+      {
+        "n": 128,
+        "mode": 2,
+        "density_class": 0,
+        "start_transition": 78000
+      },
+      {
+        "n": 300,
+        "mode": 1,
+        "density_class": 1,
+        "start_transition": 78250
+      },
+      {
+        "n": 777,
+        "mode": 2,
+        "density_class": 3,
+        "start_transition": 78500
+      },
+      {
+        "n": 255,
+        "mode": 1,
+        "density_class": 0,
+        "start_transition": 78750
+      },
+      {
+        "n": 777,
+        "mode": 2,
+        "density_class": 1,
+        "start_transition": 79000
+      },
+      {
+        "n": 64,
+        "mode": 2,
+        "density_class": 2,
+        "start_transition": 79250
+      },
+      {
+        "n": 16,
+        "mode": 0,
+        "density_class": 0,
+        "start_transition": 79500
+      },
+      {
+        "n": 512,
+        "mode": 2,
+        "density_class": 2,
+        "start_transition": 79750
+      },
+      {
+        "n": 64,
+        "mode": 2,
+        "density_class": 2,
+        "start_transition": 80000
+      },
+      {
+        "n": 8,
+        "mode": 0,
+        "density_class": 3,
+        "start_transition": 80250
+      },
+      {
+        "n": 1024,
+        "mode": 1,
+        "density_class": 3,
+        "start_transition": 80500
+      },
+      {
+        "n": 8,
+        "mode": 0,
+        "density_class": 1,
+        "start_transition": 80750
+      },
+      {
+        "n": 32,
+        "mode": 0,
+        "density_class": 3,
+        "start_transition": 81000
+      },
+      {
+        "n": 64,
+        "mode": 1,
+        "density_class": 1,
+        "start_transition": 81250
+      },
+      {
+        "n": 255,
+        "mode": 0,
+        "density_class": 3,
+        "start_transition": 81500
+      },
+      {
+        "n": 255,
+        "mode": 0,
+        "density_class": 3,
+        "start_transition": 81750
+      },
+      {
+        "n": 256,
+        "mode": 2,
+        "density_class": 3,
+        "start_transition": 82000
+      },
+      {
+        "n": 8,
+        "mode": 0,
+        "density_class": 0,
+        "start_transition": 82250
+      },
+      {
+        "n": 4,
+        "mode": 1,
+        "density_class": 2,
+        "start_transition": 82500
+      },
+      {
+        "n": 17,
+        "mode": 0,
+        "density_class": 0,
+        "start_transition": 82750
+      },
+      {
+        "n": 16,
+        "mode": 2,
+        "density_class": 2,
+        "start_transition": 83000
+      },
+      {
+        "n": 17,
+        "mode": 2,
+        "density_class": 1,
+        "start_transition": 83250
+      },
+      {
+        "n": 512,
+        "mode": 1,
+        "density_class": 3,
+        "start_transition": 83500
+      },
+      {
+        "n": 17,
+        "mode": 0,
+        "density_class": 2,
+        "start_transition": 83750
+      },
+      {
+        "n": 777,
+        "mode": 0,
+        "density_class": 1,
+        "start_transition": 84000
+      },
+      {
+        "n": 1024,
+        "mode": 0,
+        "density_class": 2,
+        "start_transition": 84250
+      },
+      {
+        "n": 17,
+        "mode": 2,
+        "density_class": 1,
+        "start_transition": 84500
+      },
+      {
+        "n": 8,
+        "mode": 2,
+        "density_class": 2,
+        "start_transition": 84750
+      },
+      {
+        "n": 128,
+        "mode": 2,
+        "density_class": 0,
+        "start_transition": 85000
+      },
+      {
+        "n": 32,
+        "mode": 1,
+        "density_class": 0,
+        "start_transition": 85250
+      },
+      {
+        "n": 256,
+        "mode": 1,
+        "density_class": 3,
+        "start_transition": 85500
+      },
+      {
+        "n": 5,
+        "mode": 0,
+        "density_class": 1,
+        "start_transition": 85750
+      },
+      {
+        "n": 255,
+        "mode": 0,
+        "density_class": 1,
+        "start_transition": 86000
+      },
+      {
+        "n": 64,
+        "mode": 2,
+        "density_class": 3,
+        "start_transition": 86250
+      },
+      {
+        "n": 64,
+        "mode": 2,
+        "density_class": 1,
+        "start_transition": 86500
+      },
+      {
+        "n": 1024,
+        "mode": 2,
+        "density_class": 1,
+        "start_transition": 86750
+      },
+      {
+        "n": 256,
+        "mode": 1,
+        "density_class": 3,
+        "start_transition": 87000
+      },
+      {
+        "n": 16,
+        "mode": 2,
+        "density_class": 0,
+        "start_transition": 87250
+      },
+      {
+        "n": 64,
+        "mode": 2,
+        "density_class": 3,
+        "start_transition": 87500
+      },
+      {
+        "n": 1024,
+        "mode": 1,
+        "density_class": 0,
+        "start_transition": 87750
+      },
+      {
+        "n": 300,
+        "mode": 2,
+        "density_class": 3,
+        "start_transition": 88000
+      },
+      {
+        "n": 8,
+        "mode": 1,
+        "density_class": 3,
+        "start_transition": 88250
+      },
+      {
+        "n": 512,
+        "mode": 1,
+        "density_class": 3,
+        "start_transition": 88500
+      },
+      {
+        "n": 512,
+        "mode": 0,
+        "density_class": 2,
+        "start_transition": 88750
+      },
+      {
+        "n": 512,
+        "mode": 0,
+        "density_class": 1,
+        "start_transition": 89000
+      },
+      {
+        "n": 100,
+        "mode": 1,
+        "density_class": 3,
+        "start_transition": 89250
+      },
+      {
+        "n": 3,
+        "mode": 2,
+        "density_class": 1,
+        "start_transition": 89500
+      },
+      {
+        "n": 17,
+        "mode": 2,
+        "density_class": 1,
+        "start_transition": 89750
+      },
+      {
+        "n": 300,
+        "mode": 2,
+        "density_class": 1,
+        "start_transition": 90000
+      },
+      {
+        "n": 128,
+        "mode": 0,
+        "density_class": 3,
+        "start_transition": 90250
+      },
+      {
+        "n": 100,
+        "mode": 2,
+        "density_class": 0,
+        "start_transition": 90500
+      },
+      {
+        "n": 128,
+        "mode": 0,
+        "density_class": 2,
+        "start_transition": 90750
+      },
+      {
+        "n": 100,
+        "mode": 1,
+        "density_class": 0,
+        "start_transition": 91000
+      },
+      {
+        "n": 5,
+        "mode": 1,
+        "density_class": 0,
+        "start_transition": 91250
+      },
+      {
+        "n": 17,
+        "mode": 1,
+        "density_class": 1,
+        "start_transition": 91500
+      },
+      {
+        "n": 5,
+        "mode": 1,
+        "density_class": 2,
+        "start_transition": 91750
+      },
+      {
+        "n": 5,
+        "mode": 0,
+        "density_class": 1,
+        "start_transition": 92000
+      },
+      {
+        "n": 777,
+        "mode": 1,
+        "density_class": 0,
+        "start_transition": 92250
+      },
+      {
+        "n": 1024,
+        "mode": 0,
+        "density_class": 3,
+        "start_transition": 92500
+      },
+      {
+        "n": 256,
+        "mode": 2,
+        "density_class": 1,
+        "start_transition": 92750
+      },
+      {
+        "n": 100,
+        "mode": 0,
+        "density_class": 3,
+        "start_transition": 93000
+      },
+      {
+        "n": 32,
+        "mode": 2,
+        "density_class": 0,
+        "start_transition": 93250
+      },
+      {
+        "n": 5,
+        "mode": 0,
+        "density_class": 1,
+        "start_transition": 93500
+      },
+      {
+        "n": 16,
+        "mode": 1,
+        "density_class": 1,
+        "start_transition": 93750
+      },
+      {
+        "n": 512,
+        "mode": 0,
+        "density_class": 0,
+        "start_transition": 94000
+      },
+      {
+        "n": 100,
+        "mode": 0,
+        "density_class": 1,
+        "start_transition": 94250
+      },
+      {
+        "n": 32,
+        "mode": 2,
+        "density_class": 2,
+        "start_transition": 94500
+      },
+      {
+        "n": 512,
+        "mode": 2,
+        "density_class": 2,
+        "start_transition": 94750
+      },
+      {
+        "n": 512,
+        "mode": 2,
+        "density_class": 1,
+        "start_transition": 95000
+      },
+      {
+        "n": 5,
+        "mode": 0,
+        "density_class": 2,
+        "start_transition": 95250
+      },
+      {
+        "n": 255,
+        "mode": 0,
+        "density_class": 2,
+        "start_transition": 95500
+      },
+      {
+        "n": 100,
+        "mode": 0,
+        "density_class": 2,
+        "start_transition": 95750
+      },
+      {
+        "n": 64,
+        "mode": 2,
+        "density_class": 2,
+        "start_transition": 96000
+      },
+      {
+        "n": 300,
+        "mode": 2,
+        "density_class": 0,
+        "start_transition": 96250
+      },
+      {
+        "n": 512,
+        "mode": 2,
+        "density_class": 0,
+        "start_transition": 96500
+      },
+      {
+        "n": 8,
+        "mode": 1,
+        "density_class": 3,
+        "start_transition": 96750
+      },
+      {
+        "n": 8,
+        "mode": 0,
+        "density_class": 2,
+        "start_transition": 97000
+      },
+      {
+        "n": 512,
+        "mode": 0,
+        "density_class": 1,
+        "start_transition": 97250
+      },
+      {
+        "n": 255,
+        "mode": 2,
+        "density_class": 0,
+        "start_transition": 97500
+      },
+      {
+        "n": 3,
+        "mode": 0,
+        "density_class": 0,
+        "start_transition": 97750
+      },
+      {
+        "n": 1024,
+        "mode": 2,
+        "density_class": 1,
+        "start_transition": 98000
+      },
+      {
+        "n": 512,
+        "mode": 2,
+        "density_class": 1,
+        "start_transition": 98250
+      },
+      {
+        "n": 16,
+        "mode": 1,
+        "density_class": 0,
+        "start_transition": 98500
+      },
+      {
+        "n": 255,
+        "mode": 1,
+        "density_class": 3,
+        "start_transition": 98750
+      },
+      {
+        "n": 777,
+        "mode": 2,
+        "density_class": 1,
+        "start_transition": 99000
+      },
+      {
+        "n": 777,
+        "mode": 1,
+        "density_class": 1,
+        "start_transition": 99250
+      },
+      {
+        "n": 256,
+        "mode": 1,
+        "density_class": 3,
+        "start_transition": 99500
+      },
+      {
+        "n": 32,
+        "mode": 0,
+        "density_class": 1,
+        "start_transition": 99750
+      }
+    ],
+    "seconds": 50.905,
+    "transitions_per_second": 1964.4,
+    "lanes": [
+      "gcc_selective",
+      "gcc_dense",
+      "clang_selective",
+      "clang_dense"
+    ],
+    "compared_fields": "full snapshot_json bytes (enabled, ids, inputs, parents, values) identical across all 4 lanes"
+  },
+  "sanitizer": {
+    "build": "clang -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer san_driver.c graph.c -lcrypto",
+    "options": "ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1",
+    "result": "SANITIZER_SWEEP_PASS transitions=5000 topologies=200 sel_dense_compares=4265 oracle_checks=1234 refusals=1484",
+    "asan_ubsan_errors": 0,
+    "seconds": 5.69
+  },
+  "coq": {
+    "version": "Coq 8.20.1 (QUAL .coqroot, local extraction)",
+    "modules_compiled": 16,
+    "closed_under_global_context_lines": 31,
+    "coqchk_modules": [
+      "World",
+      "Identity",
+      "Concrete",
+      "Fundamentum",
+      "Admit",
+      "Transfer",
+      "NativeRefine",
+      "HeadAuth"
+    ],
+    "coqchk_exit": 0
+  },
+  "ci_gate_draft": {
+    "file": "probatio-r24-gate.yml",
+    "target_path": ".github/workflows/probatio-r24-gate.yml",
+    "yaml_valid": true,
+    "repo_path_actual": "probatio/r24 (not probatio/r24-crystal-native)",
+    "missing_from_merged_repo": [
+      "probatio/r24/track_a/graph.c",
+      "probatio/r24/track_a/split.bin",
+      "probatio/r24/coq/{Reach,Crystal,Geometry,Bound,Propagate,Binding,Continuity,World,Identity,Concrete,Fundamentum,Admit,Transfer,HeadAuth}.v"
+    ],
+    "local_dry_run_of_ci_steps": "ABI equal, TRACK_A_NATIVE_REFINEMENT_PASS, CROSS_FUZZ_PASS (5000), SANITIZER_SWEEP_PASS, coqchk rc=0, secret step clean rc=0 and catches planted token"
+  },
+  "scope_flags": {
+    "execution_authority": "NONE",
+    "production_changes": false,
+    "hardware_attestation": false,
+    "bpf_enforcement": "UNKNOWN",
+    "live_soak_touched": false,
+    "pushed": false
+  },
+  "tcb_note": "Cross-compiler + differential + sanitizer evidence narrows, but does not formally close, the C-to-machine-code gap (no CompCert/VST)."
+}
