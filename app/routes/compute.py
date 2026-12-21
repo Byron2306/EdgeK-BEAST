@@ -7,6 +7,7 @@ from typing import Any, Dict
 from fastapi import APIRouter, HTTPException
 
 from app.kernel.storage.outcome_evidence import OutcomeEvidence
+from app.adapters import crystal_r24c_adapter
 
 
 def build_compute_router(
@@ -159,5 +160,17 @@ def build_compute_router(
             "summary": compute_ledger.escrow_summary(limit=max(1, min(int(limit), 2000))),
             "escrows": compute_ledger.recent_escrows(max(1, min(int(limit), 500))),
         }
+
+    @router.get("/edgek/crystal-compute/r24c/status")
+    async def edgek_crystal_compute_r24c_status():
+        """Availability of the ARDA Gen18 Crystal Compute / R24C native bridge (never raises)."""
+        return crystal_r24c_adapter.r24c_status()
+
+    @router.post("/edgek/crystal-compute/r24c/verify")
+    async def edgek_crystal_compute_r24c_verify():
+        """Run the R24C native self-test (libgraph_r24 + 56-byte C ABI quorum + envelope)."""
+        from starlette.concurrency import run_in_threadpool
+
+        return await run_in_threadpool(crystal_r24c_adapter.r24c_verify)
 
     return router
