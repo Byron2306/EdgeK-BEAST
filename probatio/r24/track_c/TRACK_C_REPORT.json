@@ -1,0 +1,43 @@
+{
+  "track": "C_R23J9_LATENCY_AND_STRETCH_PATH",
+  "r23j9_evidence_root": "/data/byron/PROBATIO-R23J9.9j5pe6tn",
+  "r23j9_verified_seal": "830c2c0f7e9cf3af2e19c1d1fedd77868d4d9aab439dc5446d39451c5000bcda",
+  "r23j9_crystal_medians_ms": {
+    "wall": 14.10758,
+    "cpu": 8.98639,
+    "validation": 4.00777,
+    "disk": 1.13734,
+    "extract": 0.82018,
+    "history": 0.87873,
+    "ledger": 2.35532,
+    "append": 1.35985,
+    "archive": 0.95997,
+    "verify_ex_ledger": 0.59449,
+    "join_wait": 0.0117
+  },
+  "r23j9_archive_growth_evidence": {
+    "first_12_trials_median_ms": 0.511,
+    "last_12_trials_median_ms": 1.429
+  },
+  "local_lenovo_144_trial_benchmark_ms": {
+    "baseline_r23j9_style_median": 2.011,
+    "baseline_r23j9_style_p95": 3.031,
+    "baseline_archive_verify_median": 0.349,
+    "baseline_archive_verify_p95": 0.725,
+    "r24_optimized_median": 1.282,
+    "r24_optimized_p95": 1.674,
+    "r24_incremental_archive_median": 0.012,
+    "r24_incremental_archive_p95": 0.026,
+    "local_speedup_median": 1.569,
+    "durability_preserved": "SQLite WAL synchronous=FULL + per-trial archive fsync + end-of-session full archive seal verify"
+  },
+  "projected_valinor_acer_r24_ms": {
+    "r23j9_crystal_wall_ms": 14.10758,
+    "est_savings_sealed_memfd_ms": 1.908,
+    "est_savings_o1_archive_chain_ms": 0.948,
+    "est_savings_pragma_data_version_ms": 0.799,
+    "total_est_savings_ms": 3.655,
+    "projected_r24_wall_ms": 10.453,
+    "remaining_floor_components": "SSH RTT (~2.2-2.9 ms) + SQLite WAL FULL ledger (~2.35 ms) + archive fsync (~1.36 ms) + crypto sign/verify (~1.1 ms) -> ~7.0-7.7 ms physical floor; <10 ms stretch is reachable without weakening durability, or ~8.5 ms if ledger+archive share one fdatasync/WAL commit."
+  }
+}
