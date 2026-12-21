@@ -8,7 +8,7 @@ from pathlib import Path
 from app.kernel.proof_booster.history import OrderedHistory, canonical, event_digest, verify_history
 from app.kernel.proof_booster.passport import issue_passport, admit_passport, admission_decision
 from app.kernel.proof_booster.ledger import evaluate_promotion
-from app.kernel.proof_booster.trace import fuzz_trace
+from app.kernel.proof_booster.trace import canonical_trace, fuzz_trace, verify_canonical_trace, verify_event_histories
 
 
 def history(n=3):
@@ -81,10 +81,33 @@ class ProofBoosterTests(unittest.TestCase):
         self.assertFalse(evaluate_promotion({"rules":[{"id":"critical","critical":True,"confidence":"UNPROVED"}]})["allowed"])
 
     def test_loophole_07_mutated_trace_is_divergent(self):
-        from app.kernel.proof_booster.trace import canonical_trace
         trace=canonical_trace(history())
         trace["events"][0]["payload"]["changed"]=True
         self.assertFalse(verify_history(trace["events"])["ok"])
+
+    def test_loophole_09_trace_artifact_tampering_is_rejected(self):
+        trace=canonical_trace(history())
+        self.assertTrue(verify_canonical_trace(trace)["ok"])
+        trace["events"][0]["payload"]["i"]=999
+        result=verify_canonical_trace(trace)
+        self.assertFalse(result["ok"])
+        self.assertIn("trace_hash_mismatch",[item["reason"] for item in result["errors"]])
+
+    def test_canonical_trace_groups_multiple_runs_and_checks_each_chain(self):
+        a=OrderedHistory("a"); b=OrderedHistory("b")
+        a.append("a1","opened",{"v":1},created_at=1)
+        b.append("b1","opened",{"v":2},created_at=1)
+        trace=canonical_trace([b.events[0],a.events[0]])
+        self.assertTrue(verify_canonical_trace(trace)["ok"])
+        self.assertEqual(trace["event_count"],2)
+        self.assertEqual(sorted(trace["history_heads"]),["a","b"])
+
+    def test_loophole_10_duplicate_event_id_across_runs_is_rejected(self):
+        a=OrderedHistory("a"); b=OrderedHistory("b")
+        first=a.append("a1","opened",{"v":1},created_at=1)
+        second=b.append("b1","opened",{"v":2},created_at=1)
+        second["event_id"]=first["event_id"]
+        self.assertFalse(verify_event_histories([first,second])["ok"])
 
     def test_loophole_08_kill_switch_returns_enforcement_to_shadow(self):
         class Request:

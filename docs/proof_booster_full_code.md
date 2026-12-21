@@ -1,6 +1,6 @@
 # Proof Booster complete new-code bundle
 
-Generated source snapshot. Authoritative editable files are listed by path below. No source bodies are abbreviated.
+Generated source snapshot. Authoritative editable files are listed by path below. No source bodies are abbreviated. Includes the persisted-artifact rechecker and full Rattle source review.
 
 
 ## `app/kernel/proof_booster/__init__.py`
@@ -257,14 +257,78 @@ import hashlib
 import json
 import random
 from typing import Any
-from .history import verify_history, canonical, event_digest
+from .history import verify_history, canonical
+
+
+def _events_are_canonical(events: list[dict[str, Any]]) -> bool:
+    try:
+        ordered = sorted((dict(item) for item in events), key=lambda item: (str(item.get("run_id", "")), int(item.get("sequence", 0))))
+        return canonical(ordered) == canonical(events)
+    except (TypeError, ValueError, AttributeError):
+        return False
+
+
+def verify_event_histories(events: list[dict[str, Any]]) -> dict[str, Any]:
+    """Check each run independently, global event-ID uniqueness and return heads."""
+    groups: dict[str, list[dict[str, Any]]] = {}
+    global_ids: dict[str, int] = {}
+    errors: list[dict[str, Any]] = []
+    for index, event in enumerate(events):
+        if not isinstance(event, dict):
+            return {"ok": False, "events_checked": len(events), "history_heads": {}, "errors": [{"reason": "event_not_object", "index": index}]}
+        event_id = str(event.get("event_id") or "")
+        if event_id and event_id in global_ids:
+            errors.append({"index": index, "reason": "duplicate_event_id_global", "event_id": event_id, "first_index": global_ids[event_id]})
+        elif event_id:
+            global_ids[event_id] = index
+        groups.setdefault(str(event.get("run_id") or ""), []).append(event)
+    heads: dict[str, str] = {}
+    checked = 0
+    for run_id in sorted(groups):
+        result = verify_history(groups[run_id])
+        checked += int(result.get("events_checked") or 0)
+        heads[run_id] = str(result.get("head_hash") or "")
+        errors.extend({"run_id": run_id, **error} for error in result.get("errors", []))
+    return {"ok": not errors, "events_checked": checked, "history_heads": heads, "errors": errors}
 
 
 def canonical_trace(events: list[dict[str, Any]], *, source: str = "provided_events") -> dict[str, Any]:
     ordered = sorted((dict(item) for item in events), key=lambda item: (str(item.get("run_id", "")), int(item.get("sequence", 0))))
-    body = {"beast_object_type": "beast_proof_canonical_trace", "version": "1", "source": source, "events": ordered}
+    validation = verify_event_histories(ordered)
+    if not validation["ok"]:
+        raise ValueError("cannot canonicalize invalid event histories: " + json.dumps(validation["errors"], sort_keys=True))
+    body = {"beast_object_type": "beast_proof_canonical_trace", "version": "1", "source": source,
+            "event_count": len(ordered), "history_heads": validation["history_heads"], "events": ordered}
     body["trace_hash"] = "sha256:" + hashlib.sha256(canonical(body)).hexdigest()
     return body
+
+
+def verify_canonical_trace(trace: dict[str, Any]) -> dict[str, Any]:
+    """Independent artifact recheck: envelope hash, event ordering, count and per-run chains."""
+    errors: list[dict[str, Any]] = []
+    if not isinstance(trace, dict) or trace.get("beast_object_type") != "beast_proof_canonical_trace" or trace.get("version") != "1":
+        return {"ok": False, "errors": [{"reason": "trace_type_or_version_invalid"}]}
+    events = trace.get("events")
+    if not isinstance(events, list):
+        return {"ok": False, "errors": [{"reason": "events_not_list"}]}
+    if trace.get("event_count") != len(events):
+        errors.append({"reason": "event_count_mismatch", "expected": trace.get("event_count"), "actual": len(events)})
+    try:
+        ordered = sorted((dict(item) for item in events), key=lambda item: (str(item.get("run_id", "")), int(item.get("sequence", 0))))
+        if canonical(ordered) != canonical(events):
+            errors.append({"reason": "event_order_not_canonical"})
+    except (TypeError, ValueError, AttributeError):
+        errors.append({"reason": "event_shape_invalid"})
+        ordered = []
+    histories = verify_event_histories(events) if all(isinstance(item, dict) for item in events) else {"ok": False, "history_heads": {}, "errors": [{"reason": "event_not_object"}]}
+    errors.extend(histories.get("errors", []))
+    if trace.get("history_heads") != histories.get("history_heads"):
+        errors.append({"reason": "history_heads_mismatch"})
+    body = {key: value for key, value in trace.items() if key != "trace_hash"}
+    actual_hash = "sha256:" + hashlib.sha256(canonical(body)).hexdigest()
+    if trace.get("trace_hash") != actual_hash:
+        errors.append({"reason": "trace_hash_mismatch", "expected": trace.get("trace_hash"), "actual": actual_hash})
+    return {"ok": not errors, "event_count": len(events), "trace_hash": actual_hash, "history_heads": histories.get("history_heads", {}), "errors": errors}
 
 
 def fuzz_trace(events: list[dict[str, Any]], *, seed: int, cases: int = 100) -> dict[str, Any]:
@@ -272,7 +336,9 @@ def fuzz_trace(events: list[dict[str, Any]], *, seed: int, cases: int = 100) -> 
     failures = []
     detected = 0
     mutations = ["swap", "drop", "payload", "previous_hash", "event_hash"]
-    baseline = verify_history(events)
+    baseline = verify_event_histories(events)
+    if not _events_are_canonical(events):
+        baseline = {**baseline, "ok": False, "errors": [*baseline.get("errors", []), {"reason": "event_order_not_canonical"}]}
     if not baseline["ok"]:
         return {"ok": False, "seed": seed, "cases": 0, "first_divergence": {"case": 0, "mutation": "baseline_invalid", "result": baseline}, "minimal_counterexample": events[:1]}
     for case in range(max(0, int(cases))):
@@ -294,10 +360,10 @@ def fuzz_trace(events: list[dict[str, Any]], *, seed: int, cases: int = 100) -> 
             mutated[index]["previous_hash"] = "sha256:forged"
         elif mutation == "event_hash":
             mutated[index]["event_hash"] = "sha256:forged"
-        result = verify_history(mutated)
         # The supplied trace length and authenticated head are the reference
         # envelope. A valid prefix after tail truncation is still divergent.
-        accepted_as_original = result["ok"] and len(mutated) == len(events) and result.get("head_hash") == baseline.get("head_hash")
+        histories = verify_event_histories(mutated)
+        accepted_as_original = histories["ok"] and _events_are_canonical(mutated) and len(mutated) == len(events) and histories.get("history_heads") == baseline.get("history_heads")
         if accepted_as_original:
             failures.append({"case": case, "mutation": mutation, "index": index, "trace": mutated})
             break
@@ -315,7 +381,7 @@ def fuzz_trace(events: list[dict[str, Any]], *, seed: int, cases: int = 100) -> 
                     shrunk, changed = candidate, True
                     break
         first["minimal_counterexample"] = shrunk
-    return {"ok": not failures, "seed": seed, "cases": max(0, int(cases)), "mutations": mutations, "detected": detected, "first_divergence": first, "shrunk": bool(first), "baseline": baseline, "reference_event_count": len(events), "reference_head_hash": baseline.get("head_hash")}
+    return {"ok": not failures, "seed": seed, "cases": max(0, int(cases)), "mutations": mutations, "detected": detected, "first_divergence": first, "shrunk": bool(first), "baseline": baseline, "reference_event_count": len(events), "reference_history_heads": baseline.get("history_heads", {})}
 ```
 
 
@@ -332,7 +398,7 @@ from pathlib import Path
 from app.kernel.proof_booster.history import OrderedHistory, canonical, event_digest, verify_history
 from app.kernel.proof_booster.passport import issue_passport, admit_passport, admission_decision
 from app.kernel.proof_booster.ledger import evaluate_promotion
-from app.kernel.proof_booster.trace import fuzz_trace
+from app.kernel.proof_booster.trace import canonical_trace, fuzz_trace, verify_canonical_trace, verify_event_histories
 
 
 def history(n=3):
@@ -405,10 +471,33 @@ class ProofBoosterTests(unittest.TestCase):
         self.assertFalse(evaluate_promotion({"rules":[{"id":"critical","critical":True,"confidence":"UNPROVED"}]})["allowed"])
 
     def test_loophole_07_mutated_trace_is_divergent(self):
-        from app.kernel.proof_booster.trace import canonical_trace
         trace=canonical_trace(history())
         trace["events"][0]["payload"]["changed"]=True
         self.assertFalse(verify_history(trace["events"])["ok"])
+
+    def test_loophole_09_trace_artifact_tampering_is_rejected(self):
+        trace=canonical_trace(history())
+        self.assertTrue(verify_canonical_trace(trace)["ok"])
+        trace["events"][0]["payload"]["i"]=999
+        result=verify_canonical_trace(trace)
+        self.assertFalse(result["ok"])
+        self.assertIn("trace_hash_mismatch",[item["reason"] for item in result["errors"]])
+
+    def test_canonical_trace_groups_multiple_runs_and_checks_each_chain(self):
+        a=OrderedHistory("a"); b=OrderedHistory("b")
+        a.append("a1","opened",{"v":1},created_at=1)
+        b.append("b1","opened",{"v":2},created_at=1)
+        trace=canonical_trace([b.events[0],a.events[0]])
+        self.assertTrue(verify_canonical_trace(trace)["ok"])
+        self.assertEqual(trace["event_count"],2)
+        self.assertEqual(sorted(trace["history_heads"]),["a","b"])
+
+    def test_loophole_10_duplicate_event_id_across_runs_is_rejected(self):
+        a=OrderedHistory("a"); b=OrderedHistory("b")
+        first=a.append("a1","opened",{"v":1},created_at=1)
+        second=b.append("b1","opened",{"v":2},created_at=1)
+        second["event_id"]=first["event_id"]
+        self.assertFalse(verify_event_histories([first,second])["ok"])
 
     def test_loophole_08_kill_switch_returns_enforcement_to_shadow(self):
         class Request:
@@ -460,12 +549,23 @@ if __name__ == "__main__":
 #!/usr/bin/env python3
 """Shared standard-library CLI implementation for Proof Booster tools."""
 from __future__ import annotations
-import argparse, importlib.util, json, os, random, re, shutil, sqlite3, subprocess, sys, time, traceback
+import argparse, importlib.util, json, os, random, re, shutil, sqlite3, subprocess, sys, tempfile, time, traceback
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT))
-from app.kernel.proof_booster.history import verify_history
-from app.kernel.proof_booster.trace import canonical_trace, fuzz_trace
+from app.kernel.proof_booster.trace import canonical_trace, fuzz_trace, verify_canonical_trace, verify_event_histories
+
+def atomic_write_text(path, text):
+    target=Path(path); target.parent.mkdir(parents=True,exist_ok=True)
+    fd,temp_path=tempfile.mkstemp(prefix=target.name+".",suffix=".tmp",dir=str(target.parent))
+    try:
+        with os.fdopen(fd,"w",encoding="utf-8",newline="") as stream:
+            stream.write(text); stream.flush(); os.fsync(stream.fileno())
+        os.replace(temp_path,target)
+    except Exception:
+        try: os.unlink(temp_path)
+        except OSError: pass
+        raise
 
 def receipt(seed, started, checks, passed, failed, **extra):
     result={"beast_object_type":"proof_booster_script_receipt","seed":seed,"counts":{"checks":checks,"passed":passed,"failed":failed},"ok":failed==0,"duration_seconds":round(time.monotonic()-started,6),"exit_code":0 if failed==0 else 1,**extra}
@@ -517,7 +617,7 @@ def main(kind):
                 if proc.stdout: print(proc.stdout,end="")
                 if proc.stderr: print(proc.stderr,end="",file=sys.stderr)
                 return receipt(args.seed,started,checks,max(0,checks-failed),failed,command=cmd,pytest_counts=counts,stdout=proc.stdout[-4000:],stderr=proc.stderr[-4000:],pytest_exit_code=proc.returncode)
-            data=get_events(args); verified=verify_history(data)
+            data=get_events(args); verified=verify_event_histories(data)
             if kind=="guard":
                 from app.kernel.proof_booster.ledger import evaluate_promotion
                 gate=evaluate_promotion(); return receipt(args.seed,started,2,int(verified["ok"])+int(gate["allowed"]),int(not verified["ok"])+int(not gate["allowed"]),history=verified,promotion_gate=gate)
@@ -526,6 +626,13 @@ def main(kind):
             fuzz=fuzz_trace(data,seed=args.seed,cases=args.cases)
             fails=int(not verified["ok"])+int(not fuzz["ok"])
             return receipt(args.seed,started,args.cases+1,args.cases+1-fails,fails,history=verified,fuzzer=fuzz)
+        if kind=="verify-bundle":
+            if not args.events: raise ValueError("--events must point to a canonical trace JSON bundle")
+            bundle=json.loads(Path(args.events).read_text(encoding="utf-8"))
+            result=verify_canonical_trace(bundle)
+            if args.output: atomic_write_text(args.output,json.dumps(result,indent=2,sort_keys=True)+chr(10))
+            checks=max(1,int(result.get("event_count") or 0)+4); failed=int(not result.get("ok"))
+            return receipt(args.seed,started,checks,checks-failed,failed,verification=result,source=args.events,output=args.output)
         if kind=="trace-replay":
             data=get_events(args); result=fuzz_trace(data,seed=args.seed,cases=args.cases)
             if args.output: Path(args.output).write_text(json.dumps(result,indent=2,sort_keys=True),encoding="utf-8")
@@ -535,11 +642,16 @@ def main(kind):
             trace=canonical_trace(get_events(args),source="AgentRunStore" if args.run_id else args.events)
             text=json.dumps(trace,indent=2,sort_keys=True)
             output=args.output or str(Path(args.root)/".beast"/"proof_booster"/"traces"/(str(args.run_id or "provided-events").replace("/","_")+".json"))
-            target=Path(output); target.parent.mkdir(parents=True,exist_ok=True); target.write_text(text+"\n",encoding="utf-8")
+            target=Path(output); atomic_write_text(target,text+chr(10))
+            recheck_cmd=[sys.executable,str(ROOT/"scripts"/"proof_booster"/"verify_trace_bundle.py"),"--events",str(target)]
+            recheck=subprocess.run(recheck_cmd,cwd=ROOT,text=True,capture_output=True)
+            if recheck.returncode != 0:
+                raise RuntimeError("persisted trace recheck failed: "+recheck.stderr[-1000:])
+            recheck_receipt=json.loads(recheck.stdout)
             bus_spec=importlib.util.spec_from_file_location("proof_booster_evidence_bus",ROOT/"app"/"kernel"/"evidence"/"evidence_bus.py")
             bus_module=importlib.util.module_from_spec(bus_spec); bus_spec.loader.exec_module(bus_module)
-            bus_receipt=bus_module.EvidenceBus(args.root).register(artifact_type="beast_proof_canonical_trace",artifact_path=target,artifact_hash=trace["trace_hash"],source="proof_booster",task_id=str(args.run_id or "provided-events"),status="canonicalized",summary=f"Canonical event trace with {len(trace['events'])} event(s)",metadata={"event_count":len(trace["events"]),"trace_hash":trace["trace_hash"]})
-            return receipt(args.seed,started,len(trace["events"]),len(trace["events"]),0,trace_hash=trace["trace_hash"],output=str(target),evidence_bus_receipt=bus_receipt)
+            bus_receipt=bus_module.EvidenceBus(args.root).register(artifact_type="beast_proof_canonical_trace",artifact_path=target,artifact_hash=trace["trace_hash"],source="proof_booster",task_id=str(args.run_id or "provided-events"),status="canonicalized",summary=f"Canonical event trace with {len(trace['events'])} event(s)",metadata={"event_count":len(trace["events"]),"trace_hash":trace["trace_hash"],"rechecked":bool((recheck_receipt.get("verification") or {}).get("ok"))})
+            return receipt(args.seed,started,len(trace["events"])+1,len(trace["events"])+1,0,trace_hash=trace["trace_hash"],output=str(target),recheck_receipt=recheck_receipt,evidence_bus_receipt=bus_receipt)
         if kind=="apply-patch":
             if not args.patch: raise ValueError("--patch is required")
             cmd=["git","apply","--check",args.patch]; check=subprocess.run(cmd,cwd=ROOT,capture_output=True,text=True)
@@ -657,6 +769,19 @@ raise SystemExit(main("canonical-trace"))
 ```
 
 
+## `scripts/proof_booster/verify_trace_bundle.py`
+
+```python
+#!/usr/bin/env python3
+"""Recheck a persisted canonical trace bundle independently of its generator process."""
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _runner import main
+raise SystemExit(main("verify-bundle"))
+```
+
+
 ## `scripts/proof_booster/rollback.py`
 
 ```python
@@ -693,7 +818,7 @@ except Exception as e:
 ```markdown
 # BEAST Proof Booster (additive, opt-in)
 
-Proof Booster is a bolt-on beside SourcePlan, Policy Gates, Evidence Bus, and the existing durable AgentRun store. It does not replace them and introduces no Rattle, SCTP, or AnTT dependency. Runtime imports use only Python's standard library plus BEAST's existing modules.
+Proof Booster is a bolt-on beside SourcePlan, Policy Gates, Evidence Bus, and the existing durable AgentRun store. It does not replace them and introduces no Rattle, SCTP, or AnTT dependency. Runtime imports use only Python's standard library plus BEAST's existing modules. The trace exporter now writes atomically, then launches a separate `verify_trace_bundle.py` process to re-open and re-check the persisted bytes before it registers the Evidence Bus pointer. This is an integrity recheck, not a separate formal proof kernel. The Rattle source review, selected adaptations, and non-equivalence limits are recorded in [`proof_booster_rattle_review.md`](proof_booster_rattle_review.md).
 
 ## Rollout / trust boundaries
 
@@ -715,8 +840,9 @@ Run from the repository root with Python 3.10+ (implementation checks were run o
 | Smoke | `python3 scripts/proof_booster/smoke.py --seed 17` | Validates provided JSON (`--events`) or a seeded local synthetic history; nonzero if invariants fail. |
 | Stress | `python3 scripts/proof_booster/stress.py --seed 17 --cases 10000 --count 250` | Seeded mutation campaign; nonzero if a mutation is incorrectly accepted; reports first divergence and shrunk counterexample when found. |
 | Guard | `python3 scripts/proof_booster/guard.py --seed 17` | Checks history and promotion ledger; nonzero if either gate fails (current checked-in ledger is expected to fail promotion eligibility). |
-| Trace replay fuzzer | `python3 scripts/proof_booster/trace_replay_fuzzer.py --events trace.json --seed 17 --cases 1000 --output replay.json` or use `--root PATH --run-id ID` | Requires a valid baseline trace; nonzero on first undetected mutation or invalid baseline. JSON includes first divergence/shrinking details. |
-| Canonical trace generator | `python3 scripts/proof_booster/canonical_trace_generator.py --root PATH --run-id ID` | Loads actual `AgentRunStore` events, writes `.beast/proof_booster/traces/ID.json`, registers the trace in Evidence Bus and emits a receipt. Nonzero on missing/invalid input or storage failure. `--events FILE` is for explicit imported traces. |
+| Trace replay fuzzer | `python3 scripts/proof_booster/trace_replay_fuzzer.py --events events.json --seed 17 --cases 1000 --output replay.json` or use `--root PATH --run-id ID` | Requires valid event histories; nonzero on first undetected mutation or invalid baseline. JSON includes divergence/shrink details and per-run head map. |
+| Canonical trace generator | `python3 scripts/proof_booster/canonical_trace_generator.py --root PATH --run-id ID` | Loads AgentRunStore SQLite events, writes atomically, launches the standalone persisted-artifact rechecker, then registers the verified trace pointer in Evidence Bus. Nonzero if recheck or storage fails. `--events FILE` accepts an explicit event array. |
+| Persisted trace verifier | `python3 scripts/proof_booster/verify_trace_bundle.py --events trace-bundle.json` | Reopens an exported bundle and verifies envelope hash, count/order, each run's event chain and recorded head map; nonzero on any mismatch. It is a separate process using the same checker implementation, not an independent proof kernel. |
 | Rollback | `python3 scripts/proof_booster/rollback.py --root WORKSPACE --backup-dir BACKUP --paths relative/file1 relative/file2` | Copies only listed paths; rejects absolute/parent-traversal paths and fails if any backup is missing. It is not automatic transactional rollback; back up first. |
 
 All run receipts are JSON with seed, check counts, pass/fail counts, duration, and exit code. `issue_passport.py` is the operator cookie utility: `BEAST_PASSPORT_HMAC_KEY=... python3 scripts/proof_booster/issue_passport.py SUBJECT agent_run_create --bind SESSION_ID --ttl 180`. Session creation uses `agent_session_create --bind AGENT_ID_OR_OBJECTIVE`. The value must be conveyed as the `beast_passport` cookie, not a request parameter.
@@ -730,4 +856,34 @@ All run receipts are JSON with seed, check counts, pass/fail counts, duration, a
 5. Update and review `app/kernel/proof_booster/assumption_ledger.json` only with evidence references and precise scope. Do not promote while critical unresolved rules remain.
 6. Enable `BEAST_PROOF_BOOSTER_MODE=enforce` only after operational prerequisites and ledger review. Keep a tested kill switch: set `BEAST_PROOF_BOOSTER_KILL_SWITCH=1` to resume shadow behavior. Never set secret keys in command history in production; the examples indicate syntax only.
 7. Roll back by setting mode to shadow (kill switch works immediately), then restore only the modified files from the captured backup using the rollback script. Verify `git diff`, run the applicable tests, and preserve any evidence files created under `.beast` as operational records unless policy requires otherwise.
+```
+
+
+## `docs/proof_booster_rattle_review.md`
+
+```markdown
+# Rattle review and selected BEAST adaptations
+
+## Source inspected
+
+Reviewed `anthropics/rattle` at commit `3237c1496bb7566637d2bacf51c67d8c984d4e56` (shallow clone, GitHub `main` at inspection). This is Rattle the formally verified Rust-dialect compiler and proof toolchain—not a BEAST agent runtime or transport library. No Rattle, AnTT, SCTP, or Rattle source code was copied into BEAST or made a runtime/build dependency.
+
+Files most relevant to this transplant:
+
+- `rattle/bootstrap/recheck/README.md`: Rattle rechecks a verdict with AnTT and then compiles the proved MIR; documents `KERNEL=both`, fresh checkout/sandbox boundaries, and the fact that a checker can otherwise share risk with the producer.
+- `rattle/tests/programs/README.md` (trusted-base section): theorem artifacts bind source/spec/interface inputs; stale artifacts are refused when those inputs change; checksums catch damage but explicitly do not prevent forgery.
+- `rattle/docs/THREAT_MODEL.md` and `rattle/docs/THREAT_MODEL_DETAILS.md`: separate claims, specifications, trusted components, and known gaps instead of treating a successful verifier exit as universal proof.
+- `rattle/tools/tracer/README.md`: exports trace data for inspection but warns that an instrumented executable is outside the theorem. This supported keeping BEAST trace tooling explicitly evidentiary rather than calling the traces a proof of runtime correctness.
+
+## What is now adapted in BEAST
+
+1. **Recheck generated proof artifacts after persistence.** `scripts/proof_booster/canonical_trace_generator.py` writes the canonical trace atomically, starts `scripts/proof_booster/verify_trace_bundle.py` as a separate process to reopen and validate the bytes from disk, and registers the Evidence Bus pointer only after that check succeeds. The verifier checks the outer canonical hash, event count, canonical ordering, each run's ordered event hashes, and the head map. This reduces reliance on the serializer/producer's in-memory object and catches on-disk mutation or partial writes.
+2. **Bind evidence to what was checked.** The trace envelope records `event_count`, a per-run `history_heads` map, and `trace_hash`; the Evidence Bus pointer carries the same digest and `rechecked` status. Multi-run traces validate each run independently. This is analogous to Rattle's freshness/content-binding discipline, adapted to BEAST event artifacts rather than theorem caches.
+3. **Keep claims scoped.** The assumption/coverage ledger continues to label critical gaps ASSUMED or UNPROVED, and `SkillTree.promote_candidate` blocks them in enforce mode. The docs explicitly say what the checker did not establish.
+
+## Important non-equivalence / remaining limitation
+
+Rattle's recheck path has a separately implemented proof kernel (AnTT) checking formal proof terms against a theorem. BEAST's persisted-trace verifier is a second process but deliberately reuses the same Python checker implementation; it is **not** an independent verifier implementation, formal proof kernel, or proof that the agent's actions were correct. The SHA-256 envelope detects accidental/tampering changes only if the trusted hash reference is not rewritten; it is not signed or authenticated. An attacker able to rewrite both the trace and Evidence Bus index can recompute hashes. The ledger and producer remain in the trust boundary. The added feature therefore improves reproducibility, artifact integrity checks, and auditability, but should not be described as Rattle-grade formal verification.
+
+Rattle's tracer also has detailed performance/timeline reporting. That is useful for its multithreaded compiler, but BEAST does not yet have measured BEAST-to-BEAST worker traffic or an instrumentation need that justifies importing Rattle's toolchain or a transport sidecar. No Rattle-SCTP spike was added.
 ```

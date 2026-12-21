@@ -1,0 +1,474 @@
+# Exact zero-context diff for the incremental Rattle-inspired implementation and tests added after PR #21 was opened. New standalone files are listed in the full-code bundle.
+
+```diff
+diff --git a/app/kernel/proof_booster/trace.py b/app/kernel/proof_booster/trace.py
+index 5f73c173..0a06e21c 100644
+--- a/app/kernel/proof_booster/trace.py
++++ b/app/kernel/proof_booster/trace.py
+@@ -7 +7,33 @@ from typing import Any
+-from .history import verify_history, canonical, event_digest
++from .history import verify_history, canonical
++
++
++def _events_are_canonical(events: list[dict[str, Any]]) -> bool:
++    try:
++        ordered = sorted((dict(item) for item in events), key=lambda item: (str(item.get("run_id", "")), int(item.get("sequence", 0))))
++        return canonical(ordered) == canonical(events)
++    except (TypeError, ValueError, AttributeError):
++        return False
++
++
++def verify_event_histories(events: list[dict[str, Any]]) -> dict[str, Any]:
++    """Check each run independently, global event-ID uniqueness and return heads."""
++    groups: dict[str, list[dict[str, Any]]] = {}
++    global_ids: dict[str, int] = {}
++    errors: list[dict[str, Any]] = []
++    for index, event in enumerate(events):
++        if not isinstance(event, dict):
++            return {"ok": False, "events_checked": len(events), "history_heads": {}, "errors": [{"reason": "event_not_object", "index": index}]}
++        event_id = str(event.get("event_id") or "")
++        if event_id and event_id in global_ids:
++            errors.append({"index": index, "reason": "duplicate_event_id_global", "event_id": event_id, "first_index": global_ids[event_id]})
++        elif event_id:
++            global_ids[event_id] = index
++        groups.setdefault(str(event.get("run_id") or ""), []).append(event)
++    heads: dict[str, str] = {}
++    checked = 0
++    for run_id in sorted(groups):
++        result = verify_history(groups[run_id])
++        checked += int(result.get("events_checked") or 0)
++        heads[run_id] = str(result.get("head_hash") or "")
++        errors.extend({"run_id": run_id, **error} for error in result.get("errors", []))
++    return {"ok": not errors, "events_checked": checked, "history_heads": heads, "errors": errors}
+@@ -12 +44,5 @@ def canonical_trace(events: list[dict[str, Any]], *, source: str = "provided_eve
+-    body = {"beast_object_type": "beast_proof_canonical_trace", "version": "1", "source": source, "events": ordered}
++    validation = verify_event_histories(ordered)
++    if not validation["ok"]:
++        raise ValueError("cannot canonicalize invalid event histories: " + json.dumps(validation["errors"], sort_keys=True))
++    body = {"beast_object_type": "beast_proof_canonical_trace", "version": "1", "source": source,
++            "event_count": len(ordered), "history_heads": validation["history_heads"], "events": ordered}
+@@ -16,0 +53,28 @@ def canonical_trace(events: list[dict[str, Any]], *, source: str = "provided_eve
++def verify_canonical_trace(trace: dict[str, Any]) -> dict[str, Any]:
++    """Independent artifact recheck: envelope hash, event ordering, count and per-run chains."""
++    errors: list[dict[str, Any]] = []
++    if not isinstance(trace, dict) or trace.get("beast_object_type") != "beast_proof_canonical_trace" or trace.get("version") != "1":
++        return {"ok": False, "errors": [{"reason": "trace_type_or_version_invalid"}]}
++    events = trace.get("events")
++    if not isinstance(events, list):
++        return {"ok": False, "errors": [{"reason": "events_not_list"}]}
++    if trace.get("event_count") != len(events):
++        errors.append({"reason": "event_count_mismatch", "expected": trace.get("event_count"), "actual": len(events)})
++    try:
++        ordered = sorted((dict(item) for item in events), key=lambda item: (str(item.get("run_id", "")), int(item.get("sequence", 0))))
++        if canonical(ordered) != canonical(events):
++            errors.append({"reason": "event_order_not_canonical"})
++    except (TypeError, ValueError, AttributeError):
++        errors.append({"reason": "event_shape_invalid"})
++        ordered = []
++    histories = verify_event_histories(events) if all(isinstance(item, dict) for item in events) else {"ok": False, "history_heads": {}, "errors": [{"reason": "event_not_object"}]}
++    errors.extend(histories.get("errors", []))
++    if trace.get("history_heads") != histories.get("history_heads"):
++        errors.append({"reason": "history_heads_mismatch"})
++    body = {key: value for key, value in trace.items() if key != "trace_hash"}
++    actual_hash = "sha256:" + hashlib.sha256(canonical(body)).hexdigest()
++    if trace.get("trace_hash") != actual_hash:
++        errors.append({"reason": "trace_hash_mismatch", "expected": trace.get("trace_hash"), "actual": actual_hash})
++    return {"ok": not errors, "event_count": len(events), "trace_hash": actual_hash, "history_heads": histories.get("history_heads", {}), "errors": errors}
++
++
+@@ -22 +86,3 @@ def fuzz_trace(events: list[dict[str, Any]], *, seed: int, cases: int = 100) ->
+-    baseline = verify_history(events)
++    baseline = verify_event_histories(events)
++    if not _events_are_canonical(events):
++        baseline = {**baseline, "ok": False, "errors": [*baseline.get("errors", []), {"reason": "event_order_not_canonical"}]}
+@@ -44 +109,0 @@ def fuzz_trace(events: list[dict[str, Any]], *, seed: int, cases: int = 100) ->
+-        result = verify_history(mutated)
+@@ -47 +112,2 @@ def fuzz_trace(events: list[dict[str, Any]], *, seed: int, cases: int = 100) ->
+-        accepted_as_original = result["ok"] and len(mutated) == len(events) and result.get("head_hash") == baseline.get("head_hash")
++        histories = verify_event_histories(mutated)
++        accepted_as_original = histories["ok"] and _events_are_canonical(mutated) and len(mutated) == len(events) and histories.get("history_heads") == baseline.get("history_heads")
+@@ -65 +131 @@ def fuzz_trace(events: list[dict[str, Any]], *, seed: int, cases: int = 100) ->
+-    return {"ok": not failures, "seed": seed, "cases": max(0, int(cases)), "mutations": mutations, "detected": detected, "first_divergence": first, "shrunk": bool(first), "baseline": baseline, "reference_event_count": len(events), "reference_head_hash": baseline.get("head_hash")}
++    return {"ok": not failures, "seed": seed, "cases": max(0, int(cases)), "mutations": mutations, "detected": detected, "first_divergence": first, "shrunk": bool(first), "baseline": baseline, "reference_event_count": len(events), "reference_history_heads": baseline.get("history_heads", {})}
+diff --git a/docs/proof_booster.md b/docs/proof_booster.md
+index af6ecbcd..75f6f9f3 100644
+--- a/docs/proof_booster.md
++++ b/docs/proof_booster.md
+@@ -3 +3 @@
+-Proof Booster is a bolt-on beside SourcePlan, Policy Gates, Evidence Bus, and the existing durable AgentRun store. It does not replace them and introduces no Rattle, SCTP, or AnTT dependency. Runtime imports use only Python's standard library plus BEAST's existing modules.
++Proof Booster is a bolt-on beside SourcePlan, Policy Gates, Evidence Bus, and the existing durable AgentRun store. It does not replace them and introduces no Rattle, SCTP, or AnTT dependency. Runtime imports use only Python's standard library plus BEAST's existing modules. The trace exporter now writes atomically, then launches a separate `verify_trace_bundle.py` process to re-open and re-check the persisted bytes before it registers the Evidence Bus pointer. This is an integrity recheck, not a separate formal proof kernel. The Rattle source review, selected adaptations, and non-equivalence limits are recorded in [`proof_booster_rattle_review.md`](proof_booster_rattle_review.md).
+@@ -25,2 +25,3 @@ Run from the repository root with Python 3.10+ (implementation checks were run o
+-| Trace replay fuzzer | `python3 scripts/proof_booster/trace_replay_fuzzer.py --events trace.json --seed 17 --cases 1000 --output replay.json` or use `--root PATH --run-id ID` | Requires a valid baseline trace; nonzero on first undetected mutation or invalid baseline. JSON includes first divergence/shrinking details. |
+-| Canonical trace generator | `python3 scripts/proof_booster/canonical_trace_generator.py --root PATH --run-id ID` | Loads actual `AgentRunStore` events, writes `.beast/proof_booster/traces/ID.json`, registers the trace in Evidence Bus and emits a receipt. Nonzero on missing/invalid input or storage failure. `--events FILE` is for explicit imported traces. |
++| Trace replay fuzzer | `python3 scripts/proof_booster/trace_replay_fuzzer.py --events events.json --seed 17 --cases 1000 --output replay.json` or use `--root PATH --run-id ID` | Requires valid event histories; nonzero on first undetected mutation or invalid baseline. JSON includes divergence/shrink details and per-run head map. |
++| Canonical trace generator | `python3 scripts/proof_booster/canonical_trace_generator.py --root PATH --run-id ID` | Loads AgentRunStore SQLite events, writes atomically, launches the standalone persisted-artifact rechecker, then registers the verified trace pointer in Evidence Bus. Nonzero if recheck or storage fails. `--events FILE` accepts an explicit event array. |
++| Persisted trace verifier | `python3 scripts/proof_booster/verify_trace_bundle.py --events trace-bundle.json` | Reopens an exported bundle and verifies envelope hash, count/order, each run's event chain and recorded head map; nonzero on any mismatch. It is a separate process using the same checker implementation, not an independent proof kernel. |
+diff --git a/docs/proof_booster_delivery.md b/docs/proof_booster_delivery.md
+index 8f700a89..b25eaa8a 100644
+--- a/docs/proof_booster_delivery.md
++++ b/docs/proof_booster_delivery.md
+@@ -18 +18 @@
+-- The dedicated standard-library test module was run separately and passed (15/15). This does not replace the repo-wide suite.
++- The dedicated standard-library test module was run separately and passed (18/18). This does not replace the repo-wide suite.
+@@ -30 +30 @@
+-| LOOP-07 | Seeded trace mutations or tail truncation look like valid replay. | `app/kernel/proof_booster/trace.py::fuzz_trace` pins event count and head hash, reports first missed divergence and attempts greedy shrink; `canonical_trace` and generator register proof pointers in Evidence Bus. | `test_loophole_07_mutated_trace_is_divergent`; `test_trace_mutations_detected` | TESTED for five mutation classes; finite seeded campaign only, not exhaustive. |
++| LOOP-07 | Seeded trace mutations or tail truncation look like valid replay. | `app/kernel/proof_booster/trace.py::fuzz_trace` pins event count and per-run head maps, reports first missed divergence and attempts greedy shrink; canonical traces are registered in Evidence Bus only after a persisted-artifact recheck. | `test_loophole_07_mutated_trace_is_divergent`; `test_trace_mutations_detected` | TESTED for five mutation classes; finite seeded campaign only, not exhaustive. |
+@@ -31,0 +32,2 @@
++| LOOP-09 | A canonical trace changes after generation, is truncated on write, or has a forged event/head map. | `trace.py::verify_canonical_trace`; atomic write and separate re-open/recheck through `scripts/proof_booster/verify_trace_bundle.py` before Evidence Bus registration. | `test_loophole_09_trace_artifact_tampering_is_rejected`; persisted-file tamper command receipt | TESTED for payload tampering and generator→rechecker flow; SHA-256 is not a signature and an attacker able to rewrite both bundle and index can recompute it. |
++| LOOP-10 | Event IDs collide across distinct AgentRuns, defeating global event lookup/idempotency assumptions. | `trace.py::verify_event_histories` enforces global event-ID uniqueness across a multi-run bundle. | `test_loophole_10_duplicate_event_id_across_runs_is_rejected` | TESTED on two generated run histories; does not add durable event append idempotency. |
+@@ -44,0 +47,2 @@
++| LOOP-09 | Add (Rattle-inspired artifact recheck) | `trace.py::verify_canonical_trace`; atomic export and separate `verify_trace_bundle.py` process before Evidence Bus registration | `test_loophole_09_trace_artifact_tampering_is_rejected` | Detects artifact corruption and stale/partial persisted bytes, not an adversary able to rewrite the whole unauthenticated hash chain. |
++| LOOP-10 | Fix | `trace.py::verify_event_histories` checks event IDs across all run groups in the bundle | `test_loophole_10_duplicate_event_id_across_runs_is_rejected` | Snapshot-level uniqueness only; does not change AgentRunStore's durable insert/idempotency semantics. |
+@@ -56,0 +61,2 @@
++**Rattle features scrutinized and adapted:** At upstream `anthropics/rattle` commit `3237c1496bb7566637d2bacf51c67d8c984d4e56`, `rattle/bootstrap/recheck/README.md` describes an independent AnTT recheck of proof artifacts, and `rattle/tests/programs/README.md` describes refusing stale proof artifacts when cited source/spec/interface inputs change (checksums detect damage, not forgery). BEAST now atomically writes trace bundles and launches a separate process to reopen/recheck the persisted artifact before Evidence Bus registration; its envelope binds event count, per-run heads and event digests. This is an integrity/reproducibility adaptation, **not** Rattle's independent formal proof kernel: generator and rechecker share BEAST checker code and hashes are unsigned. The detailed source-by-source review and limits are in [`proof_booster_rattle_review.md`](proof_booster_rattle_review.md).
++
+@@ -78,0 +85,2 @@ docs/proof_booster_modified.diff
++docs/proof_booster_rattle_patch.diff
++docs/proof_booster_rattle_review.md
+@@ -89,0 +98 @@ scripts/proof_booster/trace_replay_fuzzer.py
++scripts/proof_booster/verify_trace_bundle.py
+@@ -106 +115 @@ app/routes/ide_routes/zero_desktop_review.py
+-The complete, unabridged source of all new Python modules, tests, utility scripts (including the shared CLI runner), ledger JSON, and Booster configuration/usage document is in [`proof_booster_full_code.md`](proof_booster_full_code.md). The listed source paths are authoritative and editable. It includes every complete standalone script; no script body is elided. Exact new code is also present directly at the paths in section 7.
++The complete, unabridged source of all new Python modules, tests, utility scripts (including the shared CLI runner and persisted-trace verifier), ledger JSON, and Booster/Rattle-review documentation is in [`proof_booster_full_code.md`](proof_booster_full_code.md). The listed source paths are authoritative and editable. It includes every complete standalone script; no script body is elided. Exact new code is also present directly at the paths in section 7.
+@@ -110 +119 @@ The complete, unabridged source of all new Python modules, tests, utility script
+-Full unified patches for every modified tracked file (all seven paths in section 7) are in [`proof_booster_modified.diff`](proof_booster_modified.diff). This is the exact `git diff` for those files, including imports and route/promotion/history changes; no modified tracked file is omitted.
++The original Booster transplant's exact zero-context patch for the seven modified tracked BEAST files is in [`proof_booster_modified.diff`](proof_booster_modified.diff). The incremental Rattle-inspired recheck, verifier, multi-run/event-ID work, tests, and accompanying docs added after PR #21 was opened are captured in [`proof_booster_rattle_patch.diff`](proof_booster_rattle_patch.diff); newly added standalone source files are fully included in the code bundle.
+@@ -124 +133,2 @@ All script bodies are included in `proof_booster_full_code.md` under their exact
+-| Canonical trace generator | `python3 scripts/proof_booster/canonical_trace_generator.py --root PATH --run-id ID` (or `--events events.json`) | Reads AgentRunStore SQLite event schema or a JSON array, writes a canonical trace, registers Evidence Bus pointer, emits JSON receipt; nonzero on input/storage errors. |
++| Canonical trace generator | `python3 scripts/proof_booster/canonical_trace_generator.py --root PATH --run-id ID` (or `--events events.json`) | Reads AgentRunStore SQLite event schema or a JSON array, atomically writes the bundle, invokes the persisted-byte rechecker, then registers Evidence Bus pointer; nonzero on input/recheck/storage errors. |
++| Persisted trace verifier | `python3 scripts/proof_booster/verify_trace_bundle.py --events trace-bundle.json` | Reopens an existing trace and checks its envelope hash, event count/order, per-run chains and head map. Nonzero on any mismatch. |
+@@ -144 +154 @@ Every execution script receipt carries seed, check counts, pass/fail counts, dur
+-| Dedicated Booster unittest | 15 pass | **TESTED:** 15/15 pass. Includes history ordering/idempotency, HMAC signature/audience/binding/freshness/replay, ledger, promotion-path gate, mutation replay, and kill switch. |
++| Dedicated Booster unittest | 18 pass | **TESTED:** 18/18 pass. Includes history ordering/idempotency, HMAC signature/audience/binding/freshness/replay, ledger, promotion-path gate, multi-run canonicalization, artifact tamper detection, mutation replay, and kill switch. |
+@@ -149 +159 @@ Every execution script receipt carries seed, check counts, pass/fail counts, dur
+-| Canonical trace + Evidence Bus | Stable trace emitted, Evidence Bus pointer written | **TESTED:** provided seven-event trace emitted and bus index written. A second 5-event SQLite schema fixture tested the `--root/--run-id` read path; it was handcrafted, not a live AgentRun. |
++| Canonical trace + Evidence Bus + persisted-byte recheck | Trace emitted atomically, reopened verifier accepts, Evidence Bus pointer written only after successful recheck | **TESTED:** seven-event fixture generated and independently re-opened by a separate verifier process; post-write payload tampering caused verifier exit 1. A second five-event SQLite schema fixture exercised `--root/--run-id`; handcrafted, not a live AgentRun. |
+@@ -160 +170 @@ Actual captured JSON receipts and subprocess exit codes are in [`proof_booster_t
+-- Booster unittest: **exit 0**, 15 tests passed.
++- Booster unittest: **exit 0**, 18 tests passed.
+@@ -164 +174 @@ Actual captured JSON receipts and subprocess exit codes are in [`proof_booster_t
+-- Canonical trace: **exit 0**, 7-event receipt and Evidence Bus pointer; SQLite fixture read-path exit 0 with five events.
++- Canonical trace: **exit 0**, 7-event persisted bundle passed a separate-process recheck before Evidence Bus registration; intentional post-write tampering made the verifier exit 1. SQLite fixture read-path exit 0 with five events.
+diff --git a/docs/proof_booster_test_receipts.json b/docs/proof_booster_test_receipts.json
+index 80648762..324b7106 100644
+--- a/docs/proof_booster_test_receipts.json
++++ b/docs/proof_booster_test_receipts.json
+@@ -2 +2 @@
+-  "note": "Actual command output captured after implementation. Repository-wide pytest exit 1 is expected here because pytest is not installed; it is NOT RUN, not a test-suite failure result.",
++  "note": "Actual command outputs captured after Rattle-inspired persisted-artifact recheck and global event-ID validation. Repository-wide pytest exits 1 because pytest is not installed, so the suite is NOT RUN, not a failed test result.",
+@@ -23 +23 @@
+-        "duration_seconds": 0.00085,
++        "duration_seconds": 0.001365,
+@@ -28 +28,3 @@
+-          "head_hash": "sha256:6760de70177012589c24bedf9a183143d1ca9341e080412a8d923a7278d01472",
++          "history_heads": {
++            "synthetic": "sha256:6760de70177012589c24bedf9a183143d1ca9341e080412a8d923a7278d01472"
++          },
+@@ -35 +37 @@
+-      "stdout": "{\n  \"beast_object_type\": \"proof_booster_script_receipt\",\n  \"counts\": {\n    \"checks\": 2,\n    \"failed\": 0,\n    \"passed\": 2\n  },\n  \"deterministic\": true,\n  \"duration_seconds\": 0.00085,\n  \"exit_code\": 0,\n  \"history\": {\n    \"errors\": [],\n    \"events_checked\": 20,\n    \"head_hash\": \"sha256:6760de70177012589c24bedf9a183143d1ca9341e080412a8d923a7278d01472\",\n    \"ok\": true\n  },\n  \"ok\": true,\n  \"seed\": 17\n}\n"
++      "stdout": "{\n  \"beast_object_type\": \"proof_booster_script_receipt\",\n  \"counts\": {\n    \"checks\": 2,\n    \"failed\": 0,\n    \"passed\": 2\n  },\n  \"deterministic\": true,\n  \"duration_seconds\": 0.001365,\n  \"exit_code\": 0,\n  \"history\": {\n    \"errors\": [],\n    \"events_checked\": 20,\n    \"history_heads\": {\n      \"synthetic\": \"sha256:6760de70177012589c24bedf9a183143d1ca9341e080412a8d923a7278d01472\"\n    },\n    \"ok\": true\n  },\n  \"ok\": true,\n  \"seed\": 17\n}\n"
+@@ -59 +61 @@
+-        "duration_seconds": 0.919728,
++        "duration_seconds": 0.850482,
+@@ -65 +67,3 @@
+-            "head_hash": "sha256:02c6bc26a63749710190f96ab90a48f34e689b4c111f37ce15e6171885d0b820",
++            "history_heads": {
++              "synthetic": "sha256:02c6bc26a63749710190f96ab90a48f34e689b4c111f37ce15e6171885d0b820"
++            },
+@@ -80 +84,3 @@
+-          "reference_head_hash": "sha256:02c6bc26a63749710190f96ab90a48f34e689b4c111f37ce15e6171885d0b820",
++          "reference_history_heads": {
++            "synthetic": "sha256:02c6bc26a63749710190f96ab90a48f34e689b4c111f37ce15e6171885d0b820"
++          },
+@@ -87 +93,3 @@
+-          "head_hash": "sha256:02c6bc26a63749710190f96ab90a48f34e689b4c111f37ce15e6171885d0b820",
++          "history_heads": {
++            "synthetic": "sha256:02c6bc26a63749710190f96ab90a48f34e689b4c111f37ce15e6171885d0b820"
++          },
+@@ -94 +102 @@
+-      "stdout": "{\n  \"beast_object_type\": \"proof_booster_script_receipt\",\n  \"counts\": {\n    \"checks\": 1001,\n    \"failed\": 0,\n    \"passed\": 1001\n  },\n  \"duration_seconds\": 0.919728,\n  \"exit_code\": 0,\n  \"fuzzer\": {\n    \"baseline\": {\n      \"errors\": [],\n      \"events_checked\": 64,\n      \"head_hash\": \"sha256:02c6bc26a63749710190f96ab90a48f34e689b4c111f37ce15e6171885d0b820\",\n      \"ok\": true\n    },\n    \"cases\": 1000,\n    \"detected\": 1000,\n    \"first_divergence\": null,\n    \"mutations\": [\n      \"swap\",\n      \"drop\",\n      \"payload\",\n      \"previous_hash\",\n      \"event_hash\"\n    ],\n    \"ok\": true,\n    \"reference_event_count\": 64,\n    \"reference_head_hash\": \"sha256:02c6bc26a63749710190f96ab90a48f34e689b4c111f37ce15e6171885d0b820\",\n    \"seed\": 2026,\n    \"shrunk\": false\n  },\n  \"history\": {\n    \"errors\": [],\n    \"events_checked\": 64,\n    \"head_hash\": \"sha256:02c6bc26a63749710190f96ab90a48f34e689b4c111f37ce15e6171885d0b820\",\n    \"ok\": true\n  },\n  \"ok\": true,\n  \"seed\": 2026\n}\n"
++      "stdout": "{\n  \"beast_object_type\": \"proof_booster_script_receipt\",\n  \"counts\": {\n    \"checks\": 1001,\n    \"failed\": 0,\n    \"passed\": 1001\n  },\n  \"duration_seconds\": 0.850482,\n  \"exit_code\": 0,\n  \"fuzzer\": {\n    \"baseline\": {\n      \"errors\": [],\n      \"events_checked\": 64,\n      \"history_heads\": {\n        \"synthetic\": \"sha256:02c6bc26a63749710190f96ab90a48f34e689b4c111f37ce15e6171885d0b820\"\n      },\n      \"ok\": true\n    },\n    \"cases\": 1000,\n    \"detected\": 1000,\n    \"first_divergence\": null,\n    \"mutations\": [\n      \"swap\",\n      \"drop\",\n      \"payload\",\n      \"previous_hash\",\n      \"event_hash\"\n    ],\n    \"ok\": true,\n    \"reference_event_count\": 64,\n    \"reference_history_heads\": {\n      \"synthetic\": \"sha256:02c6bc26a63749710190f96ab90a48f34e689b4c111f37ce15e6171885d0b820\"\n    },\n    \"seed\": 2026,\n    \"shrunk\": false\n  },\n  \"history\": {\n    \"errors\": [],\n    \"events_checked\": 64,\n    \"history_heads\": {\n      \"synthetic\": \"sha256:02c6bc26a63749710190f96ab90a48f34e689b4c111f37ce15e6171885d0b820\"\n    },\n    \"ok\": true\n  },\n  \"ok\": true,\n  \"seed\": 2026\n}\n"
+@@ -114 +122 @@
+-        "duration_seconds": 0.000956,
++        "duration_seconds": 0.000777,
+@@ -119 +127,3 @@
+-          "head_hash": "sha256:6760de70177012589c24bedf9a183143d1ca9341e080412a8d923a7278d01472",
++          "history_heads": {
++            "synthetic": "sha256:6760de70177012589c24bedf9a183143d1ca9341e080412a8d923a7278d01472"
++          },
+@@ -148 +158 @@
+-      "stdout": "{\n  \"beast_object_type\": \"proof_booster_script_receipt\",\n  \"counts\": {\n    \"checks\": 2,\n    \"failed\": 1,\n    \"passed\": 1\n  },\n  \"duration_seconds\": 0.000956,\n  \"exit_code\": 1,\n  \"history\": {\n    \"errors\": [],\n    \"events_checked\": 20,\n    \"head_hash\": \"sha256:6760de70177012589c24bedf9a183143d1ca9341e080412a8d923a7278d01472\",\n    \"ok\": true\n  },\n  \"ok\": false,\n  \"promotion_gate\": {\n    \"allowed\": false,\n    \"blockers\": [\n      {\n        \"confidence\": \"ASSUMED\",\n        \"rule_id\": \"PB-OPS-001\",\n        \"scope\": \"production deployments set a stable secret, secure cookie transport, shared replay DB and enforce mode deliberately\"\n      },\n      {\n        \"confidence\": \"UNPROVED\",\n        \"rule_id\": \"PB-EVENT-001\",\n        \"scope\": \"complete event sourcing, durable append idempotency and concurrent ordering across every BEAST producer\"\n      },\n      {\n        \"confidence\": \"UNPROVED\",\n        \"rule_id\": \"PB-EVID-001\",\n        \"scope\": \"Evidence Bus artifact authenticity, external mutation resistance and cross-process atomic updates\"\n      }\n    ],\n    \"ledger_version\": \"1\",\n    \"rule_count\": 6\n  },\n  \"seed\": 17\n}\n"
++      "stdout": "{\n  \"beast_object_type\": \"proof_booster_script_receipt\",\n  \"counts\": {\n    \"checks\": 2,\n    \"failed\": 1,\n    \"passed\": 1\n  },\n  \"duration_seconds\": 0.000777,\n  \"exit_code\": 1,\n  \"history\": {\n    \"errors\": [],\n    \"events_checked\": 20,\n    \"history_heads\": {\n      \"synthetic\": \"sha256:6760de70177012589c24bedf9a183143d1ca9341e080412a8d923a7278d01472\"\n    },\n    \"ok\": true\n  },\n  \"ok\": false,\n  \"promotion_gate\": {\n    \"allowed\": false,\n    \"blockers\": [\n      {\n        \"confidence\": \"ASSUMED\",\n        \"rule_id\": \"PB-OPS-001\",\n        \"scope\": \"production deployments set a stable secret, secure cookie transport, shared replay DB and enforce mode deliberately\"\n      },\n      {\n        \"confidence\": \"UNPROVED\",\n        \"rule_id\": \"PB-EVENT-001\",\n        \"scope\": \"complete event sourcing, durable append idempotency and concurrent ordering across every BEAST producer\"\n      },\n      {\n        \"confidence\": \"UNPROVED\",\n        \"rule_id\": \"PB-EVID-001\",\n        \"scope\": \"Evidence Bus artifact authenticity, external mutation resistance and cross-process atomic updates\"\n      }\n    ],\n    \"ledger_version\": \"1\",\n    \"rule_count\": 6\n  },\n  \"seed\": 17\n}\n"
+@@ -172 +182 @@
+-        "duration_seconds": 0.01859,
++        "duration_seconds": 0.015173,
+@@ -182 +192 @@
+-      "stdout": "{\n  \"beast_object_type\": \"proof_booster_script_receipt\",\n  \"command\": [\n    \"/usr/bin/python3\",\n    \"-m\",\n    \"pytest\",\n    \"-q\"\n  ],\n  \"counts\": {\n    \"checks\": 0,\n    \"failed\": 1,\n    \"passed\": 0\n  },\n  \"duration_seconds\": 0.01859,\n  \"exit_code\": 1,\n  \"ok\": false,\n  \"pytest_counts\": {},\n  \"pytest_exit_code\": 1,\n  \"seed\": 17,\n  \"stderr\": \"/usr/bin/python3: No module named pytest\\n\",\n  \"stdout\": \"\"\n}\n"
++      "stdout": "{\n  \"beast_object_type\": \"proof_booster_script_receipt\",\n  \"command\": [\n    \"/usr/bin/python3\",\n    \"-m\",\n    \"pytest\",\n    \"-q\"\n  ],\n  \"counts\": {\n    \"checks\": 0,\n    \"failed\": 1,\n    \"passed\": 0\n  },\n  \"duration_seconds\": 0.015173,\n  \"exit_code\": 1,\n  \"ok\": false,\n  \"pytest_counts\": {},\n  \"pytest_exit_code\": 1,\n  \"seed\": 17,\n  \"stderr\": \"/usr/bin/python3: No module named pytest\\n\",\n  \"stdout\": \"\"\n}\n"
+@@ -204 +214 @@
+-        "duration_seconds": 0.025888,
++        "duration_seconds": 0.026979,
+@@ -210 +220,3 @@
+-            "head_hash": "sha256:6760de70177012589c24bedf9a183143d1ca9341e080412a8d923a7278d01472",
++            "history_heads": {
++              "synthetic": "sha256:6760de70177012589c24bedf9a183143d1ca9341e080412a8d923a7278d01472"
++            },
+@@ -225 +237,3 @@
+-          "reference_head_hash": "sha256:6760de70177012589c24bedf9a183143d1ca9341e080412a8d923a7278d01472",
++          "reference_history_heads": {
++            "synthetic": "sha256:6760de70177012589c24bedf9a183143d1ca9341e080412a8d923a7278d01472"
++          },
+@@ -234 +248 @@
+-      "stdout": "{\n  \"beast_object_type\": \"proof_booster_script_receipt\",\n  \"counts\": {\n    \"checks\": 100,\n    \"failed\": 0,\n    \"passed\": 100\n  },\n  \"duration_seconds\": 0.025888,\n  \"exit_code\": 0,\n  \"fuzzer\": {\n    \"baseline\": {\n      \"errors\": [],\n      \"events_checked\": 20,\n      \"head_hash\": \"sha256:6760de70177012589c24bedf9a183143d1ca9341e080412a8d923a7278d01472\",\n      \"ok\": true\n    },\n    \"cases\": 100,\n    \"detected\": 100,\n    \"first_divergence\": null,\n    \"mutations\": [\n      \"swap\",\n      \"drop\",\n      \"payload\",\n      \"previous_hash\",\n      \"event_hash\"\n    ],\n    \"ok\": true,\n    \"reference_event_count\": 20,\n    \"reference_head_hash\": \"sha256:6760de70177012589c24bedf9a183143d1ca9341e080412a8d923a7278d01472\",\n    \"seed\": 17,\n    \"shrunk\": false\n  },\n  \"ok\": true,\n  \"output\": \"\",\n  \"seed\": 17\n}\n"
++      "stdout": "{\n  \"beast_object_type\": \"proof_booster_script_receipt\",\n  \"counts\": {\n    \"checks\": 100,\n    \"failed\": 0,\n    \"passed\": 100\n  },\n  \"duration_seconds\": 0.026979,\n  \"exit_code\": 0,\n  \"fuzzer\": {\n    \"baseline\": {\n      \"errors\": [],\n      \"events_checked\": 20,\n      \"history_heads\": {\n        \"synthetic\": \"sha256:6760de70177012589c24bedf9a183143d1ca9341e080412a8d923a7278d01472\"\n      },\n      \"ok\": true\n    },\n    \"cases\": 100,\n    \"detected\": 100,\n    \"first_divergence\": null,\n    \"mutations\": [\n      \"swap\",\n      \"drop\",\n      \"payload\",\n      \"previous_hash\",\n      \"event_hash\"\n    ],\n    \"ok\": true,\n    \"reference_event_count\": 20,\n    \"reference_history_heads\": {\n      \"synthetic\": \"sha256:6760de70177012589c24bedf9a183143d1ca9341e080412a8d923a7278d01472\"\n    },\n    \"seed\": 17,\n    \"shrunk\": false\n  },\n  \"ok\": true,\n  \"output\": \"\",\n  \"seed\": 17\n}\n"
+@@ -242 +256 @@
+-        "/tmp/tmpda7edlse/workspace",
++        "/tmp/tmppf16f8c7/workspace",
+@@ -244 +258 @@
+-        "/tmp/tmpda7edlse/events.json",
++        "/tmp/tmppf16f8c7/events.json",
+@@ -246 +260 @@
+-        "/tmp/tmpda7edlse/trace.json"
++        "/tmp/tmppf16f8c7/trace.json"
+@@ -251 +265 @@
+-      "name": "canonical_trace",
++      "name": "canonical_trace_generator",
+@@ -255 +269 @@
+-          "checks": 7,
++          "checks": 8,
+@@ -257 +271 @@
+-          "passed": 7
++          "passed": 8
+@@ -259 +273 @@
+-        "duration_seconds": 0.001485,
++        "duration_seconds": 0.048728,
+@@ -261,2 +275,2 @@
+-          "artifact_hash": "sha256:400acddce4e6e672d6c804d56079d130c1bff0cafbb31d69df43a93bc53be799",
+-          "artifact_path": "/tmp/tmpda7edlse/trace.json",
++          "artifact_hash": "sha256:ea2e7691947fc56aa143e1142085e1abaa5ffc3f2a0889142894c249d2d24def",
++          "artifact_path": "/tmp/tmppf16f8c7/trace.json",
+@@ -265,2 +279,2 @@
+-          "created_at": 1797843743,
+-          "first_seen": 1797843743,
++          "created_at": 1797845752,
++          "first_seen": 1797845752,
+@@ -269 +283,2 @@
+-            "trace_hash": "sha256:400acddce4e6e672d6c804d56079d130c1bff0cafbb31d69df43a93bc53be799"
++            "rechecked": true,
++            "trace_hash": "sha256:ea2e7691947fc56aa143e1142085e1abaa5ffc3f2a0889142894c249d2d24def"
+@@ -271 +286 @@
+-          "receipt_id": "evb_ad6b6fdcd202a34887",
++          "receipt_id": "evb_9f81b873e8e7230ab4",
+@@ -277 +292 @@
+-          "updated_at": 1797843743,
++          "updated_at": 1797845752,
+@@ -279 +294 @@
+-          "workspace_root": "/tmp/tmpda7edlse/workspace"
++          "workspace_root": "/tmp/tmppf16f8c7/workspace"
+@@ -283 +298,24 @@
+-        "output": "/tmp/tmpda7edlse/trace.json",
++        "output": "/tmp/tmppf16f8c7/trace.json",
++        "recheck_receipt": {
++          "beast_object_type": "proof_booster_script_receipt",
++          "counts": {
++            "checks": 11,
++            "failed": 0,
++            "passed": 11
++          },
++          "duration_seconds": 0.000462,
++          "exit_code": 0,
++          "ok": true,
++          "output": "",
++          "seed": 17,
++          "source": "/tmp/tmppf16f8c7/trace.json",
++          "verification": {
++            "errors": [],
++            "event_count": 7,
++            "history_heads": {
++              "synthetic": "sha256:d59e08b097c65c6e75459213d747a98df85ebf572dbc1251e73456635bc278f8"
++            },
++            "ok": true,
++            "trace_hash": "sha256:ea2e7691947fc56aa143e1142085e1abaa5ffc3f2a0889142894c249d2d24def"
++          }
++        },
+@@ -285 +323 @@
+-        "trace_hash": "sha256:400acddce4e6e672d6c804d56079d130c1bff0cafbb31d69df43a93bc53be799"
++        "trace_hash": "sha256:ea2e7691947fc56aa143e1142085e1abaa5ffc3f2a0889142894c249d2d24def"
+@@ -288 +326 @@
+-      "stdout": "{\n  \"beast_object_type\": \"proof_booster_script_receipt\",\n  \"counts\": {\n    \"checks\": 7,\n    \"failed\": 0,\n    \"passed\": 7\n  },\n  \"duration_seconds\": 0.001485,\n  \"evidence_bus_receipt\": {\n    \"artifact_hash\": \"sha256:400acddce4e6e672d6c804d56079d130c1bff0cafbb31d69df43a93bc53be799\",\n    \"artifact_path\": \"/tmp/tmpda7edlse/trace.json\",\n    \"artifact_type\": \"beast_proof_canonical_trace\",\n    \"beast_object_type\": \"beast_evidence_bus_receipt\",\n    \"created_at\": 1797843743,\n    \"first_seen\": 1797843743,\n    \"metadata\": {\n      \"event_count\": 7,\n      \"trace_hash\": \"sha256:400acddce4e6e672d6c804d56079d130c1bff0cafbb31d69df43a93bc53be799\"\n    },\n    \"receipt_id\": \"evb_ad6b6fdcd202a34887\",\n    \"relationships\": {},\n    \"source\": \"proof_booster\",\n    \"status\": \"canonicalized\",\n    \"summary\": \"Canonical event trace with 7 event(s)\",\n    \"task_id\": \"provided-events\",\n    \"updated_at\": 1797843743,\n    \"version\": \"1.0\",\n    \"workspace_root\": \"/tmp/tmpda7edlse/workspace\"\n  },\n  \"exit_code\": 0,\n  \"ok\": true,\n  \"output\": \"/tmp/tmpda7edlse/trace.json\",\n  \"seed\": 17,\n  \"trace_hash\": \"sha256:400acddce4e6e672d6c804d56079d130c1bff0cafbb31d69df43a93bc53be799\"\n}\n",
++      "stdout": "{\n  \"beast_object_type\": \"proof_booster_script_receipt\",\n  \"counts\": {\n    \"checks\": 8,\n    \"failed\": 0,\n    \"passed\": 8\n  },\n  \"duration_seconds\": 0.048728,\n  \"evidence_bus_receipt\": {\n    \"artifact_hash\": \"sha256:ea2e7691947fc56aa143e1142085e1abaa5ffc3f2a0889142894c249d2d24def\",\n    \"artifact_path\": \"/tmp/tmppf16f8c7/trace.json\",\n    \"artifact_type\": \"beast_proof_canonical_trace\",\n    \"beast_object_type\": \"beast_evidence_bus_receipt\",\n    \"created_at\": 1797845752,\n    \"first_seen\": 1797845752,\n    \"metadata\": {\n      \"event_count\": 7,\n      \"rechecked\": true,\n      \"trace_hash\": \"sha256:ea2e7691947fc56aa143e1142085e1abaa5ffc3f2a0889142894c249d2d24def\"\n    },\n    \"receipt_id\": \"evb_9f81b873e8e7230ab4\",\n    \"relationships\": {},\n    \"source\": \"proof_booster\",\n    \"status\": \"canonicalized\",\n    \"summary\": \"Canonical event trace with 7 event(s)\",\n    \"task_id\": \"provided-events\",\n    \"updated_at\": 1797845752,\n    \"version\": \"1.0\",\n    \"workspace_root\": \"/tmp/tmppf16f8c7/workspace\"\n  },\n  \"exit_code\": 0,\n  \"ok\": true,\n  \"output\": \"/tmp/tmppf16f8c7/trace.json\",\n  \"recheck_receipt\": {\n    \"beast_object_type\": \"proof_booster_script_receipt\",\n    \"counts\": {\n      \"checks\": 11,\n      \"failed\": 0,\n      \"passed\": 11\n    },\n    \"duration_seconds\": 0.000462,\n    \"exit_code\": 0,\n    \"ok\": true,\n    \"output\": \"\",\n    \"seed\": 17,\n    \"source\": \"/tmp/tmppf16f8c7/trace.json\",\n    \"verification\": {\n      \"errors\": [],\n      \"event_count\": 7,\n      \"history_heads\": {\n        \"synthetic\": \"sha256:d59e08b097c65c6e75459213d747a98df85ebf572dbc1251e73456635bc278f8\"\n      },\n      \"ok\": true,\n      \"trace_hash\": \"sha256:ea2e7691947fc56aa143e1142085e1abaa5ffc3f2a0889142894c249d2d24def\"\n    }\n  },\n  \"seed\": 17,\n  \"trace_hash\": \"sha256:ea2e7691947fc56aa143e1142085e1abaa5ffc3f2a0889142894c249d2d24def\"\n}\n",
+@@ -290,0 +329,86 @@
++    {
++      "actual_exit_code": 0,
++      "command": [
++        "/usr/bin/python3",
++        "scripts/proof_booster/verify_trace_bundle.py",
++        "--events",
++        "/tmp/tmppf16f8c7/trace.json"
++      ],
++      "expected_exit_code": 0,
++      "expected_outcome_met": true,
++      "name": "persisted_trace_verifier",
++      "receipt": {
++        "beast_object_type": "proof_booster_script_receipt",
++        "counts": {
++          "checks": 11,
++          "failed": 0,
++          "passed": 11
++        },
++        "duration_seconds": 0.000426,
++        "exit_code": 0,
++        "ok": true,
++        "output": "",
++        "seed": 17,
++        "source": "/tmp/tmppf16f8c7/trace.json",
++        "verification": {
++          "errors": [],
++          "event_count": 7,
++          "history_heads": {
++            "synthetic": "sha256:d59e08b097c65c6e75459213d747a98df85ebf572dbc1251e73456635bc278f8"
++          },
++          "ok": true,
++          "trace_hash": "sha256:ea2e7691947fc56aa143e1142085e1abaa5ffc3f2a0889142894c249d2d24def"
++        }
++      },
++      "stderr": "",
++      "stdout": "{\n  \"beast_object_type\": \"proof_booster_script_receipt\",\n  \"counts\": {\n    \"checks\": 11,\n    \"failed\": 0,\n    \"passed\": 11\n  },\n  \"duration_seconds\": 0.000426,\n  \"exit_code\": 0,\n  \"ok\": true,\n  \"output\": \"\",\n  \"seed\": 17,\n  \"source\": \"/tmp/tmppf16f8c7/trace.json\",\n  \"verification\": {\n    \"errors\": [],\n    \"event_count\": 7,\n    \"history_heads\": {\n      \"synthetic\": \"sha256:d59e08b097c65c6e75459213d747a98df85ebf572dbc1251e73456635bc278f8\"\n    },\n    \"ok\": true,\n    \"trace_hash\": \"sha256:ea2e7691947fc56aa143e1142085e1abaa5ffc3f2a0889142894c249d2d24def\"\n  }\n}\n"
++    },
++    {
++      "actual_exit_code": 1,
++      "command": [
++        "/usr/bin/python3",
++        "scripts/proof_booster/verify_trace_bundle.py",
++        "--events",
++        "/tmp/tmppf16f8c7/trace.json"
++      ],
++      "expected_exit_code": 1,
++      "expected_outcome_met": true,
++      "name": "persisted_trace_tamper_rejection",
++      "receipt": {
++        "beast_object_type": "proof_booster_script_receipt",
++        "counts": {
++          "checks": 11,
++          "failed": 1,
++          "passed": 10
++        },
++        "duration_seconds": 0.000468,
++        "exit_code": 1,
++        "ok": false,
++        "output": "",
++        "seed": 17,
++        "source": "/tmp/tmppf16f8c7/trace.json",
++        "verification": {
++          "errors": [
++            {
++              "index": 0,
++              "reason": "event_hash_mismatch",
++              "run_id": "synthetic",
++              "sequence": 1
++            },
++            {
++              "actual": "sha256:15db4d4732dd42bd8bd684c1b022bf2be7ade41189246cce389892c59ab9ed51",
++              "expected": "sha256:ea2e7691947fc56aa143e1142085e1abaa5ffc3f2a0889142894c249d2d24def",
++              "reason": "trace_hash_mismatch"
++            }
++          ],
++          "event_count": 7,
++          "history_heads": {
++            "synthetic": "sha256:d59e08b097c65c6e75459213d747a98df85ebf572dbc1251e73456635bc278f8"
++          },
++          "ok": false,
++          "trace_hash": "sha256:15db4d4732dd42bd8bd684c1b022bf2be7ade41189246cce389892c59ab9ed51"
++        }
++      },
++      "stderr": "",
++      "stdout": "{\n  \"beast_object_type\": \"proof_booster_script_receipt\",\n  \"counts\": {\n    \"checks\": 11,\n    \"failed\": 1,\n    \"passed\": 10\n  },\n  \"duration_seconds\": 0.000468,\n  \"exit_code\": 1,\n  \"ok\": false,\n  \"output\": \"\",\n  \"seed\": 17,\n  \"source\": \"/tmp/tmppf16f8c7/trace.json\",\n  \"verification\": {\n    \"errors\": [\n      {\n        \"index\": 0,\n        \"reason\": \"event_hash_mismatch\",\n        \"run_id\": \"synthetic\",\n        \"sequence\": 1\n      },\n      {\n        \"actual\": \"sha256:15db4d4732dd42bd8bd684c1b022bf2be7ade41189246cce389892c59ab9ed51\",\n        \"expected\": \"sha256:ea2e7691947fc56aa143e1142085e1abaa5ffc3f2a0889142894c249d2d24def\",\n        \"reason\": \"trace_hash_mismatch\"\n      }\n    ],\n    \"event_count\": 7,\n    \"history_heads\": {\n      \"synthetic\": \"sha256:d59e08b097c65c6e75459213d747a98df85ebf572dbc1251e73456635bc278f8\"\n    },\n    \"ok\": false,\n    \"trace_hash\": \"sha256:15db4d4732dd42bd8bd684c1b022bf2be7ade41189246cce389892c59ab9ed51\"\n  }\n}\n"
++    },
+@@ -311 +435 @@
+-        "tests_run": 15
++        "tests_run": 18
+@@ -313 +437 @@
+-      "stderr": "test_cookie_signature_binding_freshness_replay (test_proof_booster.ProofBoosterTests.test_cookie_signature_binding_freshness_replay) ... ok\ntest_empty_history_is_well_formed (test_proof_booster.ProofBoosterTests.test_empty_history_is_well_formed) ... ok\ntest_history_order_chain_and_idempotency (test_proof_booster.ProofBoosterTests.test_history_order_chain_and_idempotency) ... ok\ntest_ledger_blocks_critical_assumed_and_unproved (test_proof_booster.ProofBoosterTests.test_ledger_blocks_critical_assumed_and_unproved) ... ok\ntest_loophole_01_event_reordering_is_detected (test_proof_booster.ProofBoosterTests.test_loophole_01_event_reordering_is_detected) ... ok\ntest_loophole_02_event_tampering_is_detected (test_proof_booster.ProofBoosterTests.test_loophole_02_event_tampering_is_detected) ... ok\ntest_loophole_03_passport_forgery_is_rejected (test_proof_booster.ProofBoosterTests.test_loophole_03_passport_forgery_is_rejected) ... ok\ntest_loophole_04_passport_audience_mismatch_is_rejected (test_proof_booster.ProofBoosterTests.test_loophole_04_passport_audience_mismatch_is_rejected) ... ok\ntest_loophole_05_replayed_cookie_is_rejected (test_proof_booster.ProofBoosterTests.test_loophole_05_replayed_cookie_is_rejected) ... ok\ntest_loophole_06_critical_ledger_gap_blocks_promotion (test_proof_booster.ProofBoosterTests.test_loophole_06_critical_ledger_gap_blocks_promotion) ... ok\ntest_loophole_07_mutated_trace_is_divergent (test_proof_booster.ProofBoosterTests.test_loophole_07_mutated_trace_is_divergent) ... ok\ntest_loophole_08_kill_switch_returns_enforcement_to_shadow (test_proof_booster.ProofBoosterTests.test_loophole_08_kill_switch_returns_enforcement_to_shadow) ... ok\ntest_passport_binding_mismatch_is_rejected (test_proof_booster.ProofBoosterTests.test_passport_binding_mismatch_is_rejected) ... ok\ntest_promotion_path_blocks_critical_ledger_gaps_only_in_enforce (test_proof_booster.ProofBoosterTests.test_promotion_path_blocks_critical_ledger_gaps_only_in_enforce) ... ok\ntest_trace_mutations_detected (test_proof_booster.ProofBoosterTests.test_trace_mutations_detected) ... ok\n\n----------------------------------------------------------------------\nRan 15 tests in 0.051s\n\nOK\n",
++      "stderr": "test_canonical_trace_groups_multiple_runs_and_checks_each_chain (test_proof_booster.ProofBoosterTests.test_canonical_trace_groups_multiple_runs_and_checks_each_chain) ... ok\ntest_cookie_signature_binding_freshness_replay (test_proof_booster.ProofBoosterTests.test_cookie_signature_binding_freshness_replay) ... ok\ntest_empty_history_is_well_formed (test_proof_booster.ProofBoosterTests.test_empty_history_is_well_formed) ... ok\ntest_history_order_chain_and_idempotency (test_proof_booster.ProofBoosterTests.test_history_order_chain_and_idempotency) ... ok\ntest_ledger_blocks_critical_assumed_and_unproved (test_proof_booster.ProofBoosterTests.test_ledger_blocks_critical_assumed_and_unproved) ... ok\ntest_loophole_01_event_reordering_is_detected (test_proof_booster.ProofBoosterTests.test_loophole_01_event_reordering_is_detected) ... ok\ntest_loophole_02_event_tampering_is_detected (test_proof_booster.ProofBoosterTests.test_loophole_02_event_tampering_is_detected) ... ok\ntest_loophole_03_passport_forgery_is_rejected (test_proof_booster.ProofBoosterTests.test_loophole_03_passport_forgery_is_rejected) ... ok\ntest_loophole_04_passport_audience_mismatch_is_rejected (test_proof_booster.ProofBoosterTests.test_loophole_04_passport_audience_mismatch_is_rejected) ... ok\ntest_loophole_05_replayed_cookie_is_rejected (test_proof_booster.ProofBoosterTests.test_loophole_05_replayed_cookie_is_rejected) ... ok\ntest_loophole_06_critical_ledger_gap_blocks_promotion (test_proof_booster.ProofBoosterTests.test_loophole_06_critical_ledger_gap_blocks_promotion) ... ok\ntest_loophole_07_mutated_trace_is_divergent (test_proof_booster.ProofBoosterTests.test_loophole_07_mutated_trace_is_divergent) ... ok\ntest_loophole_08_kill_switch_returns_enforcement_to_shadow (test_proof_booster.ProofBoosterTests.test_loophole_08_kill_switch_returns_enforcement_to_shadow) ... ok\ntest_loophole_09_trace_artifact_tampering_is_rejected (test_proof_booster.ProofBoosterTests.test_loophole_09_trace_artifact_tampering_is_rejected) ... ok\ntest_loophole_10_duplicate_event_id_across_runs_is_rejected (test_proof_booster.ProofBoosterTests.test_loophole_10_duplicate_event_id_across_runs_is_rejected) ... ok\ntest_passport_binding_mismatch_is_rejected (test_proof_booster.ProofBoosterTests.test_passport_binding_mismatch_is_rejected) ... ok\ntest_promotion_path_blocks_critical_ledger_gaps_only_in_enforce (test_proof_booster.ProofBoosterTests.test_promotion_path_blocks_critical_ledger_gaps_only_in_enforce) ... ok\ntest_trace_mutations_detected (test_proof_booster.ProofBoosterTests.test_trace_mutations_detected) ... ok\n\n----------------------------------------------------------------------\nRan 18 tests in 0.044s\n\nOK\n",
+diff --git a/scripts/proof_booster/_runner.py b/scripts/proof_booster/_runner.py
+index eb9516e4..21a2f52d 100755
+--- a/scripts/proof_booster/_runner.py
++++ b/scripts/proof_booster/_runner.py
+@@ -4 +4 @@ from __future__ import annotations
+-import argparse, importlib.util, json, os, random, re, shutil, sqlite3, subprocess, sys, time, traceback
++import argparse, importlib.util, json, os, random, re, shutil, sqlite3, subprocess, sys, tempfile, time, traceback
+@@ -8,2 +8,13 @@ sys.path.insert(0,str(ROOT))
+-from app.kernel.proof_booster.history import verify_history
+-from app.kernel.proof_booster.trace import canonical_trace, fuzz_trace
++from app.kernel.proof_booster.trace import canonical_trace, fuzz_trace, verify_canonical_trace, verify_event_histories
++
++def atomic_write_text(path, text):
++    target=Path(path); target.parent.mkdir(parents=True,exist_ok=True)
++    fd,temp_path=tempfile.mkstemp(prefix=target.name+".",suffix=".tmp",dir=str(target.parent))
++    try:
++        with os.fdopen(fd,"w",encoding="utf-8",newline="") as stream:
++            stream.write(text); stream.flush(); os.fsync(stream.fileno())
++        os.replace(temp_path,target)
++    except Exception:
++        try: os.unlink(temp_path)
++        except OSError: pass
++        raise
+@@ -61 +72 @@ def main(kind):
+-            data=get_events(args); verified=verify_history(data)
++            data=get_events(args); verified=verify_event_histories(data)
+@@ -69,0 +81,7 @@ def main(kind):
++        if kind=="verify-bundle":
++            if not args.events: raise ValueError("--events must point to a canonical trace JSON bundle")
++            bundle=json.loads(Path(args.events).read_text(encoding="utf-8"))
++            result=verify_canonical_trace(bundle)
++            if args.output: atomic_write_text(args.output,json.dumps(result,indent=2,sort_keys=True)+chr(10))
++            checks=max(1,int(result.get("event_count") or 0)+4); failed=int(not result.get("ok"))
++            return receipt(args.seed,started,checks,checks-failed,failed,verification=result,source=args.events,output=args.output)
+@@ -79 +97,6 @@ def main(kind):
+-            target=Path(output); target.parent.mkdir(parents=True,exist_ok=True); target.write_text(text+"\n",encoding="utf-8")
++            target=Path(output); atomic_write_text(target,text+chr(10))
++            recheck_cmd=[sys.executable,str(ROOT/"scripts"/"proof_booster"/"verify_trace_bundle.py"),"--events",str(target)]
++            recheck=subprocess.run(recheck_cmd,cwd=ROOT,text=True,capture_output=True)
++            if recheck.returncode != 0:
++                raise RuntimeError("persisted trace recheck failed: "+recheck.stderr[-1000:])
++            recheck_receipt=json.loads(recheck.stdout)
+@@ -82,2 +105,2 @@ def main(kind):
+-            bus_receipt=bus_module.EvidenceBus(args.root).register(artifact_type="beast_proof_canonical_trace",artifact_path=target,artifact_hash=trace["trace_hash"],source="proof_booster",task_id=str(args.run_id or "provided-events"),status="canonicalized",summary=f"Canonical event trace with {len(trace['events'])} event(s)",metadata={"event_count":len(trace["events"]),"trace_hash":trace["trace_hash"]})
+-            return receipt(args.seed,started,len(trace["events"]),len(trace["events"]),0,trace_hash=trace["trace_hash"],output=str(target),evidence_bus_receipt=bus_receipt)
++            bus_receipt=bus_module.EvidenceBus(args.root).register(artifact_type="beast_proof_canonical_trace",artifact_path=target,artifact_hash=trace["trace_hash"],source="proof_booster",task_id=str(args.run_id or "provided-events"),status="canonicalized",summary=f"Canonical event trace with {len(trace['events'])} event(s)",metadata={"event_count":len(trace["events"]),"trace_hash":trace["trace_hash"],"rechecked":bool((recheck_receipt.get("verification") or {}).get("ok"))})
++            return receipt(args.seed,started,len(trace["events"])+1,len(trace["events"])+1,0,trace_hash=trace["trace_hash"],output=str(target),recheck_receipt=recheck_receipt,evidence_bus_receipt=bus_receipt)
+diff --git a/tests/test_proof_booster.py b/tests/test_proof_booster.py
+index d43872b0..c4f61757 100644
+--- a/tests/test_proof_booster.py
++++ b/tests/test_proof_booster.py
+@@ -11 +11 @@ from app.kernel.proof_booster.ledger import evaluate_promotion
+-from app.kernel.proof_booster.trace import fuzz_trace
++from app.kernel.proof_booster.trace import canonical_trace, fuzz_trace, verify_canonical_trace, verify_event_histories
+@@ -84 +83,0 @@ class ProofBoosterTests(unittest.TestCase):
+-        from app.kernel.proof_booster.trace import canonical_trace
+@@ -88,0 +88,24 @@ class ProofBoosterTests(unittest.TestCase):
++    def test_loophole_09_trace_artifact_tampering_is_rejected(self):
++        trace=canonical_trace(history())
++        self.assertTrue(verify_canonical_trace(trace)["ok"])
++        trace["events"][0]["payload"]["i"]=999
++        result=verify_canonical_trace(trace)
++        self.assertFalse(result["ok"])
++        self.assertIn("trace_hash_mismatch",[item["reason"] for item in result["errors"]])
++
++    def test_canonical_trace_groups_multiple_runs_and_checks_each_chain(self):
++        a=OrderedHistory("a"); b=OrderedHistory("b")
++        a.append("a1","opened",{"v":1},created_at=1)
++        b.append("b1","opened",{"v":2},created_at=1)
++        trace=canonical_trace([b.events[0],a.events[0]])
++        self.assertTrue(verify_canonical_trace(trace)["ok"])
++        self.assertEqual(trace["event_count"],2)
++        self.assertEqual(sorted(trace["history_heads"]),["a","b"])
++
++    def test_loophole_10_duplicate_event_id_across_runs_is_rejected(self):
++        a=OrderedHistory("a"); b=OrderedHistory("b")
++        first=a.append("a1","opened",{"v":1},created_at=1)
++        second=b.append("b1","opened",{"v":2},created_at=1)
++        second["event_id"]=first["event_id"]
++        self.assertFalse(verify_event_histories([first,second])["ok"])
++
+```

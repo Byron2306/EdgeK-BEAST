@@ -1,5 +1,5 @@
 {
-  "note": "Actual command output captured after implementation. Repository-wide pytest exit 1 is expected here because pytest is not installed; it is NOT RUN, not a test-suite failure result.",
+  "note": "Actual command outputs captured after Rattle-inspired persisted-artifact recheck and global event-ID validation. Repository-wide pytest exits 1 because pytest is not installed, so the suite is NOT RUN, not a failed test result.",
   "runs": [
     {
       "actual_exit_code": 0,
@@ -20,19 +20,21 @@
           "passed": 2
         },
         "deterministic": true,
-        "duration_seconds": 0.00085,
+        "duration_seconds": 0.001365,
         "exit_code": 0,
         "history": {
           "errors": [],
           "events_checked": 20,
-          "head_hash": "sha256:6760de70177012589c24bedf9a183143d1ca9341e080412a8d923a7278d01472",
+          "history_heads": {
+            "synthetic": "sha256:6760de70177012589c24bedf9a183143d1ca9341e080412a8d923a7278d01472"
+          },
           "ok": true
         },
         "ok": true,
         "seed": 17
       },
       "stderr": "",
-      "stdout": "{\n  \"beast_object_type\": \"proof_booster_script_receipt\",\n  \"counts\": {\n    \"checks\": 2,\n    \"failed\": 0,\n    \"passed\": 2\n  },\n  \"deterministic\": true,\n  \"duration_seconds\": 0.00085,\n  \"exit_code\": 0,\n  \"history\": {\n    \"errors\": [],\n    \"events_checked\": 20,\n    \"head_hash\": \"sha256:6760de70177012589c24bedf9a183143d1ca9341e080412a8d923a7278d01472\",\n    \"ok\": true\n  },\n  \"ok\": true,\n  \"seed\": 17\n}\n"
+      "stdout": "{\n  \"beast_object_type\": \"proof_booster_script_receipt\",\n  \"counts\": {\n    \"checks\": 2,\n    \"failed\": 0,\n    \"passed\": 2\n  },\n  \"deterministic\": true,\n  \"duration_seconds\": 0.001365,\n  \"exit_code\": 0,\n  \"history\": {\n    \"errors\": [],\n    \"events_checked\": 20,\n    \"history_heads\": {\n      \"synthetic\": \"sha256:6760de70177012589c24bedf9a183143d1ca9341e080412a8d923a7278d01472\"\n    },\n    \"ok\": true\n  },\n  \"ok\": true,\n  \"seed\": 17\n}\n"
     },
     {
       "actual_exit_code": 0,
@@ -56,13 +58,15 @@
           "failed": 0,
           "passed": 1001
         },
-        "duration_seconds": 0.919728,
+        "duration_seconds": 0.850482,
         "exit_code": 0,
         "fuzzer": {
           "baseline": {
             "errors": [],
             "events_checked": 64,
-            "head_hash": "sha256:02c6bc26a63749710190f96ab90a48f34e689b4c111f37ce15e6171885d0b820",
+            "history_heads": {
+              "synthetic": "sha256:02c6bc26a63749710190f96ab90a48f34e689b4c111f37ce15e6171885d0b820"
+            },
             "ok": true
           },
           "cases": 1000,
@@ -77,21 +81,25 @@
           ],
           "ok": true,
           "reference_event_count": 64,
-          "reference_head_hash": "sha256:02c6bc26a63749710190f96ab90a48f34e689b4c111f37ce15e6171885d0b820",
+          "reference_history_heads": {
+            "synthetic": "sha256:02c6bc26a63749710190f96ab90a48f34e689b4c111f37ce15e6171885d0b820"
+          },
           "seed": 2026,
           "shrunk": false
         },
         "history": {
           "errors": [],
           "events_checked": 64,
-          "head_hash": "sha256:02c6bc26a63749710190f96ab90a48f34e689b4c111f37ce15e6171885d0b820",
+          "history_heads": {
+            "synthetic": "sha256:02c6bc26a63749710190f96ab90a48f34e689b4c111f37ce15e6171885d0b820"
+          },
           "ok": true
         },
         "ok": true,
         "seed": 2026
       },
       "stderr": "",
-      "stdout": "{\n  \"beast_object_type\": \"proof_booster_script_receipt\",\n  \"counts\": {\n    \"checks\": 1001,\n    \"failed\": 0,\n    \"passed\": 1001\n  },\n  \"duration_seconds\": 0.919728,\n  \"exit_code\": 0,\n  \"fuzzer\": {\n    \"baseline\": {\n      \"errors\": [],\n      \"events_checked\": 64,\n      \"head_hash\": \"sha256:02c6bc26a63749710190f96ab90a48f34e689b4c111f37ce15e6171885d0b820\",\n      \"ok\": true\n    },\n    \"cases\": 1000,\n    \"detected\": 1000,\n    \"first_divergence\": null,\n    \"mutations\": [\n      \"swap\",\n      \"drop\",\n      \"payload\",\n      \"previous_hash\",\n      \"event_hash\"\n    ],\n    \"ok\": true,\n    \"reference_event_count\": 64,\n    \"reference_head_hash\": \"sha256:02c6bc26a63749710190f96ab90a48f34e689b4c111f37ce15e6171885d0b820\",\n    \"seed\": 2026,\n    \"shrunk\": false\n  },\n  \"history\": {\n    \"errors\": [],\n    \"events_checked\": 64,\n    \"head_hash\": \"sha256:02c6bc26a63749710190f96ab90a48f34e689b4c111f37ce15e6171885d0b820\",\n    \"ok\": true\n  },\n  \"ok\": true,\n  \"seed\": 2026\n}\n"
+      "stdout": "{\n  \"beast_object_type\": \"proof_booster_script_receipt\",\n  \"counts\": {\n    \"checks\": 1001,\n    \"failed\": 0,\n    \"passed\": 1001\n  },\n  \"duration_seconds\": 0.850482,\n  \"exit_code\": 0,\n  \"fuzzer\": {\n    \"baseline\": {\n      \"errors\": [],\n      \"events_checked\": 64,\n      \"history_heads\": {\n        \"synthetic\": \"sha256:02c6bc26a63749710190f96ab90a48f34e689b4c111f37ce15e6171885d0b820\"\n      },\n      \"ok\": true\n    },\n    \"cases\": 1000,\n    \"detected\": 1000,\n    \"first_divergence\": null,\n    \"mutations\": [\n      \"swap\",\n      \"drop\",\n      \"payload\",\n      \"previous_hash\",\n      \"event_hash\"\n    ],\n    \"ok\": true,\n    \"reference_event_count\": 64,\n    \"reference_history_heads\": {\n      \"synthetic\": \"sha256:02c6bc26a63749710190f96ab90a48f34e689b4c111f37ce15e6171885d0b820\"\n    },\n    \"seed\": 2026,\n    \"shrunk\": false\n  },\n  \"history\": {\n    \"errors\": [],\n    \"events_checked\": 64,\n    \"history_heads\": {\n      \"synthetic\": \"sha256:02c6bc26a63749710190f96ab90a48f34e689b4c111f37ce15e6171885d0b820\"\n    },\n    \"ok\": true\n  },\n  \"ok\": true,\n  \"seed\": 2026\n}\n"
     },
     {
       "actual_exit_code": 1,
@@ -111,12 +119,14 @@
           "failed": 1,
           "passed": 1
         },
-        "duration_seconds": 0.000956,
+        "duration_seconds": 0.000777,
         "exit_code": 1,
         "history": {
           "errors": [],
           "events_checked": 20,
-          "head_hash": "sha256:6760de70177012589c24bedf9a183143d1ca9341e080412a8d923a7278d01472",
+          "history_heads": {
+            "synthetic": "sha256:6760de70177012589c24bedf9a183143d1ca9341e080412a8d923a7278d01472"
+          },
           "ok": true
         },
         "ok": false,
@@ -145,7 +155,7 @@
         "seed": 17
       },
       "stderr": "",
-      "stdout": "{\n  \"beast_object_type\": \"proof_booster_script_receipt\",\n  \"counts\": {\n    \"checks\": 2,\n    \"failed\": 1,\n    \"passed\": 1\n  },\n  \"duration_seconds\": 0.000956,\n  \"exit_code\": 1,\n  \"history\": {\n    \"errors\": [],\n    \"events_checked\": 20,\n    \"head_hash\": \"sha256:6760de70177012589c24bedf9a183143d1ca9341e080412a8d923a7278d01472\",\n    \"ok\": true\n  },\n  \"ok\": false,\n  \"promotion_gate\": {\n    \"allowed\": false,\n    \"blockers\": [\n      {\n        \"confidence\": \"ASSUMED\",\n        \"rule_id\": \"PB-OPS-001\",\n        \"scope\": \"production deployments set a stable secret, secure cookie transport, shared replay DB and enforce mode deliberately\"\n      },\n      {\n        \"confidence\": \"UNPROVED\",\n        \"rule_id\": \"PB-EVENT-001\",\n        \"scope\": \"complete event sourcing, durable append idempotency and concurrent ordering across every BEAST producer\"\n      },\n      {\n        \"confidence\": \"UNPROVED\",\n        \"rule_id\": \"PB-EVID-001\",\n        \"scope\": \"Evidence Bus artifact authenticity, external mutation resistance and cross-process atomic updates\"\n      }\n    ],\n    \"ledger_version\": \"1\",\n    \"rule_count\": 6\n  },\n  \"seed\": 17\n}\n"
+      "stdout": "{\n  \"beast_object_type\": \"proof_booster_script_receipt\",\n  \"counts\": {\n    \"checks\": 2,\n    \"failed\": 1,\n    \"passed\": 1\n  },\n  \"duration_seconds\": 0.000777,\n  \"exit_code\": 1,\n  \"history\": {\n    \"errors\": [],\n    \"events_checked\": 20,\n    \"history_heads\": {\n      \"synthetic\": \"sha256:6760de70177012589c24bedf9a183143d1ca9341e080412a8d923a7278d01472\"\n    },\n    \"ok\": true\n  },\n  \"ok\": false,\n  \"promotion_gate\": {\n    \"allowed\": false,\n    \"blockers\": [\n      {\n        \"confidence\": \"ASSUMED\",\n        \"rule_id\": \"PB-OPS-001\",\n        \"scope\": \"production deployments set a stable secret, secure cookie transport, shared replay DB and enforce mode deliberately\"\n      },\n      {\n        \"confidence\": \"UNPROVED\",\n        \"rule_id\": \"PB-EVENT-001\",\n        \"scope\": \"complete event sourcing, durable append idempotency and concurrent ordering across every BEAST producer\"\n      },\n      {\n        \"confidence\": \"UNPROVED\",\n        \"rule_id\": \"PB-EVID-001\",\n        \"scope\": \"Evidence Bus artifact authenticity, external mutation resistance and cross-process atomic updates\"\n      }\n    ],\n    \"ledger_version\": \"1\",\n    \"rule_count\": 6\n  },\n  \"seed\": 17\n}\n"
     },
     {
       "actual_exit_code": 1,
@@ -169,7 +179,7 @@
           "failed": 1,
           "passed": 0
         },
-        "duration_seconds": 0.01859,
+        "duration_seconds": 0.015173,
         "exit_code": 1,
         "ok": false,
         "pytest_counts": {},
@@ -179,7 +189,7 @@
         "stdout": ""
       },
       "stderr": "/usr/bin/python3: No module named pytest\n",
-      "stdout": "{\n  \"beast_object_type\": \"proof_booster_script_receipt\",\n  \"command\": [\n    \"/usr/bin/python3\",\n    \"-m\",\n    \"pytest\",\n    \"-q\"\n  ],\n  \"counts\": {\n    \"checks\": 0,\n    \"failed\": 1,\n    \"passed\": 0\n  },\n  \"duration_seconds\": 0.01859,\n  \"exit_code\": 1,\n  \"ok\": false,\n  \"pytest_counts\": {},\n  \"pytest_exit_code\": 1,\n  \"seed\": 17,\n  \"stderr\": \"/usr/bin/python3: No module named pytest\\n\",\n  \"stdout\": \"\"\n}\n"
+      "stdout": "{\n  \"beast_object_type\": \"proof_booster_script_receipt\",\n  \"command\": [\n    \"/usr/bin/python3\",\n    \"-m\",\n    \"pytest\",\n    \"-q\"\n  ],\n  \"counts\": {\n    \"checks\": 0,\n    \"failed\": 1,\n    \"passed\": 0\n  },\n  \"duration_seconds\": 0.015173,\n  \"exit_code\": 1,\n  \"ok\": false,\n  \"pytest_counts\": {},\n  \"pytest_exit_code\": 1,\n  \"seed\": 17,\n  \"stderr\": \"/usr/bin/python3: No module named pytest\\n\",\n  \"stdout\": \"\"\n}\n"
     },
     {
       "actual_exit_code": 0,
@@ -201,13 +211,15 @@
           "failed": 0,
           "passed": 100
         },
-        "duration_seconds": 0.025888,
+        "duration_seconds": 0.026979,
         "exit_code": 0,
         "fuzzer": {
           "baseline": {
             "errors": [],
             "events_checked": 20,
-            "head_hash": "sha256:6760de70177012589c24bedf9a183143d1ca9341e080412a8d923a7278d01472",
+            "history_heads": {
+              "synthetic": "sha256:6760de70177012589c24bedf9a183143d1ca9341e080412a8d923a7278d01472"
+            },
             "ok": true
           },
           "cases": 100,
@@ -222,7 +234,9 @@
           ],
           "ok": true,
           "reference_event_count": 20,
-          "reference_head_hash": "sha256:6760de70177012589c24bedf9a183143d1ca9341e080412a8d923a7278d01472",
+          "reference_history_heads": {
+            "synthetic": "sha256:6760de70177012589c24bedf9a183143d1ca9341e080412a8d923a7278d01472"
+          },
           "seed": 17,
           "shrunk": false
         },
@@ -231,7 +245,7 @@
         "seed": 17
       },
       "stderr": "",
-      "stdout": "{\n  \"beast_object_type\": \"proof_booster_script_receipt\",\n  \"counts\": {\n    \"checks\": 100,\n    \"failed\": 0,\n    \"passed\": 100\n  },\n  \"duration_seconds\": 0.025888,\n  \"exit_code\": 0,\n  \"fuzzer\": {\n    \"baseline\": {\n      \"errors\": [],\n      \"events_checked\": 20,\n      \"head_hash\": \"sha256:6760de70177012589c24bedf9a183143d1ca9341e080412a8d923a7278d01472\",\n      \"ok\": true\n    },\n    \"cases\": 100,\n    \"detected\": 100,\n    \"first_divergence\": null,\n    \"mutations\": [\n      \"swap\",\n      \"drop\",\n      \"payload\",\n      \"previous_hash\",\n      \"event_hash\"\n    ],\n    \"ok\": true,\n    \"reference_event_count\": 20,\n    \"reference_head_hash\": \"sha256:6760de70177012589c24bedf9a183143d1ca9341e080412a8d923a7278d01472\",\n    \"seed\": 17,\n    \"shrunk\": false\n  },\n  \"ok\": true,\n  \"output\": \"\",\n  \"seed\": 17\n}\n"
+      "stdout": "{\n  \"beast_object_type\": \"proof_booster_script_receipt\",\n  \"counts\": {\n    \"checks\": 100,\n    \"failed\": 0,\n    \"passed\": 100\n  },\n  \"duration_seconds\": 0.026979,\n  \"exit_code\": 0,\n  \"fuzzer\": {\n    \"baseline\": {\n      \"errors\": [],\n      \"events_checked\": 20,\n      \"history_heads\": {\n        \"synthetic\": \"sha256:6760de70177012589c24bedf9a183143d1ca9341e080412a8d923a7278d01472\"\n      },\n      \"ok\": true\n    },\n    \"cases\": 100,\n    \"detected\": 100,\n    \"first_divergence\": null,\n    \"mutations\": [\n      \"swap\",\n      \"drop\",\n      \"payload\",\n      \"previous_hash\",\n      \"event_hash\"\n    ],\n    \"ok\": true,\n    \"reference_event_count\": 20,\n    \"reference_history_heads\": {\n      \"synthetic\": \"sha256:6760de70177012589c24bedf9a183143d1ca9341e080412a8d923a7278d01472\"\n    },\n    \"seed\": 17,\n    \"shrunk\": false\n  },\n  \"ok\": true,\n  \"output\": \"\",\n  \"seed\": 17\n}\n"
     },
     {
       "actual_exit_code": 0,
@@ -239,54 +253,164 @@
         "/usr/bin/python3",
         "scripts/proof_booster/canonical_trace_generator.py",
         "--root",
-        "/tmp/tmpda7edlse/workspace",
+        "/tmp/tmppf16f8c7/workspace",
         "--events",
-        "/tmp/tmpda7edlse/events.json",
+        "/tmp/tmppf16f8c7/events.json",
         "--output",
-        "/tmp/tmpda7edlse/trace.json"
+        "/tmp/tmppf16f8c7/trace.json"
       ],
       "evidence_bus_index_created": true,
       "expected_exit_code": 0,
       "expected_outcome_met": true,
-      "name": "canonical_trace",
+      "name": "canonical_trace_generator",
       "receipt": {
         "beast_object_type": "proof_booster_script_receipt",
         "counts": {
-          "checks": 7,
+          "checks": 8,
           "failed": 0,
-          "passed": 7
+          "passed": 8
         },
-        "duration_seconds": 0.001485,
+        "duration_seconds": 0.048728,
         "evidence_bus_receipt": {
-          "artifact_hash": "sha256:400acddce4e6e672d6c804d56079d130c1bff0cafbb31d69df43a93bc53be799",
-          "artifact_path": "/tmp/tmpda7edlse/trace.json",
+          "artifact_hash": "sha256:ea2e7691947fc56aa143e1142085e1abaa5ffc3f2a0889142894c249d2d24def",
+          "artifact_path": "/tmp/tmppf16f8c7/trace.json",
           "artifact_type": "beast_proof_canonical_trace",
           "beast_object_type": "beast_evidence_bus_receipt",
-          "created_at": 1797843743,
-          "first_seen": 1797843743,
+          "created_at": 1797845752,
+          "first_seen": 1797845752,
           "metadata": {
             "event_count": 7,
-            "trace_hash": "sha256:400acddce4e6e672d6c804d56079d130c1bff0cafbb31d69df43a93bc53be799"
+            "rechecked": true,
+            "trace_hash": "sha256:ea2e7691947fc56aa143e1142085e1abaa5ffc3f2a0889142894c249d2d24def"
           },
-          "receipt_id": "evb_ad6b6fdcd202a34887",
+          "receipt_id": "evb_9f81b873e8e7230ab4",
           "relationships": {},
           "source": "proof_booster",
           "status": "canonicalized",
           "summary": "Canonical event trace with 7 event(s)",
           "task_id": "provided-events",
-          "updated_at": 1797843743,
+          "updated_at": 1797845752,
           "version": "1.0",
-          "workspace_root": "/tmp/tmpda7edlse/workspace"
+          "workspace_root": "/tmp/tmppf16f8c7/workspace"
         },
         "exit_code": 0,
         "ok": true,
-        "output": "/tmp/tmpda7edlse/trace.json",
+        "output": "/tmp/tmppf16f8c7/trace.json",
+        "recheck_receipt": {
+          "beast_object_type": "proof_booster_script_receipt",
+          "counts": {
+            "checks": 11,
+            "failed": 0,
+            "passed": 11
+          },
+          "duration_seconds": 0.000462,
+          "exit_code": 0,
+          "ok": true,
+          "output": "",
+          "seed": 17,
+          "source": "/tmp/tmppf16f8c7/trace.json",
+          "verification": {
+            "errors": [],
+            "event_count": 7,
+            "history_heads": {
+              "synthetic": "sha256:d59e08b097c65c6e75459213d747a98df85ebf572dbc1251e73456635bc278f8"
+            },
+            "ok": true,
+            "trace_hash": "sha256:ea2e7691947fc56aa143e1142085e1abaa5ffc3f2a0889142894c249d2d24def"
+          }
+        },
         "seed": 17,
-        "trace_hash": "sha256:400acddce4e6e672d6c804d56079d130c1bff0cafbb31d69df43a93bc53be799"
+        "trace_hash": "sha256:ea2e7691947fc56aa143e1142085e1abaa5ffc3f2a0889142894c249d2d24def"
       },
       "stderr": "",
-      "stdout": "{\n  \"beast_object_type\": \"proof_booster_script_receipt\",\n  \"counts\": {\n    \"checks\": 7,\n    \"failed\": 0,\n    \"passed\": 7\n  },\n  \"duration_seconds\": 0.001485,\n  \"evidence_bus_receipt\": {\n    \"artifact_hash\": \"sha256:400acddce4e6e672d6c804d56079d130c1bff0cafbb31d69df43a93bc53be799\",\n    \"artifact_path\": \"/tmp/tmpda7edlse/trace.json\",\n    \"artifact_type\": \"beast_proof_canonical_trace\",\n    \"beast_object_type\": \"beast_evidence_bus_receipt\",\n    \"created_at\": 1797843743,\n    \"first_seen\": 1797843743,\n    \"metadata\": {\n      \"event_count\": 7,\n      \"trace_hash\": \"sha256:400acddce4e6e672d6c804d56079d130c1bff0cafbb31d69df43a93bc53be799\"\n    },\n    \"receipt_id\": \"evb_ad6b6fdcd202a34887\",\n    \"relationships\": {},\n    \"source\": \"proof_booster\",\n    \"status\": \"canonicalized\",\n    \"summary\": \"Canonical event trace with 7 event(s)\",\n    \"task_id\": \"provided-events\",\n    \"updated_at\": 1797843743,\n    \"version\": \"1.0\",\n    \"workspace_root\": \"/tmp/tmpda7edlse/workspace\"\n  },\n  \"exit_code\": 0,\n  \"ok\": true,\n  \"output\": \"/tmp/tmpda7edlse/trace.json\",\n  \"seed\": 17,\n  \"trace_hash\": \"sha256:400acddce4e6e672d6c804d56079d130c1bff0cafbb31d69df43a93bc53be799\"\n}\n",
+      "stdout": "{\n  \"beast_object_type\": \"proof_booster_script_receipt\",\n  \"counts\": {\n    \"checks\": 8,\n    \"failed\": 0,\n    \"passed\": 8\n  },\n  \"duration_seconds\": 0.048728,\n  \"evidence_bus_receipt\": {\n    \"artifact_hash\": \"sha256:ea2e7691947fc56aa143e1142085e1abaa5ffc3f2a0889142894c249d2d24def\",\n    \"artifact_path\": \"/tmp/tmppf16f8c7/trace.json\",\n    \"artifact_type\": \"beast_proof_canonical_trace\",\n    \"beast_object_type\": \"beast_evidence_bus_receipt\",\n    \"created_at\": 1797845752,\n    \"first_seen\": 1797845752,\n    \"metadata\": {\n      \"event_count\": 7,\n      \"rechecked\": true,\n      \"trace_hash\": \"sha256:ea2e7691947fc56aa143e1142085e1abaa5ffc3f2a0889142894c249d2d24def\"\n    },\n    \"receipt_id\": \"evb_9f81b873e8e7230ab4\",\n    \"relationships\": {},\n    \"source\": \"proof_booster\",\n    \"status\": \"canonicalized\",\n    \"summary\": \"Canonical event trace with 7 event(s)\",\n    \"task_id\": \"provided-events\",\n    \"updated_at\": 1797845752,\n    \"version\": \"1.0\",\n    \"workspace_root\": \"/tmp/tmppf16f8c7/workspace\"\n  },\n  \"exit_code\": 0,\n  \"ok\": true,\n  \"output\": \"/tmp/tmppf16f8c7/trace.json\",\n  \"recheck_receipt\": {\n    \"beast_object_type\": \"proof_booster_script_receipt\",\n    \"counts\": {\n      \"checks\": 11,\n      \"failed\": 0,\n      \"passed\": 11\n    },\n    \"duration_seconds\": 0.000462,\n    \"exit_code\": 0,\n    \"ok\": true,\n    \"output\": \"\",\n    \"seed\": 17,\n    \"source\": \"/tmp/tmppf16f8c7/trace.json\",\n    \"verification\": {\n      \"errors\": [],\n      \"event_count\": 7,\n      \"history_heads\": {\n        \"synthetic\": \"sha256:d59e08b097c65c6e75459213d747a98df85ebf572dbc1251e73456635bc278f8\"\n      },\n      \"ok\": true,\n      \"trace_hash\": \"sha256:ea2e7691947fc56aa143e1142085e1abaa5ffc3f2a0889142894c249d2d24def\"\n    }\n  },\n  \"seed\": 17,\n  \"trace_hash\": \"sha256:ea2e7691947fc56aa143e1142085e1abaa5ffc3f2a0889142894c249d2d24def\"\n}\n",
       "trace_file_created": true
+    },
+    {
+      "actual_exit_code": 0,
+      "command": [
+        "/usr/bin/python3",
+        "scripts/proof_booster/verify_trace_bundle.py",
+        "--events",
+        "/tmp/tmppf16f8c7/trace.json"
+      ],
+      "expected_exit_code": 0,
+      "expected_outcome_met": true,
+      "name": "persisted_trace_verifier",
+      "receipt": {
+        "beast_object_type": "proof_booster_script_receipt",
+        "counts": {
+          "checks": 11,
+          "failed": 0,
+          "passed": 11
+        },
+        "duration_seconds": 0.000426,
+        "exit_code": 0,
+        "ok": true,
+        "output": "",
+        "seed": 17,
+        "source": "/tmp/tmppf16f8c7/trace.json",
+        "verification": {
+          "errors": [],
+          "event_count": 7,
+          "history_heads": {
+            "synthetic": "sha256:d59e08b097c65c6e75459213d747a98df85ebf572dbc1251e73456635bc278f8"
+          },
+          "ok": true,
+          "trace_hash": "sha256:ea2e7691947fc56aa143e1142085e1abaa5ffc3f2a0889142894c249d2d24def"
+        }
+      },
+      "stderr": "",
+      "stdout": "{\n  \"beast_object_type\": \"proof_booster_script_receipt\",\n  \"counts\": {\n    \"checks\": 11,\n    \"failed\": 0,\n    \"passed\": 11\n  },\n  \"duration_seconds\": 0.000426,\n  \"exit_code\": 0,\n  \"ok\": true,\n  \"output\": \"\",\n  \"seed\": 17,\n  \"source\": \"/tmp/tmppf16f8c7/trace.json\",\n  \"verification\": {\n    \"errors\": [],\n    \"event_count\": 7,\n    \"history_heads\": {\n      \"synthetic\": \"sha256:d59e08b097c65c6e75459213d747a98df85ebf572dbc1251e73456635bc278f8\"\n    },\n    \"ok\": true,\n    \"trace_hash\": \"sha256:ea2e7691947fc56aa143e1142085e1abaa5ffc3f2a0889142894c249d2d24def\"\n  }\n}\n"
+    },
+    {
+      "actual_exit_code": 1,
+      "command": [
+        "/usr/bin/python3",
+        "scripts/proof_booster/verify_trace_bundle.py",
+        "--events",
+        "/tmp/tmppf16f8c7/trace.json"
+      ],
+      "expected_exit_code": 1,
+      "expected_outcome_met": true,
+      "name": "persisted_trace_tamper_rejection",
+      "receipt": {
+        "beast_object_type": "proof_booster_script_receipt",
+        "counts": {
+          "checks": 11,
+          "failed": 1,
+          "passed": 10
+        },
+        "duration_seconds": 0.000468,
+        "exit_code": 1,
+        "ok": false,
+        "output": "",
+        "seed": 17,
+        "source": "/tmp/tmppf16f8c7/trace.json",
+        "verification": {
+          "errors": [
+            {
+              "index": 0,
+              "reason": "event_hash_mismatch",
+              "run_id": "synthetic",
+              "sequence": 1
+            },
+            {
+              "actual": "sha256:15db4d4732dd42bd8bd684c1b022bf2be7ade41189246cce389892c59ab9ed51",
+              "expected": "sha256:ea2e7691947fc56aa143e1142085e1abaa5ffc3f2a0889142894c249d2d24def",
+              "reason": "trace_hash_mismatch"
+            }
+          ],
+          "event_count": 7,
+          "history_heads": {
+            "synthetic": "sha256:d59e08b097c65c6e75459213d747a98df85ebf572dbc1251e73456635bc278f8"
+          },
+          "ok": false,
+          "trace_hash": "sha256:15db4d4732dd42bd8bd684c1b022bf2be7ade41189246cce389892c59ab9ed51"
+        }
+      },
+      "stderr": "",
+      "stdout": "{\n  \"beast_object_type\": \"proof_booster_script_receipt\",\n  \"counts\": {\n    \"checks\": 11,\n    \"failed\": 1,\n    \"passed\": 10\n  },\n  \"duration_seconds\": 0.000468,\n  \"exit_code\": 1,\n  \"ok\": false,\n  \"output\": \"\",\n  \"seed\": 17,\n  \"source\": \"/tmp/tmppf16f8c7/trace.json\",\n  \"verification\": {\n    \"errors\": [\n      {\n        \"index\": 0,\n        \"reason\": \"event_hash_mismatch\",\n        \"run_id\": \"synthetic\",\n        \"sequence\": 1\n      },\n      {\n        \"actual\": \"sha256:15db4d4732dd42bd8bd684c1b022bf2be7ade41189246cce389892c59ab9ed51\",\n        \"expected\": \"sha256:ea2e7691947fc56aa143e1142085e1abaa5ffc3f2a0889142894c249d2d24def\",\n        \"reason\": \"trace_hash_mismatch\"\n      }\n    ],\n    \"event_count\": 7,\n    \"history_heads\": {\n      \"synthetic\": \"sha256:d59e08b097c65c6e75459213d747a98df85ebf572dbc1251e73456635bc278f8\"\n    },\n    \"ok\": false,\n    \"trace_hash\": \"sha256:15db4d4732dd42bd8bd684c1b022bf2be7ade41189246cce389892c59ab9ed51\"\n  }\n}\n"
     },
     {
       "actual_exit_code": 0,
@@ -308,9 +432,9 @@
         "classification": "TESTED_scope_is_dedicated_booster_unit_tests",
         "exit_code": 0,
         "ok": true,
-        "tests_run": 15
+        "tests_run": 18
       },
-      "stderr": "test_cookie_signature_binding_freshness_replay (test_proof_booster.ProofBoosterTests.test_cookie_signature_binding_freshness_replay) ... ok\ntest_empty_history_is_well_formed (test_proof_booster.ProofBoosterTests.test_empty_history_is_well_formed) ... ok\ntest_history_order_chain_and_idempotency (test_proof_booster.ProofBoosterTests.test_history_order_chain_and_idempotency) ... ok\ntest_ledger_blocks_critical_assumed_and_unproved (test_proof_booster.ProofBoosterTests.test_ledger_blocks_critical_assumed_and_unproved) ... ok\ntest_loophole_01_event_reordering_is_detected (test_proof_booster.ProofBoosterTests.test_loophole_01_event_reordering_is_detected) ... ok\ntest_loophole_02_event_tampering_is_detected (test_proof_booster.ProofBoosterTests.test_loophole_02_event_tampering_is_detected) ... ok\ntest_loophole_03_passport_forgery_is_rejected (test_proof_booster.ProofBoosterTests.test_loophole_03_passport_forgery_is_rejected) ... ok\ntest_loophole_04_passport_audience_mismatch_is_rejected (test_proof_booster.ProofBoosterTests.test_loophole_04_passport_audience_mismatch_is_rejected) ... ok\ntest_loophole_05_replayed_cookie_is_rejected (test_proof_booster.ProofBoosterTests.test_loophole_05_replayed_cookie_is_rejected) ... ok\ntest_loophole_06_critical_ledger_gap_blocks_promotion (test_proof_booster.ProofBoosterTests.test_loophole_06_critical_ledger_gap_blocks_promotion) ... ok\ntest_loophole_07_mutated_trace_is_divergent (test_proof_booster.ProofBoosterTests.test_loophole_07_mutated_trace_is_divergent) ... ok\ntest_loophole_08_kill_switch_returns_enforcement_to_shadow (test_proof_booster.ProofBoosterTests.test_loophole_08_kill_switch_returns_enforcement_to_shadow) ... ok\ntest_passport_binding_mismatch_is_rejected (test_proof_booster.ProofBoosterTests.test_passport_binding_mismatch_is_rejected) ... ok\ntest_promotion_path_blocks_critical_ledger_gaps_only_in_enforce (test_proof_booster.ProofBoosterTests.test_promotion_path_blocks_critical_ledger_gaps_only_in_enforce) ... ok\ntest_trace_mutations_detected (test_proof_booster.ProofBoosterTests.test_trace_mutations_detected) ... ok\n\n----------------------------------------------------------------------\nRan 15 tests in 0.051s\n\nOK\n",
+      "stderr": "test_canonical_trace_groups_multiple_runs_and_checks_each_chain (test_proof_booster.ProofBoosterTests.test_canonical_trace_groups_multiple_runs_and_checks_each_chain) ... ok\ntest_cookie_signature_binding_freshness_replay (test_proof_booster.ProofBoosterTests.test_cookie_signature_binding_freshness_replay) ... ok\ntest_empty_history_is_well_formed (test_proof_booster.ProofBoosterTests.test_empty_history_is_well_formed) ... ok\ntest_history_order_chain_and_idempotency (test_proof_booster.ProofBoosterTests.test_history_order_chain_and_idempotency) ... ok\ntest_ledger_blocks_critical_assumed_and_unproved (test_proof_booster.ProofBoosterTests.test_ledger_blocks_critical_assumed_and_unproved) ... ok\ntest_loophole_01_event_reordering_is_detected (test_proof_booster.ProofBoosterTests.test_loophole_01_event_reordering_is_detected) ... ok\ntest_loophole_02_event_tampering_is_detected (test_proof_booster.ProofBoosterTests.test_loophole_02_event_tampering_is_detected) ... ok\ntest_loophole_03_passport_forgery_is_rejected (test_proof_booster.ProofBoosterTests.test_loophole_03_passport_forgery_is_rejected) ... ok\ntest_loophole_04_passport_audience_mismatch_is_rejected (test_proof_booster.ProofBoosterTests.test_loophole_04_passport_audience_mismatch_is_rejected) ... ok\ntest_loophole_05_replayed_cookie_is_rejected (test_proof_booster.ProofBoosterTests.test_loophole_05_replayed_cookie_is_rejected) ... ok\ntest_loophole_06_critical_ledger_gap_blocks_promotion (test_proof_booster.ProofBoosterTests.test_loophole_06_critical_ledger_gap_blocks_promotion) ... ok\ntest_loophole_07_mutated_trace_is_divergent (test_proof_booster.ProofBoosterTests.test_loophole_07_mutated_trace_is_divergent) ... ok\ntest_loophole_08_kill_switch_returns_enforcement_to_shadow (test_proof_booster.ProofBoosterTests.test_loophole_08_kill_switch_returns_enforcement_to_shadow) ... ok\ntest_loophole_09_trace_artifact_tampering_is_rejected (test_proof_booster.ProofBoosterTests.test_loophole_09_trace_artifact_tampering_is_rejected) ... ok\ntest_loophole_10_duplicate_event_id_across_runs_is_rejected (test_proof_booster.ProofBoosterTests.test_loophole_10_duplicate_event_id_across_runs_is_rejected) ... ok\ntest_passport_binding_mismatch_is_rejected (test_proof_booster.ProofBoosterTests.test_passport_binding_mismatch_is_rejected) ... ok\ntest_promotion_path_blocks_critical_ledger_gaps_only_in_enforce (test_proof_booster.ProofBoosterTests.test_promotion_path_blocks_critical_ledger_gaps_only_in_enforce) ... ok\ntest_trace_mutations_detected (test_proof_booster.ProofBoosterTests.test_trace_mutations_detected) ... ok\n\n----------------------------------------------------------------------\nRan 18 tests in 0.044s\n\nOK\n",
       "stdout": ""
     }
   ]
