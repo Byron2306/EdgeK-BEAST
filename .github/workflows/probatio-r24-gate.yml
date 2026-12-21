@@ -1,0 +1,146 @@
+name: probatio-r24-gate
+
+on:
+  push:
+    paths:
+      - "probatio/r24/**"
+      - ".github/workflows/probatio-r24-gate.yml"
+  pull_request:
+    paths:
+      - "probatio/r24/**"
+      - ".github/workflows/probatio-r24-gate.yml"
+  workflow_dispatch:
+    inputs:
+      transitions:
+        description: "Randomized fuzz transitions"
+        required: false
+        default: "100000"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: probatio-r24-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  R24: probatio/r24
+  FUZZ_TRANSITIONS: ${{ github.event.inputs.transitions || '100000' }}
+
+jobs:
+  secret-hygiene:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: No binaries, keys, tokens, or private addresses under probatio/r24
+        run: |
+          set -euo pipefail
+          cd "$R24"
+          fail=0
+          if find . -type f \( -name '*.so' -o -name '*.o' -o -name '*.vo' -o -name '*.vok' -o -name '*.vos' -o -name '*.a' \) | grep .; then
+            echo "::error::compiled artifacts committed"; fail=1
+          fi
+          if grep -rnIE -- '(BEGIN [A-Z ]*PRIVATE KEY|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_|AKIA[0-9A-Z]{16}|xox[baprs]-|sk-[A-Za-z0-9]{32,}|hf_[A-Za-z0-9]{30,}|xai-[A-Za-z0-9]{32,})' .; then
+            echo "::error::credential-like material found"; fail=1
+          fi
+          if grep -rnIE -- '(password|passwd|secret|api[_-]?key|auth[_-]?token)[[:space:]]*[:=][[:space:]]*["'"'"'][^"'"'"' ]{8,}' .; then
+            echo "::error::assigned secret-like value found"; fail=1
+          fi
+          if grep -rnIE -- '\b(10\.[0-9]{1,3}|192\.168|172\.(1[6-9]|2[0-9]|3[01])|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))\.[0-9]{1,3}\.[0-9]{1,3}\b' .; then
+            echo "::error::private/tailnet IP address found"; fail=1
+          fi
+          exit $fail
+
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    needs: secret-hygiene
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc clang libssl-dev
+          gcc --version | head -1
+          clang --version | head -1
+      - name: Required sources present
+        working-directory: probatio/r24/track_a
+        run: |
+          for f in graph.c split.bin abi_probe.c cross_fuzz.py san_driver.c; do test -f "$f" || { echo "::error::missing track_a/$f"; exit 1; }; done
+          test "$(stat -c %s split.bin)" = 512
+      - name: Build gcc and clang -O2 shared libraries
+        working-directory: probatio/r24/track_a
+        run: |
+          gcc   -O2 -Wall -Wextra -Werror=implicit-function-declaration -shared -fPIC -o libgraph_gcc_o2.so   graph.c -lcrypto
+          clang -O2 -Wall -Wextra -Werror=implicit-function-declaration -shared -fPIC -o libgraph_clang_o2.so graph.c -lcrypto
+      - name: ABI struct-layout probe (gcc vs clang)
+        working-directory: probatio/r24/track_a
+        run: |
+          probe=$([ -f abi_probe_full.c ] && echo abi_probe_full.c || echo abi_probe.c)
+          gcc   -O2 -Wall -Wextra -o abi_probe_gcc   "$probe" && ./abi_probe_gcc   | tee abi_gcc.txt
+          clang -O2 -Wall -Wextra -o abi_probe_clang "$probe" && ./abi_probe_clang | tee abi_clang.txt
+          diff -u abi_gcc.txt abi_clang.txt
+          grep -q 'sizeof(Node)=100' abi_gcc.txt
+      - name: Existing Track A regression (gcc build)
+        working-directory: probatio/r24/track_a
+        run: |
+          cp libgraph_gcc_o2.so libgraph_r24.so
+          # verify_native_track_a.py pins the Lenovo evidence path; run it against the checkout
+          sed "s#/data/byron/PROBATIO-R24-QUAL/track_a#$(pwd)#" verify_native_track_a.py > /tmp/verify_ci.py
+          python3 -IB /tmp/verify_ci.py | tail -3
+      - name: Cross-compiler parity + randomized fuzz sweep
+        working-directory: probatio/r24/track_a
+        run: python3 -IB cross_fuzz.py . "$FUZZ_TRANSITIONS" | tee fuzz_ci.log
+      - name: ASan + UBSan sweep (clang)
+        working-directory: probatio/r24/track_a
+        run: |
+          clang -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -Wall -Wextra -o san_sweep san_driver.c graph.c -lcrypto
+          ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ./san_sweep 5000 split.bin
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: probatio-r24-native
+          path: |
+            probatio/r24/track_a/fuzz_result.json
+            probatio/r24/track_a/abi_gcc.txt
+            probatio/r24/track_a/abi_clang.txt
+            probatio/r24/track_a/TRACK_A_REPORT.json
+
+  coqchk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    needs: secret-hygiene
+    container: coqorg/coq:8.20
+    defaults:
+      run:
+        working-directory: probatio/r24/coq
+    steps:
+      - uses: actions/checkout@v4
+      - name: Coq version
+        run: coqc --version
+      - name: Compile full dependency closure and re-check with coqchk
+        run: |
+          set -euo pipefail
+          for m in Reach Crystal Geometry Bound Propagate Binding Continuity World Identity Concrete Fundamentum Admit Transfer NativeRefine HeadAuth; do
+            test -f "$m.v" || { echo "::error::missing coq/$m.v"; exit 1; }
+            coqc -q "$m.v" > "$m.build.log" 2>&1 || { cat "$m.build.log"; exit 1; }; cat "$m.build.log" >> build.log
+          done
+          coqchk -silent World Identity Concrete Fundamentum Admit Transfer NativeRefine HeadAuth > coqchk.log 2>&1; rc=$?; cat coqchk.log
+          test "$(grep -c 'Closed under the global context' build.log)" -ge 8
+          test "$rc" = 0 || { echo "::error::coqchk failed"; exit 1; }
+          if grep -qiE 'axiom' coqchk.log build.log; then echo "::error::axiom reported"; exit 1; fi
+          echo COQCHK_R24_ALL_8_CLOSED_PASS
+
+  gate:
+    runs-on: ubuntu-24.04
+    needs: [secret-hygiene, native, coqchk]
+    if: always()
+    steps:
+      - name: Require every job to pass
+        run: |
+          echo '${{ toJSON(needs) }}'
+          test "${{ needs.secret-hygiene.result }}" = success
+          test "${{ needs.native.result }}" = success
+          test "${{ needs.coqchk.result }}" = success
+          echo PROBATIO_R24_GATE_PASS
