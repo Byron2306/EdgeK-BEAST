@@ -5,7 +5,7 @@ import argparse, importlib.util, json, os, random, re, shutil, sqlite3, subproce
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT))
-from app.kernel.proof_booster.trace import canonical_trace, fuzz_trace, verify_canonical_trace, verify_event_histories
+from app.kernel.proof_booster.trace import canonical_trace, fuzz_trace, verify_event_histories
 
 def atomic_write_text(path, text):
     target=Path(path); target.parent.mkdir(parents=True,exist_ok=True)
@@ -78,13 +78,6 @@ def main(kind):
             fuzz=fuzz_trace(data,seed=args.seed,cases=args.cases)
             fails=int(not verified["ok"])+int(not fuzz["ok"])
             return receipt(args.seed,started,args.cases+1,args.cases+1-fails,fails,history=verified,fuzzer=fuzz)
-        if kind=="verify-bundle":
-            if not args.events: raise ValueError("--events must point to a canonical trace JSON bundle")
-            bundle=json.loads(Path(args.events).read_text(encoding="utf-8"))
-            result=verify_canonical_trace(bundle)
-            if args.output: atomic_write_text(args.output,json.dumps(result,indent=2,sort_keys=True)+chr(10))
-            checks=max(1,int(result.get("event_count") or 0)+4); failed=int(not result.get("ok"))
-            return receipt(args.seed,started,checks,checks-failed,failed,verification=result,source=args.events,output=args.output)
         if kind=="trace-replay":
             data=get_events(args); result=fuzz_trace(data,seed=args.seed,cases=args.cases)
             if args.output: Path(args.output).write_text(json.dumps(result,indent=2,sort_keys=True),encoding="utf-8")

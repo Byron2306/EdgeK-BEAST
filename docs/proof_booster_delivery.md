@@ -2,12 +2,12 @@
 
 ## 1. Verdict (≤10 lines)
 
-**Built as an additive, opt-in subsystem** alongside SourcePlan, Policy Gates, Evidence Bus, and AgentRun storage. Shadow is the default; enforcement and a kill switch are separate. The AgentRun history verifier now runs from the existing `verify_chain` method; create gates cover session, run, worktree-mission, and Zero Desktop Review allocation paths. Fifteen dedicated standard-library tests pass; deterministic stress detected all 1,000 seeded mutations. The repository-wide suite is **NOT RUN** because pytest is unavailable. Do not enable enforce in production yet: critical deployment, producer-history, and Evidence Bus ledger rules remain ASSUMED/UNPROVED and intentionally block Capability promotion. No Rattle/SCTP/AnTT dependency or optional spike was added.
+**Built as an additive, opt-in subsystem** alongside SourcePlan, Policy Gates, Evidence Bus, and AgentRun storage. Shadow is the default; enforcement and a kill switch are separate. The AgentRun history verifier now runs from the existing `verify_chain` method; create gates cover session, run, worktree-mission, and Zero Desktop Review allocation paths. The persisted trace verifier now uses a distinct, standard-library implementation, and promotion-ledger parsing fails closed on malformed or unknown values. The dedicated unittest module passes 22 tests; deterministic stress detected all 1,000 seeded mutations. The repository-wide suite is **NOT RUN** because pytest is unavailable. Do not enable enforce in production yet: critical deployment, producer-history, and Evidence Bus ledger rules remain ASSUMED/UNPROVED and intentionally block Capability promotion. No Rattle/SCTP/AnTT dependency or optional spike was added.
 
 ## 2. Repo Gate
 
 - **PASS:** current branch `arena/660cbe06-edgek-beast`, based at the supplied `9ebb40f3c237d2e57f329b6b4d3de72cdd7aff57`.
-- The checkout was clean at task start. It is now intentionally modified on this branch; no branch switch, commit, or push was performed.
+- The checkout already contained the uncommitted Proof Booster transplant when this systems-review task began. This work extends that in-place worktree; no branch switch, commit, or push was performed.
 - End-of-work `git diff --check`: exit 0. Exact edits are in [`proof_booster_modified.diff`](proof_booster_modified.diff).
 
 ## 3. Run-as-is baseline
@@ -15,7 +15,7 @@
 - Pre-change baseline: **NOT RUN**. `python3 -m pytest --version` failed: `/usr/bin/python3: No module named pytest`.
 - Post-change repository-wide `python3 -m pytest -q` via `scripts/proof_booster/run_all_tests.py`: **NOT RUN** for the same missing module; wrapper emitted a JSON failure receipt, exit 1. This is an environment/setup failure, not a claimed test failure or pass.
 - Python 3.11 syntax compilation of Booster modules, modified routes, SkillTree, AgentRunStore, scripts, and tests: exit 0.
-- The dedicated standard-library test module was run separately and passed (18/18). This does not replace the repo-wide suite.
+- The dedicated standard-library test module was run separately and passed (22/22). This does not replace the repo-wide suite.
 
 ## 4. Loophole register
 
@@ -29,8 +29,9 @@
 | LOOP-06 | Promote a candidate while critical rules are merely ASSUMED/UNPROVED. | `app/kernel/proof_booster/ledger.py::evaluate_promotion` called at the real `app/kernel/capability/skill_tree.py::SkillTree.promote_candidate` path only in enforce mode. | `test_loophole_06_critical_ledger_gap_blocks_promotion`; `test_promotion_path_blocks_critical_ledger_gaps_only_in_enforce` | TESTED. Current ledger blocks enforce-mode promotions intentionally. |
 | LOOP-07 | Seeded trace mutations or tail truncation look like valid replay. | `app/kernel/proof_booster/trace.py::fuzz_trace` pins event count and per-run head maps, reports first missed divergence and attempts greedy shrink; canonical traces are registered in Evidence Bus only after a persisted-artifact recheck. | `test_loophole_07_mutated_trace_is_divergent`; `test_trace_mutations_detected` | TESTED for five mutation classes; finite seeded campaign only, not exhaustive. |
 | LOOP-08 | Emergency enforcement cannot be safely disabled, or shadow unexpectedly blocks existing clients. | `passport.py::admission_decision`: default shadow; `BEAST_PROOF_BOOSTER_KILL_SWITCH` forces non-blocking behavior. | `test_loophole_08_kill_switch_returns_enforcement_to_shadow` | TESTED at helper scope; live deployment flag propagation NOT RUN. |
-| LOOP-09 | A canonical trace changes after generation, is truncated on write, or has a forged event/head map. | `trace.py::verify_canonical_trace`; atomic write and separate re-open/recheck through `scripts/proof_booster/verify_trace_bundle.py` before Evidence Bus registration. | `test_loophole_09_trace_artifact_tampering_is_rejected`; persisted-file tamper command receipt | TESTED for payload tampering and generator→rechecker flow; SHA-256 is not a signature and an attacker able to rewrite both bundle and index can recompute it. |
-| LOOP-10 | Event IDs collide across distinct AgentRuns, defeating global event lookup/idempotency assumptions. | `trace.py::verify_event_histories` enforces global event-ID uniqueness across a multi-run bundle. | `test_loophole_10_duplicate_event_id_across_runs_is_rejected` | TESTED on two generated run histories; does not add durable event append idempotency. |
+| LOOP-09 | A canonical trace changes after generation, is truncated on write, or has a forged event/head map. | Atomic write and separate re-open/recheck through `scripts/proof_booster/verify_trace_bundle.py`, which calls `independent_verifier.py` rather than the producer verifier, before Evidence Bus registration. | `test_loophole_09_trace_artifact_tampering_is_rejected`; persisted-file tamper command receipt | TESTED for payload tampering and generator→rechecker flow; SHA-256 is not a signature and an attacker able to rewrite both bundle and index can recompute it. |
+| LOOP-10 | Event IDs collide across distinct AgentRuns, defeating global event lookup/idempotency assumptions. | `trace.py::verify_event_histories` enforces global event-ID uniqueness across a multi-run bundle; the persisted checker independently repeats this constraint. | `test_loophole_10_duplicate_event_id_across_runs_is_rejected`; `test_independent_bundle_verifier_rejects_recomputed_duplicate_id` | TESTED on generated histories and a recomputed bundle; does not add durable event append idempotency. |
+| LOOP-11 | Malformed/empty ledger, unknown confidence, duplicate IDs, or truthy string criticality may fail open. | `app/kernel/proof_booster/ledger.py::evaluate_promotion` strictly validates rules, requires an evidence reference for TESTED/PROVED labels, and blocks ambiguous policy input. | `test_ledger_fails_closed_on_unknown_confidence_and_malformed_rules` | TESTED. This is a policy validation check, not proof of evidence correctness; TESTED remains distinct from PROVED. |
 
 ## 5. LOOP-ID fix / improvement / transplant / regression matrix
 
@@ -45,7 +46,8 @@
 | LOOP-07 | Add | `trace.py::fuzz_trace`, `scripts/proof_booster/trace_replay_fuzzer.py`, `canonical_trace_generator.py` | `test_loophole_07_mutated_trace_is_divergent`; `test_trace_mutations_detected` | Mutations are synthetic transformations of actual/provided event arrays; no production replay mutation. |
 | LOOP-08 | Add | `passport.py::admission_decision`, all guarded create handlers | `test_loophole_08_kill_switch_returns_enforcement_to_shadow` | Kill switch changes admission blocking only; other policy gates remain active. |
 | LOOP-09 | Add (Rattle-inspired artifact recheck) | `trace.py::verify_canonical_trace`; atomic export and separate `verify_trace_bundle.py` process before Evidence Bus registration | `test_loophole_09_trace_artifact_tampering_is_rejected` | Detects artifact corruption and stale/partial persisted bytes, not an adversary able to rewrite the whole unauthenticated hash chain. |
-| LOOP-10 | Fix | `trace.py::verify_event_histories` checks event IDs across all run groups in the bundle | `test_loophole_10_duplicate_event_id_across_runs_is_rejected` | Snapshot-level uniqueness only; does not change AgentRunStore's durable insert/idempotency semantics. |
+| LOOP-10 | Fix | `trace.py::verify_event_histories` and `independent_verifier.py::verify_bundle` check event IDs across run groups in generation and persisted recheck | `test_loophole_10_duplicate_event_id_across_runs_is_rejected`; `test_independent_bundle_verifier_rejects_recomputed_duplicate_id` | Snapshot-level uniqueness only; does not change AgentRunStore's durable insert/idempotency semantics. |
+| LOOP-11 | Fix | `app/kernel/proof_booster/ledger.py::evaluate_promotion` | `test_ledger_fails_closed_on_unknown_confidence_and_malformed_rules` | Unknown/malformed data blocks promotion; does not independently validate the evidence behind a confidence claim. |
 
 ## 6. Architecture, flows, trust boundaries, and states
 
@@ -56,16 +58,16 @@
 1. **Event history:** AgentRunStore events → existing `verify_chain` hash/sequence check → Proof Booster verifier checks ordered sequence, canonical digest, predecessor, conflicting event IDs → stored run head compared → verified report. `OrderedHistory` provides a process-local deterministic generator and idempotent test appends; it is not the durable store.
 2. **Passport admission:** operator provisions a ≥32-byte secret → issue short-lived token for a specific audience and binding → browser sends `beast_passport` cookie → route validates signature, version, audience, exact binding, issue/expiry → atomically inserts nonce → shadow records result/nonblocking decision, or enforce rejects invalid/missing cookie before create.
 3. **Canonical evidence/replay:** load existing AgentRunStore SQLite events or explicit JSON → canonical order and stable trace hash → write trace → register pointer in Evidence Bus → seeded mutations (swap/drop/payload/predecessor/hash) compare to original count/head and chain invariants → report first missed mutation and greedy shrink attempt.
-4. **Promotion:** `SkillTree.promote_candidate` → if mode is enforce and kill switch is off, parse ledger → block if any critical rule is ASSUMED/UNPROVED → only then continue existing D6/validation/approval checks. Shadow retains previous promotion behavior.
+4. **Promotion:** `SkillTree.promote_candidate` → if mode is enforce and kill switch is off, parse ledger → block if any critical rule is not TESTED/PROVED or if ledger data is malformed → only then continue existing D6/validation/approval checks. Shadow retains previous promotion behavior.
 
-**Rattle features scrutinized and adapted:** At upstream `anthropics/rattle` commit `3237c1496bb7566637d2bacf51c67d8c984d4e56`, `rattle/bootstrap/recheck/README.md` describes an independent AnTT recheck of proof artifacts, and `rattle/tests/programs/README.md` describes refusing stale proof artifacts when cited source/spec/interface inputs change (checksums detect damage, not forgery). BEAST now atomically writes trace bundles and launches a separate process to reopen/recheck the persisted artifact before Evidence Bus registration; its envelope binds event count, per-run heads and event digests. This is an integrity/reproducibility adaptation, **not** Rattle's independent formal proof kernel: generator and rechecker share BEAST checker code and hashes are unsigned. The detailed source-by-source review and limits are in [`proof_booster_rattle_review.md`](proof_booster_rattle_review.md).
+**Rattle features scrutinized and adapted:** At upstream `anthropics/rattle` commit `3237c1496bb7566637d2bacf51c67d8c984d4e56`, `rattle/bootstrap/recheck/README.md` describes an independent AnTT recheck of proof artifacts, and `rattle/tests/programs/README.md` describes refusing stale proof artifacts when cited source/spec/interface inputs change (checksums detect damage, not forgery). BEAST now atomically writes trace bundles and launches a separate process to reopen/recheck the persisted artifact before Evidence Bus registration; its envelope binds event count, per-run heads and event digests. This is an integrity/reproducibility adaptation, **not** Rattle's independent formal proof kernel: the persisted rechecker has a separate implementation, but shares the format/hash specification, Python runtime and trust domain; hashes are unsigned. The detailed source-by-source review and limits are in [`proof_booster_rattle_review.md`](proof_booster_rattle_review.md).
 
 **Trust boundaries:** HMAC key distribution and token issuance are trusted operator controls. Cookies require HTTPS and secure attributes. A nonce SQLite file is local workspace state, not a proven multi-host replay service. The ledger is review-controlled data. Evidence Bus stores pointers/metadata; it does not make artifacts immutable. Browser/API authentication and CSRF remain upstream responsibilities.
 
 | State / flag | Default | Admission effect | Promotion effect |
 | --- | --- | --- | --- |
 | Mode unset or `shadow` | Yes | Report result, do not block resource creation. | Existing promotion flow; Booster ledger does not block. |
-| `BEAST_PROOF_BOOSTER_MODE=enforce` | Explicit opt-in | Missing/invalid/replayed passport returns 401 at guarded creation handlers. | Critical ASSUMED/UNPROVED ledger rules block `SkillTree.promote_candidate`. |
+| `BEAST_PROOF_BOOSTER_MODE=enforce` | Explicit opt-in | Missing/invalid/replayed passport returns 401 at guarded creation handlers. | Critical confidence below TESTED, malformed ledger data, and missing evidence references block `SkillTree.promote_candidate`. |
 | `BEAST_PROOF_BOOSTER_KILL_SWITCH=1` (also true/yes/on) | Off | Overrides enforce to shadow/nonblocking. | Overrides Booster ledger enforcement only; other governance checks continue. |
 
 ## 7. Exact new/modified file tree
@@ -75,6 +77,7 @@
 app/kernel/proof_booster/__init__.py
 app/kernel/proof_booster/assumption_ledger.json
 app/kernel/proof_booster/history.py
+app/kernel/proof_booster/independent_verifier.py
 app/kernel/proof_booster/ledger.py
 app/kernel/proof_booster/passport.py
 app/kernel/proof_booster/trace.py
@@ -84,6 +87,7 @@ docs/proof_booster_full_code.md
 docs/proof_booster_modified.diff
 docs/proof_booster_rattle_patch.diff
 docs/proof_booster_rattle_review.md
+docs/proof_booster_systems_review.md
 docs/proof_booster_test_receipts.json
 scripts/proof_booster/_runner.py
 scripts/proof_booster/apply_patch.py
@@ -112,11 +116,11 @@ app/routes/ide_routes/zero_desktop_review.py
 
 ## 8. Full new code
 
-The complete, unabridged source of all new Python modules, tests, utility scripts (including the shared CLI runner and persisted-trace verifier), ledger JSON, and Booster/Rattle-review documentation is in [`proof_booster_full_code.md`](proof_booster_full_code.md). The listed source paths are authoritative and editable. It includes every complete standalone script; no script body is elided. Exact new code is also present directly at the paths in section 7.
+The complete, unabridged source of all new Python modules, tests, utility scripts (including the shared CLI runner and persisted-trace verifier), ledger JSON, and Booster review documentation is in [`proof_booster_full_code.md`](proof_booster_full_code.md). The listed source paths are authoritative and editable. It includes every complete standalone script; no script body is elided. Exact new code is also present directly at the paths in section 7. The nine-system comparison and explicit remaining holes are in [`proof_booster_systems_review.md`](proof_booster_systems_review.md).
 
 ## 9. Precise diffs for modified files
 
-The original Booster transplant's exact zero-context patch for the seven modified tracked BEAST files is in [`proof_booster_modified.diff`](proof_booster_modified.diff). The incremental Rattle-inspired recheck, verifier, multi-run/event-ID work, tests, and accompanying docs added after PR #21 was opened are captured in [`proof_booster_rattle_patch.diff`](proof_booster_rattle_patch.diff); newly added standalone source files are fully included in the code bundle.
+The refreshed [`proof_booster_modified.diff`](proof_booster_modified.diff) is the complete working-tree patch against the current branch base, including every tracked modification and newly added source, test, receipt, and user-facing documentation file; the self-referential generated bundles and historical Rattle snapshot are excluded. It covers the original Booster transplant plus the independent-checker and fail-closed-ledger improvements. `proof_booster_rattle_patch.diff` remains a historical incremental snapshot, not the authoritative current patch.
 
 ## 10. Scripts table and complete scripts
 
@@ -131,7 +135,7 @@ All script bodies are included in `proof_booster_full_code.md` under their exact
 | Guard | `python3 scripts/proof_booster/guard.py --seed 17` | JSON receipt; nonzero if history invalid or any critical ledger gap blocks promotion. Current checked-in ledger intentionally blocks. |
 | Trace replay fuzzer | `python3 scripts/proof_booster/trace_replay_fuzzer.py --events trace.json --seed 17 --cases 1000 --output replay.json` (or `--root PATH --run-id ID`) | Nonzero for invalid baseline or first undetected mutation. Output includes seed, classes, count/head reference, divergence and shrink fields. |
 | Canonical trace generator | `python3 scripts/proof_booster/canonical_trace_generator.py --root PATH --run-id ID` (or `--events events.json`) | Reads AgentRunStore SQLite event schema or a JSON array, atomically writes the bundle, invokes the persisted-byte rechecker, then registers Evidence Bus pointer; nonzero on input/recheck/storage errors. |
-| Persisted trace verifier | `python3 scripts/proof_booster/verify_trace_bundle.py --events trace-bundle.json` | Reopens an existing trace and checks its envelope hash, event count/order, per-run chains and head map. Nonzero on any mismatch. |
+| Persisted trace verifier | `python3 scripts/proof_booster/verify_trace_bundle.py --events trace-bundle.json` | Reopens an existing trace and checks its envelope hash, event count/order, exact event schema, per-run chains and heads, globally unique event IDs, and digest integrity using a separate implementation from the producer verifier. Nonzero on any mismatch. |
 | Rollback | `python3 scripts/proof_booster/rollback.py --root WORKSPACE --backup-dir BACKUP --paths relative/file.py relative/other.py` | Restores only explicit relative paths. Nonzero for missing backups/unsafe paths; backup is operator-created. |
 | Passport issuer helper | `BEAST_PASSPORT_HMAC_KEY=<secret-from-secret-store> python3 scripts/proof_booster/issue_passport.py SUBJECT agent_run_create --bind SESSION_ID --ttl 180` | Emits a one-use cookie value; nonzero for absent/short secret or invalid arguments. Never put production secrets into shell history/logs. |
 
@@ -151,7 +155,7 @@ Every execution script receipt carries seed, check counts, pass/fail counts, dur
 
 | Test/check | Expected result | Actual result / scope |
 | --- | --- | --- |
-| Dedicated Booster unittest | 18 pass | **TESTED:** 18/18 pass. Includes history ordering/idempotency, HMAC signature/audience/binding/freshness/replay, ledger, promotion-path gate, multi-run canonicalization, artifact tamper detection, mutation replay, and kill switch. |
+| Dedicated Booster unittest | 22 pass | **TESTED:** 22/22 pass. Includes history ordering/idempotency, HMAC signature/audience/binding/freshness/replay, fail-closed ledger parsing, promotion-path gate, multi-run canonicalization, independent persisted-artifact tamper/schema checks, mutation replay, and kill switch. |
 | Smoke, seed 17 | 2 checks pass | **TESTED:** 2/2 pass. |
 | Stress, seed 2026, 1,000 cases, 64 generated events | 1,001 checks pass; 1,000 mutations detected | **TESTED:** 1,001/1,001 pass, 1,000 detected; no missed divergence. This is finite, seeded coverage only. |
 | Replay fuzzer, seed 17, 100 cases | 100 mutations detected | **TESTED:** exit 0; 100 detected. |
@@ -167,7 +171,7 @@ Actual captured JSON receipts and subprocess exit codes are in [`proof_booster_t
 
 ## 13. Actual receipts / exit codes / NOT RUN
 
-- Booster unittest: **exit 0**, 18 tests passed.
+- Booster unittest: **exit 0**, 22 tests passed.
 - Smoke: **exit 0**, 2/2 passed.
 - Stress: **exit 0**, seed 2026, 1,000 mutations detected, 1,001/1,001 checks passed.
 - Replay fuzzer: **exit 0**, seed 17, 100 mutations detected.
@@ -193,7 +197,9 @@ See the receipt artifact for the verbatim JSON, command strings, stdout/stderr a
 - **History coverage is incomplete:** only AgentRun `verify_chain` and explicit trace tools consume the new checker. It does not hook every Sensorium, SourcePlan, or Evidence Bus writer. `OrderedHistory` idempotency is process-local and cannot substitute for durable exactly-once writes. Tail omission requires an externally trusted expected head/count; the fuzzer only pins these for a campaign.
 - **Fuzzer limits:** five deterministic mutation classes and finite seeds do not establish invariant completeness, concurrency safety, parser robustness, or event semantic correctness. Shrinking is greedy and only runs after an undetected mutation.
 - **Evidence Bus is an index, not immutability:** artifact hashes and pointers can be altered by workspace operators; no signing, append-only store, or external verifier was added.
-- **Ledger governance:** JSON edits are not signed. Reviewers could downgrade a rule without independent governance. The checked-in critical blockers intentionally prevent enforce-mode promotion until evidence review.
+- **Ledger governance:** JSON edits are not signed. Reviewers could downgrade a rule without independent governance. The checked-in critical blockers intentionally prevent enforce-mode promotion until evidence review. Parsing now fails closed on malformed/unknown values but does not validate whether a TESTED/PROVED claim is true.
+- **Lifecycle transition graph:** `app/kernel/agents/run_state.py` currently permits any transition between nonterminal states. Tightening it without a complete inventory/model of planner, direct-coder, resume, cancellation, and recovery paths could break legitimate flows; this task does not enforce a strict graph. Model it before narrowing.
+- **Verifier independence:** persisted trace verification has a different implementation from trace generation, but shares the same Python process ecosystem, canonical JSON conventions, and unsigned hash format. It reduces correlated implementation errors but is not an independently verified kernel.
 - **HTTP route integration:** syntax compiled, but no ASGI tests ran because FastAPI is unavailable. Client cookie flows and 401 handling need a full dependency environment and browser/security review before enforce.
 - **All-repository regression risk:** pytest unavailable; the repository suite remains outstanding. No claim that the new route parameters preserve every external integration.
 - **No transport spike:** Rattle, SCTP, and AnTT were not added; there is no measured need to justify a BEAST worker sidecar.
