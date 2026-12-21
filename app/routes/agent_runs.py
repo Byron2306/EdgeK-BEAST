@@ -34,6 +34,7 @@ from fastapi.responses import StreamingResponse
 
 from app.kernel.agents.agent_effect import AgentCommandType
 from app.kernel.agents.run_engine import AgentRunEngine
+from app.kernel.proof_booster.passport import admission_decision
 from app.kernel.operations_console import (AgentOperationsConsoleViewModel, DurableConsoleEventProjection, WorkbenchModeEngine, ObjectivePlanWorkspace, ContextManifestStore, ContextManifestConsole, LiveRunTimelineConsole, WorktreeChangesDiffConsole, VerificationConsole)
 from app.kernel.agents.ollama_planner_provider import OllamaPlannerProvider
 from app.kernel.agents.nim_planner_provider import NIMPlannerProvider
@@ -368,6 +369,9 @@ def register_agent_runs_routes(router: APIRouter, ctx: IdeRouteContext) -> dict[
     async def edgek_agent_run_create(request: Request, payload: dict[str, Any] = None):
         payload = payload or {}
         root = _root(payload.get("root_path"))
+        admission = admission_decision(request, root, "agent_run_create", binding=str(payload.get("session_id") or ""))
+        if not admission["allowed"]:
+            raise HTTPException(status_code=401, detail={"code": "proof_passport_required", "admission": admission})
         session_id = str(payload.get("session_id") or "")
         if not session_id:
             raise HTTPException(status_code=400, detail="session_id is required")

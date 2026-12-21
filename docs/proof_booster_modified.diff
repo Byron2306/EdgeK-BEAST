@@ -1,0 +1,109 @@
+# Exact zero-context unified diff for modified tracked files (generated from staged changes)
+
+```diff
+diff --git a/app/kernel/agents/run_store.py b/app/kernel/agents/run_store.py
+index 73646344..ac2d0b9a 100644
+--- a/app/kernel/agents/run_store.py
++++ b/app/kernel/agents/run_store.py
+@@ -384,0 +385,2 @@ class AgentRunStore:
++        from app.kernel.proof_booster.history import verify_history
++
+@@ -401,0 +404,3 @@ class AgentRunStore:
++        proof_booster_invariants = verify_history(events)
++        if not proof_booster_invariants["ok"]:
++            return {"ok": False, "run_id": run_id, "reason": "proof_booster_history_invariant_mismatch", "proof_booster_invariants": proof_booster_invariants}
+@@ -402,0 +408,2 @@ class AgentRunStore:
++        stored_head = str((run or {}).get("head_hash") or "")
++        head_matches = bool(run) and previous == stored_head
+@@ -404 +411 @@ class AgentRunStore:
+-            "ok": bool(run),
++            "ok": bool(run) and bool(proof_booster_invariants["ok"]) and head_matches,
+@@ -408,2 +415,3 @@ class AgentRunStore:
+-            "stored_head_hash": str((run or {}).get("head_hash") or ""),
+-            "head_matches": bool(run) and previous == str(run.get("head_hash") or ""),
++            "stored_head_hash": stored_head,
++            "head_matches": head_matches,
++            "proof_booster_invariants": proof_booster_invariants,
+diff --git a/app/kernel/capability/skill_tree.py b/app/kernel/capability/skill_tree.py
+index e45905e0..3d1f57a8 100644
+--- a/app/kernel/capability/skill_tree.py
++++ b/app/kernel/capability/skill_tree.py
+@@ -176,0 +177,6 @@ class SkillTree:
++        from app.kernel.proof_booster.ledger import enforcement_active, evaluate_promotion
++
++        if enforcement_active():
++            ledger_gate = evaluate_promotion()
++            if not ledger_gate["allowed"]:
++                raise ValueError("proof_booster_critical_assumptions_block_promotion:" + ",".join(str(item["rule_id"]) for item in ledger_gate["blockers"]))
+diff --git a/app/routes/agent_runs.py b/app/routes/agent_runs.py
+index 756670dd..4eeffffe 100644
+--- a/app/routes/agent_runs.py
++++ b/app/routes/agent_runs.py
+@@ -36,0 +37 @@ from app.kernel.agents.run_engine import AgentRunEngine
++from app.kernel.proof_booster.passport import admission_decision
+@@ -370,0 +372,3 @@ def register_agent_runs_routes(router: APIRouter, ctx: IdeRouteContext) -> dict[
++        admission = admission_decision(request, root, "agent_run_create", binding=str(payload.get("session_id") or ""))
++        if not admission["allowed"]:
++            raise HTTPException(status_code=401, detail={"code": "proof_passport_required", "admission": admission})
+diff --git a/app/routes/ide_routes/agent_runs.py b/app/routes/ide_routes/agent_runs.py
+index 567ab94b..a1aef157 100644
+--- a/app/routes/ide_routes/agent_runs.py
++++ b/app/routes/ide_routes/agent_runs.py
+@@ -38,0 +39 @@ from app.kernel.agents.run_engine import AgentRunEngine
++from app.kernel.proof_booster.passport import admission_decision
+@@ -678,0 +680,3 @@ def register_agent_runs_routes(router: APIRouter, ctx: IdeRouteContext) -> dict[
++        admission = admission_decision(request, root, "agent_run_create", binding=str(payload.get("session_id") or ""))
++        if not admission["allowed"]:
++            raise HTTPException(status_code=401, detail={"code": "proof_passport_required", "admission": admission})
+@@ -710 +714 @@ def register_agent_runs_routes(router: APIRouter, ctx: IdeRouteContext) -> dict[
+-        return {"ok": True, "run": AgentRunEngine(root).store.get_run(str(run["run_id"])), "execution": execution}
++        return {"ok": True, "run": AgentRunEngine(root).store.get_run(str(run["run_id"])), "execution": execution, "proof_booster_admission": admission}
+diff --git a/app/routes/ide_routes/agent_sessions.py b/app/routes/ide_routes/agent_sessions.py
+index 3ad2d609..9cfd9859 100644
+--- a/app/routes/ide_routes/agent_sessions.py
++++ b/app/routes/ide_routes/agent_sessions.py
+@@ -20 +20,2 @@ from typing import Any, List
+-from fastapi import APIRouter, Query, Request
++from fastapi import APIRouter, HTTPException, Query, Request
++from app.kernel.proof_booster.passport import admission_decision
+@@ -78 +79 @@ def register_agent_sessions_routes(router: APIRouter, ctx: IdeRouteContext) -> d
+-    async def edgek_ide_agent_session_create(payload: dict[str, Any] = None):
++    async def edgek_ide_agent_session_create(request: Request, payload: dict[str, Any] = None):
+@@ -81 +82,4 @@ def register_agent_sessions_routes(router: APIRouter, ctx: IdeRouteContext) -> d
+-        return AgentSessionStore(root).create(
++        admission = admission_decision(request, root, "agent_session_create", binding=str(payload.get("agent_id") or payload.get("objective") or payload.get("task") or "BEAST agent session"))
++        if not admission["allowed"]:
++            raise HTTPException(status_code=401, detail={"code": "proof_passport_required", "admission": admission})
++        result = AgentSessionStore(root).create(
+@@ -92,0 +97,2 @@ def register_agent_sessions_routes(router: APIRouter, ctx: IdeRouteContext) -> d
++        result["proof_booster_admission"] = admission
++        return result
+diff --git a/app/routes/ide_routes/worktrees.py b/app/routes/ide_routes/worktrees.py
+index 45a11a2a..43636c0c 100644
+--- a/app/routes/ide_routes/worktrees.py
++++ b/app/routes/ide_routes/worktrees.py
+@@ -20 +20,2 @@ from typing import Any, List
+-from fastapi import APIRouter, Query, Request
++from fastapi import APIRouter, HTTPException, Query, Request
++from app.kernel.proof_booster.passport import admission_decision
+@@ -50 +51 @@ def register_worktrees_routes(router: APIRouter, ctx: IdeRouteContext) -> dict[s
+-    async def edgek_ide_worktree_mission_create(payload: dict[str, Any] = None):
++    async def edgek_ide_worktree_mission_create(request: Request, payload: dict[str, Any] = None):
+@@ -52,0 +54,4 @@ def register_worktrees_routes(router: APIRouter, ctx: IdeRouteContext) -> dict[s
++        objective = str(payload.get("objective") or "BEAST isolated mission")
++        admission = admission_decision(request, root, "agent_session_create", binding=str(payload.get("agent_id") or objective))
++        if not admission["allowed"]:
++            raise HTTPException(status_code=401, detail={"code": "proof_passport_required", "admission": admission})
+@@ -83,0 +89 @@ def register_worktrees_routes(router: APIRouter, ctx: IdeRouteContext) -> dict[s
++            mission["proof_booster_admission"] = admission
+diff --git a/app/routes/ide_routes/zero_desktop_review.py b/app/routes/ide_routes/zero_desktop_review.py
+index 0be3c6ac..3b3f51b8 100644
+--- a/app/routes/ide_routes/zero_desktop_review.py
++++ b/app/routes/ide_routes/zero_desktop_review.py
+@@ -12,0 +13 @@ from pydantic import BaseModel, ConfigDict, Field
++from app.kernel.proof_booster.passport import admission_decision
+@@ -166,0 +168,3 @@ def register_zero_review(router, engine_factory, session_factory, launch, *, sup
++        admission = admission_decision(request, root, "agent_run_create", binding=body.run_id)
++        if not admission["allowed"]:
++            raise HTTPException(401, {"code": "proof_passport_required", "admission": admission})
+```

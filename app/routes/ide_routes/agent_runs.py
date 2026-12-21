@@ -36,6 +36,7 @@ from app.kernel.agents.agent_effect import AgentCommandType
 from app.kernel.agents.coder_integrations import CoderIntegrationCoordinator
 from app.kernel.governance.runtime import runtime_governor
 from app.kernel.agents.run_engine import AgentRunEngine
+from app.kernel.proof_booster.passport import admission_decision
 from app.kernel.commons.route_damping import RouteFlapDampener
 from app.kernel.operations_console import (AgentOperationsConsoleViewModel, DurableConsoleEventProjection, WorkbenchModeEngine, ObjectivePlanWorkspace, ContextManifestStore, ContextManifestConsole, LiveRunTimelineConsole, WorktreeChangesDiffConsole, VerificationConsole)
 from app.kernel.operations_console.context_console import ContextManifestConsole
@@ -676,6 +677,9 @@ def register_agent_runs_routes(router: APIRouter, ctx: IdeRouteContext) -> dict[
     async def edgek_agent_run_create(request: Request, payload: dict[str, Any] = None):
         payload = payload or {}
         root = _payload_root(payload)
+        admission = admission_decision(request, root, "agent_run_create", binding=str(payload.get("session_id") or ""))
+        if not admission["allowed"]:
+            raise HTTPException(status_code=401, detail={"code": "proof_passport_required", "admission": admission})
         session_id = str(payload.get("session_id") or "")
         if not session_id:
             raise HTTPException(status_code=400, detail="session_id is required")
@@ -707,7 +711,7 @@ def register_agent_runs_routes(router: APIRouter, ctx: IdeRouteContext) -> dict[
             execution = _launch_for_run(request.app, root, run, ctx=ctx)
         else:
             execution = AGENT_RUN_WORKERS.status(str(run["run_id"]))
-        return {"ok": True, "run": AgentRunEngine(root).store.get_run(str(run["run_id"])), "execution": execution}
+        return {"ok": True, "run": AgentRunEngine(root).store.get_run(str(run["run_id"])), "execution": execution, "proof_booster_admission": admission}
 
     @router.get("/edgek/agent-runs")
     async def edgek_agent_runs(

@@ -1,0 +1,317 @@
+{
+  "note": "Actual command output captured after implementation. Repository-wide pytest exit 1 is expected here because pytest is not installed; it is NOT RUN, not a test-suite failure result.",
+  "runs": [
+    {
+      "actual_exit_code": 0,
+      "command": [
+        "/usr/bin/python3",
+        "scripts/proof_booster/smoke.py",
+        "--seed",
+        "17"
+      ],
+      "expected_exit_code": 0,
+      "expected_outcome_met": true,
+      "name": "smoke",
+      "receipt": {
+        "beast_object_type": "proof_booster_script_receipt",
+        "counts": {
+          "checks": 2,
+          "failed": 0,
+          "passed": 2
+        },
+        "deterministic": true,
+        "duration_seconds": 0.00085,
+        "exit_code": 0,
+        "history": {
+          "errors": [],
+          "events_checked": 20,
+          "head_hash": "sha256:6760de70177012589c24bedf9a183143d1ca9341e080412a8d923a7278d01472",
+          "ok": true
+        },
+        "ok": true,
+        "seed": 17
+      },
+      "stderr": "",
+      "stdout": "{\n  \"beast_object_type\": \"proof_booster_script_receipt\",\n  \"counts\": {\n    \"checks\": 2,\n    \"failed\": 0,\n    \"passed\": 2\n  },\n  \"deterministic\": true,\n  \"duration_seconds\": 0.00085,\n  \"exit_code\": 0,\n  \"history\": {\n    \"errors\": [],\n    \"events_checked\": 20,\n    \"head_hash\": \"sha256:6760de70177012589c24bedf9a183143d1ca9341e080412a8d923a7278d01472\",\n    \"ok\": true\n  },\n  \"ok\": true,\n  \"seed\": 17\n}\n"
+    },
+    {
+      "actual_exit_code": 0,
+      "command": [
+        "/usr/bin/python3",
+        "scripts/proof_booster/stress.py",
+        "--seed",
+        "2026",
+        "--cases",
+        "1000",
+        "--count",
+        "64"
+      ],
+      "expected_exit_code": 0,
+      "expected_outcome_met": true,
+      "name": "stress",
+      "receipt": {
+        "beast_object_type": "proof_booster_script_receipt",
+        "counts": {
+          "checks": 1001,
+          "failed": 0,
+          "passed": 1001
+        },
+        "duration_seconds": 0.919728,
+        "exit_code": 0,
+        "fuzzer": {
+          "baseline": {
+            "errors": [],
+            "events_checked": 64,
+            "head_hash": "sha256:02c6bc26a63749710190f96ab90a48f34e689b4c111f37ce15e6171885d0b820",
+            "ok": true
+          },
+          "cases": 1000,
+          "detected": 1000,
+          "first_divergence": null,
+          "mutations": [
+            "swap",
+            "drop",
+            "payload",
+            "previous_hash",
+            "event_hash"
+          ],
+          "ok": true,
+          "reference_event_count": 64,
+          "reference_head_hash": "sha256:02c6bc26a63749710190f96ab90a48f34e689b4c111f37ce15e6171885d0b820",
+          "seed": 2026,
+          "shrunk": false
+        },
+        "history": {
+          "errors": [],
+          "events_checked": 64,
+          "head_hash": "sha256:02c6bc26a63749710190f96ab90a48f34e689b4c111f37ce15e6171885d0b820",
+          "ok": true
+        },
+        "ok": true,
+        "seed": 2026
+      },
+      "stderr": "",
+      "stdout": "{\n  \"beast_object_type\": \"proof_booster_script_receipt\",\n  \"counts\": {\n    \"checks\": 1001,\n    \"failed\": 0,\n    \"passed\": 1001\n  },\n  \"duration_seconds\": 0.919728,\n  \"exit_code\": 0,\n  \"fuzzer\": {\n    \"baseline\": {\n      \"errors\": [],\n      \"events_checked\": 64,\n      \"head_hash\": \"sha256:02c6bc26a63749710190f96ab90a48f34e689b4c111f37ce15e6171885d0b820\",\n      \"ok\": true\n    },\n    \"cases\": 1000,\n    \"detected\": 1000,\n    \"first_divergence\": null,\n    \"mutations\": [\n      \"swap\",\n      \"drop\",\n      \"payload\",\n      \"previous_hash\",\n      \"event_hash\"\n    ],\n    \"ok\": true,\n    \"reference_event_count\": 64,\n    \"reference_head_hash\": \"sha256:02c6bc26a63749710190f96ab90a48f34e689b4c111f37ce15e6171885d0b820\",\n    \"seed\": 2026,\n    \"shrunk\": false\n  },\n  \"history\": {\n    \"errors\": [],\n    \"events_checked\": 64,\n    \"head_hash\": \"sha256:02c6bc26a63749710190f96ab90a48f34e689b4c111f37ce15e6171885d0b820\",\n    \"ok\": true\n  },\n  \"ok\": true,\n  \"seed\": 2026\n}\n"
+    },
+    {
+      "actual_exit_code": 1,
+      "command": [
+        "/usr/bin/python3",
+        "scripts/proof_booster/guard.py",
+        "--seed",
+        "17"
+      ],
+      "expected_exit_code": 1,
+      "expected_outcome_met": true,
+      "name": "guard",
+      "receipt": {
+        "beast_object_type": "proof_booster_script_receipt",
+        "counts": {
+          "checks": 2,
+          "failed": 1,
+          "passed": 1
+        },
+        "duration_seconds": 0.000956,
+        "exit_code": 1,
+        "history": {
+          "errors": [],
+          "events_checked": 20,
+          "head_hash": "sha256:6760de70177012589c24bedf9a183143d1ca9341e080412a8d923a7278d01472",
+          "ok": true
+        },
+        "ok": false,
+        "promotion_gate": {
+          "allowed": false,
+          "blockers": [
+            {
+              "confidence": "ASSUMED",
+              "rule_id": "PB-OPS-001",
+              "scope": "production deployments set a stable secret, secure cookie transport, shared replay DB and enforce mode deliberately"
+            },
+            {
+              "confidence": "UNPROVED",
+              "rule_id": "PB-EVENT-001",
+              "scope": "complete event sourcing, durable append idempotency and concurrent ordering across every BEAST producer"
+            },
+            {
+              "confidence": "UNPROVED",
+              "rule_id": "PB-EVID-001",
+              "scope": "Evidence Bus artifact authenticity, external mutation resistance and cross-process atomic updates"
+            }
+          ],
+          "ledger_version": "1",
+          "rule_count": 6
+        },
+        "seed": 17
+      },
+      "stderr": "",
+      "stdout": "{\n  \"beast_object_type\": \"proof_booster_script_receipt\",\n  \"counts\": {\n    \"checks\": 2,\n    \"failed\": 1,\n    \"passed\": 1\n  },\n  \"duration_seconds\": 0.000956,\n  \"exit_code\": 1,\n  \"history\": {\n    \"errors\": [],\n    \"events_checked\": 20,\n    \"head_hash\": \"sha256:6760de70177012589c24bedf9a183143d1ca9341e080412a8d923a7278d01472\",\n    \"ok\": true\n  },\n  \"ok\": false,\n  \"promotion_gate\": {\n    \"allowed\": false,\n    \"blockers\": [\n      {\n        \"confidence\": \"ASSUMED\",\n        \"rule_id\": \"PB-OPS-001\",\n        \"scope\": \"production deployments set a stable secret, secure cookie transport, shared replay DB and enforce mode deliberately\"\n      },\n      {\n        \"confidence\": \"UNPROVED\",\n        \"rule_id\": \"PB-EVENT-001\",\n        \"scope\": \"complete event sourcing, durable append idempotency and concurrent ordering across every BEAST producer\"\n      },\n      {\n        \"confidence\": \"UNPROVED\",\n        \"rule_id\": \"PB-EVID-001\",\n        \"scope\": \"Evidence Bus artifact authenticity, external mutation resistance and cross-process atomic updates\"\n      }\n    ],\n    \"ledger_version\": \"1\",\n    \"rule_count\": 6\n  },\n  \"seed\": 17\n}\n"
+    },
+    {
+      "actual_exit_code": 1,
+      "command": [
+        "/usr/bin/python3",
+        "scripts/proof_booster/run_all_tests.py"
+      ],
+      "expected_exit_code": 1,
+      "expected_outcome_met": true,
+      "name": "repository_all_tests",
+      "receipt": {
+        "beast_object_type": "proof_booster_script_receipt",
+        "command": [
+          "/usr/bin/python3",
+          "-m",
+          "pytest",
+          "-q"
+        ],
+        "counts": {
+          "checks": 0,
+          "failed": 1,
+          "passed": 0
+        },
+        "duration_seconds": 0.01859,
+        "exit_code": 1,
+        "ok": false,
+        "pytest_counts": {},
+        "pytest_exit_code": 1,
+        "seed": 17,
+        "stderr": "/usr/bin/python3: No module named pytest\n",
+        "stdout": ""
+      },
+      "stderr": "/usr/bin/python3: No module named pytest\n",
+      "stdout": "{\n  \"beast_object_type\": \"proof_booster_script_receipt\",\n  \"command\": [\n    \"/usr/bin/python3\",\n    \"-m\",\n    \"pytest\",\n    \"-q\"\n  ],\n  \"counts\": {\n    \"checks\": 0,\n    \"failed\": 1,\n    \"passed\": 0\n  },\n  \"duration_seconds\": 0.01859,\n  \"exit_code\": 1,\n  \"ok\": false,\n  \"pytest_counts\": {},\n  \"pytest_exit_code\": 1,\n  \"seed\": 17,\n  \"stderr\": \"/usr/bin/python3: No module named pytest\\n\",\n  \"stdout\": \"\"\n}\n"
+    },
+    {
+      "actual_exit_code": 0,
+      "command": [
+        "/usr/bin/python3",
+        "scripts/proof_booster/trace_replay_fuzzer.py",
+        "--seed",
+        "17",
+        "--cases",
+        "100"
+      ],
+      "expected_exit_code": 0,
+      "expected_outcome_met": true,
+      "name": "trace_replay_fuzzer",
+      "receipt": {
+        "beast_object_type": "proof_booster_script_receipt",
+        "counts": {
+          "checks": 100,
+          "failed": 0,
+          "passed": 100
+        },
+        "duration_seconds": 0.025888,
+        "exit_code": 0,
+        "fuzzer": {
+          "baseline": {
+            "errors": [],
+            "events_checked": 20,
+            "head_hash": "sha256:6760de70177012589c24bedf9a183143d1ca9341e080412a8d923a7278d01472",
+            "ok": true
+          },
+          "cases": 100,
+          "detected": 100,
+          "first_divergence": null,
+          "mutations": [
+            "swap",
+            "drop",
+            "payload",
+            "previous_hash",
+            "event_hash"
+          ],
+          "ok": true,
+          "reference_event_count": 20,
+          "reference_head_hash": "sha256:6760de70177012589c24bedf9a183143d1ca9341e080412a8d923a7278d01472",
+          "seed": 17,
+          "shrunk": false
+        },
+        "ok": true,
+        "output": "",
+        "seed": 17
+      },
+      "stderr": "",
+      "stdout": "{\n  \"beast_object_type\": \"proof_booster_script_receipt\",\n  \"counts\": {\n    \"checks\": 100,\n    \"failed\": 0,\n    \"passed\": 100\n  },\n  \"duration_seconds\": 0.025888,\n  \"exit_code\": 0,\n  \"fuzzer\": {\n    \"baseline\": {\n      \"errors\": [],\n      \"events_checked\": 20,\n      \"head_hash\": \"sha256:6760de70177012589c24bedf9a183143d1ca9341e080412a8d923a7278d01472\",\n      \"ok\": true\n    },\n    \"cases\": 100,\n    \"detected\": 100,\n    \"first_divergence\": null,\n    \"mutations\": [\n      \"swap\",\n      \"drop\",\n      \"payload\",\n      \"previous_hash\",\n      \"event_hash\"\n    ],\n    \"ok\": true,\n    \"reference_event_count\": 20,\n    \"reference_head_hash\": \"sha256:6760de70177012589c24bedf9a183143d1ca9341e080412a8d923a7278d01472\",\n    \"seed\": 17,\n    \"shrunk\": false\n  },\n  \"ok\": true,\n  \"output\": \"\",\n  \"seed\": 17\n}\n"
+    },
+    {
+      "actual_exit_code": 0,
+      "command": [
+        "/usr/bin/python3",
+        "scripts/proof_booster/canonical_trace_generator.py",
+        "--root",
+        "/tmp/tmpda7edlse/workspace",
+        "--events",
+        "/tmp/tmpda7edlse/events.json",
+        "--output",
+        "/tmp/tmpda7edlse/trace.json"
+      ],
+      "evidence_bus_index_created": true,
+      "expected_exit_code": 0,
+      "expected_outcome_met": true,
+      "name": "canonical_trace",
+      "receipt": {
+        "beast_object_type": "proof_booster_script_receipt",
+        "counts": {
+          "checks": 7,
+          "failed": 0,
+          "passed": 7
+        },
+        "duration_seconds": 0.001485,
+        "evidence_bus_receipt": {
+          "artifact_hash": "sha256:400acddce4e6e672d6c804d56079d130c1bff0cafbb31d69df43a93bc53be799",
+          "artifact_path": "/tmp/tmpda7edlse/trace.json",
+          "artifact_type": "beast_proof_canonical_trace",
+          "beast_object_type": "beast_evidence_bus_receipt",
+          "created_at": 1797843743,
+          "first_seen": 1797843743,
+          "metadata": {
+            "event_count": 7,
+            "trace_hash": "sha256:400acddce4e6e672d6c804d56079d130c1bff0cafbb31d69df43a93bc53be799"
+          },
+          "receipt_id": "evb_ad6b6fdcd202a34887",
+          "relationships": {},
+          "source": "proof_booster",
+          "status": "canonicalized",
+          "summary": "Canonical event trace with 7 event(s)",
+          "task_id": "provided-events",
+          "updated_at": 1797843743,
+          "version": "1.0",
+          "workspace_root": "/tmp/tmpda7edlse/workspace"
+        },
+        "exit_code": 0,
+        "ok": true,
+        "output": "/tmp/tmpda7edlse/trace.json",
+        "seed": 17,
+        "trace_hash": "sha256:400acddce4e6e672d6c804d56079d130c1bff0cafbb31d69df43a93bc53be799"
+      },
+      "stderr": "",
+      "stdout": "{\n  \"beast_object_type\": \"proof_booster_script_receipt\",\n  \"counts\": {\n    \"checks\": 7,\n    \"failed\": 0,\n    \"passed\": 7\n  },\n  \"duration_seconds\": 0.001485,\n  \"evidence_bus_receipt\": {\n    \"artifact_hash\": \"sha256:400acddce4e6e672d6c804d56079d130c1bff0cafbb31d69df43a93bc53be799\",\n    \"artifact_path\": \"/tmp/tmpda7edlse/trace.json\",\n    \"artifact_type\": \"beast_proof_canonical_trace\",\n    \"beast_object_type\": \"beast_evidence_bus_receipt\",\n    \"created_at\": 1797843743,\n    \"first_seen\": 1797843743,\n    \"metadata\": {\n      \"event_count\": 7,\n      \"trace_hash\": \"sha256:400acddce4e6e672d6c804d56079d130c1bff0cafbb31d69df43a93bc53be799\"\n    },\n    \"receipt_id\": \"evb_ad6b6fdcd202a34887\",\n    \"relationships\": {},\n    \"source\": \"proof_booster\",\n    \"status\": \"canonicalized\",\n    \"summary\": \"Canonical event trace with 7 event(s)\",\n    \"task_id\": \"provided-events\",\n    \"updated_at\": 1797843743,\n    \"version\": \"1.0\",\n    \"workspace_root\": \"/tmp/tmpda7edlse/workspace\"\n  },\n  \"exit_code\": 0,\n  \"ok\": true,\n  \"output\": \"/tmp/tmpda7edlse/trace.json\",\n  \"seed\": 17,\n  \"trace_hash\": \"sha256:400acddce4e6e672d6c804d56079d130c1bff0cafbb31d69df43a93bc53be799\"\n}\n",
+      "trace_file_created": true
+    },
+    {
+      "actual_exit_code": 0,
+      "command": [
+        "/usr/bin/python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests",
+        "-p",
+        "test_proof_booster.py",
+        "-v"
+      ],
+      "expected_exit_code": 0,
+      "expected_outcome_met": true,
+      "name": "unittest",
+      "receipt": {
+        "classification": "TESTED_scope_is_dedicated_booster_unit_tests",
+        "exit_code": 0,
+        "ok": true,
+        "tests_run": 15
+      },
+      "stderr": "test_cookie_signature_binding_freshness_replay (test_proof_booster.ProofBoosterTests.test_cookie_signature_binding_freshness_replay) ... ok\ntest_empty_history_is_well_formed (test_proof_booster.ProofBoosterTests.test_empty_history_is_well_formed) ... ok\ntest_history_order_chain_and_idempotency (test_proof_booster.ProofBoosterTests.test_history_order_chain_and_idempotency) ... ok\ntest_ledger_blocks_critical_assumed_and_unproved (test_proof_booster.ProofBoosterTests.test_ledger_blocks_critical_assumed_and_unproved) ... ok\ntest_loophole_01_event_reordering_is_detected (test_proof_booster.ProofBoosterTests.test_loophole_01_event_reordering_is_detected) ... ok\ntest_loophole_02_event_tampering_is_detected (test_proof_booster.ProofBoosterTests.test_loophole_02_event_tampering_is_detected) ... ok\ntest_loophole_03_passport_forgery_is_rejected (test_proof_booster.ProofBoosterTests.test_loophole_03_passport_forgery_is_rejected) ... ok\ntest_loophole_04_passport_audience_mismatch_is_rejected (test_proof_booster.ProofBoosterTests.test_loophole_04_passport_audience_mismatch_is_rejected) ... ok\ntest_loophole_05_replayed_cookie_is_rejected (test_proof_booster.ProofBoosterTests.test_loophole_05_replayed_cookie_is_rejected) ... ok\ntest_loophole_06_critical_ledger_gap_blocks_promotion (test_proof_booster.ProofBoosterTests.test_loophole_06_critical_ledger_gap_blocks_promotion) ... ok\ntest_loophole_07_mutated_trace_is_divergent (test_proof_booster.ProofBoosterTests.test_loophole_07_mutated_trace_is_divergent) ... ok\ntest_loophole_08_kill_switch_returns_enforcement_to_shadow (test_proof_booster.ProofBoosterTests.test_loophole_08_kill_switch_returns_enforcement_to_shadow) ... ok\ntest_passport_binding_mismatch_is_rejected (test_proof_booster.ProofBoosterTests.test_passport_binding_mismatch_is_rejected) ... ok\ntest_promotion_path_blocks_critical_ledger_gaps_only_in_enforce (test_proof_booster.ProofBoosterTests.test_promotion_path_blocks_critical_ledger_gaps_only_in_enforce) ... ok\ntest_trace_mutations_detected (test_proof_booster.ProofBoosterTests.test_trace_mutations_detected) ... ok\n\n----------------------------------------------------------------------\nRan 15 tests in 0.051s\n\nOK\n",
+      "stdout": ""
+    }
+  ]
+}

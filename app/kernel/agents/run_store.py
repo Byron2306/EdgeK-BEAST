@@ -382,6 +382,8 @@ class AgentRunStore:
         return [self._event_row(row) for row in rows]
 
     def verify_chain(self, run_id: str) -> dict[str, Any]:
+        from app.kernel.proof_booster.history import verify_history
+
         previous = ""
         expected = 1
         events = self.events(run_id, after=0, limit=1_000_000)
@@ -399,14 +401,20 @@ class AgentRunStore:
                 return {"ok": False, "run_id": run_id, "sequence": event["sequence"], "reason": "chain_mismatch"}
             previous = event["event_hash"]
             expected += 1
+        proof_booster_invariants = verify_history(events)
+        if not proof_booster_invariants["ok"]:
+            return {"ok": False, "run_id": run_id, "reason": "proof_booster_history_invariant_mismatch", "proof_booster_invariants": proof_booster_invariants}
         run = self.get_run(run_id)
+        stored_head = str((run or {}).get("head_hash") or "")
+        head_matches = bool(run) and previous == stored_head
         return {
-            "ok": bool(run),
+            "ok": bool(run) and bool(proof_booster_invariants["ok"]) and head_matches,
             "run_id": run_id,
             "events": len(events),
             "head_hash": previous,
-            "stored_head_hash": str((run or {}).get("head_hash") or ""),
-            "head_matches": bool(run) and previous == str(run.get("head_hash") or ""),
+            "stored_head_hash": stored_head,
+            "head_matches": head_matches,
+            "proof_booster_invariants": proof_booster_invariants,
         }
 
     def create_approval(

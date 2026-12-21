@@ -17,7 +17,8 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any, List
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request
+from app.kernel.proof_booster.passport import admission_decision
 from fastapi.responses import StreamingResponse
 from app.cli.api import ActionResult, BeastApiClient
 from app.kernel.compute.action_ir import ACTION_IR_KIND, ActionIR
@@ -47,9 +48,13 @@ def register_worktrees_routes(router: APIRouter, ctx: IdeRouteContext) -> dict[s
     _root = ctx._root
 
     @router.post("/edgek/ide/worktree-mission/create")
-    async def edgek_ide_worktree_mission_create(payload: dict[str, Any] = None):
+    async def edgek_ide_worktree_mission_create(request: Request, payload: dict[str, Any] = None):
         payload = payload or {}
         root = _root(payload.get("root_path"))
+        objective = str(payload.get("objective") or "BEAST isolated mission")
+        admission = admission_decision(request, root, "agent_session_create", binding=str(payload.get("agent_id") or objective))
+        if not admission["allowed"]:
+            raise HTTPException(status_code=401, detail={"code": "proof_passport_required", "admission": admission})
         try:
             forge = WorktreeForge(root)
             objective = str(payload.get("objective") or "BEAST isolated mission")
@@ -81,6 +86,7 @@ def register_worktrees_routes(router: APIRouter, ctx: IdeRouteContext) -> dict[s
                 return mission
 
             mission = await asyncio.to_thread(_create_mission)
+            mission["proof_booster_admission"] = admission
             return mission
         except Exception as exc:
             # The renderer needs a structured result that it can display and
