@@ -42,6 +42,19 @@ from app.kernel.crystallis.communio_perpetua import (
     MemoriaImmortalisStore,
     TemporalIdentityKey,
 )
+from app.kernel.crystallis.prudentia import (
+    DECISION_STAY,
+    DECISION_SWITCH,
+    DECISION_UNAVAILABLE,
+    EconomicDecision,
+    FamilyContext,
+    LimenComputationisScreen,
+    PrudentiaMultiscalaForecaster,
+    ScopedHalfOpenCircuitBreaker,
+    current_load_bucket,
+    justify_decision,
+    size_to_bucket,
+)
 from app.kernel.crystallis.host_obligations import (
     DOMAIN_EXACT_INT_OR_BYTES,
     EmpiricalProvenanceLedger,
@@ -275,6 +288,9 @@ class UniversalCrystallisBridge:
         self.provenance = EmpiricalProvenanceLedger(self.db_path, shared_conn=self._shared_wal_conn, shared_lock=self._shared_wal_lock)
         self._epsilon_bound_ppm: float = EmpiricalProvenanceLedger.DEFAULT_EPSILON_BOUND_PPM
         self._cost_history: Dict[Tuple[str, str, str], List[int]] = {}
+        self.prudentia_forecaster = PrudentiaMultiscalaForecaster()
+        self.scoped_breaker = ScopedHalfOpenCircuitBreaker(cooldown_s=15.0, half_open_probes_required=2)
+        self.limen_screen = LimenComputationisScreen(self.prudentia_forecaster)
         self._lib_so_path: Optional[Path] = None
         self._disk_sha_cache: Optional[Tuple[int, int, str]] = None
         self._adapter: Optional[CrystallisNativeAdapter] = adapter
@@ -403,6 +419,11 @@ class UniversalCrystallisBridge:
             hist.append(max(1, int(actual_cost_ns)))
             if len(hist) > 16:
                 del hist[:-16]
+        self.prudentia_forecaster.observe(
+            route_kind=str(route_kind),
+            ctx=FamilyContext(family=str(operation), shape_bucket=str(plane)),
+            actual_cost_ns=actual_cost_ns,
+        )
 
     def _current_on_disk_lib_sha256(self) -> str:
         if self._lib_so_path is None or not self._lib_so_path.exists():
@@ -691,6 +712,8 @@ class UniversalCrystallisBridge:
         precomputed_identity_key: Optional[TemporalIdentityKey] = None,
         input_length_hint: Optional[int] = None,
         transfer_witness: Optional[TransferWitness] = None,
+        enable_limen_screen: bool = False,
+        shape_bucket: str = "default",
     ) -> Tuple[Optional[bytes], UniversalReceipt]:
         """Run the full 6-step Universal Crystallis lifecycle with strict fail-closed guarantees."""
         t_start = time.perf_counter_ns()
@@ -711,6 +734,42 @@ class UniversalCrystallisBridge:
             circuit_open=snap_circuit,
             env=env,
         )
+        # PRUDENTIA LIMEN COMPUTATIONIS: Cheap O(1) preliminary economic screen before identity hashing/SQLite
+        if enable_limen_screen and elig == ELIGIBLE_DETERMINISTIC:
+            in_len = int(input_length_hint) if input_length_hint is not None else len(canonical_input_bytes)
+            limen_dec, limen_ctx = self.limen_screen.screen(
+                family=operation,
+                shape_bucket=shape_bucket,
+                input_size_bytes=in_len,
+            )
+            if limen_dec.decision == DECISION_STAY:
+                t_exec0 = time.perf_counter_ns()
+                out = compute_fn()
+                exec_ns = max(1, time.perf_counter_ns() - t_exec0)
+                self.prudentia_forecaster.observe(route_kind='cold_compute', ctx=limen_ctx, actual_cost_ns=exec_ns)
+                receipt = UniversalReceipt(
+                    idempotency_key=idempotency_key,
+                    plane=plane,
+                    operation=operation,
+                    temporal_key='',
+                    eligibility=elig,
+                    route=ROUTE_BYPASS_PASSTHROUGH,
+                    reason=f'PRUDENTIA_LIMEN_STAY:{limen_dec.reason}',
+                    policy_epoch=snap_epoch,
+                    generation=snap_gen,
+                    time_ns=max(1, time.perf_counter_ns() - t_start),
+                    screen_ns=0,
+                    reuse_lookup_ns=0,
+                    execute_ns=exec_ns,
+                    tokens_avoided=0,
+                    storage_bytes=0,
+                    money_microusd=None,
+                    native_screen_eligible=0,
+                    native_quote_advice="STAY",
+                    admitted=False,
+                    observed_at_iso=_utcnow_iso(),
+                )
+                return out, receipt
         identity_mode = "RAW_CANONICAL_HASH"
         if precomputed_identity_key is not None:
             # IDENTITAS PRAECALCULATA: never trust stale authority fields in a caller-supplied key!
