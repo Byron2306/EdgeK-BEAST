@@ -1,0 +1,34 @@
+"""BEAST Crystallis R20-R22 native boundary, reference oracle, and BEAST state binder.
+
+Production execution authority is ALWAYS 'NONE' (advisory-only). The reference
+executor remains in control; any native error, stale generation, revocation, or
+missing predicate fails closed and disables optimization.
+"""
+
+from app.kernel.crystallis.adapter import (
+    CRYSTALLIS_ABI_VERSION,
+    PRODUCTION_AUTHORITY,
+    CrystallisNativeAdapter,
+    build_native_library,
+)
+from app.kernel.crystallis.beast_binding import (
+    PREDICATE_PRODUCER_MAP,
+    CrystallisEvidenceStore,
+    CrystallisRequestSnapshot,
+    CrystallisSliceOutcome,
+    CrystallisVerticalSlice,
+)
+from app.kernel.crystallis import reference
+
+__all__ = [
+    "CRYSTALLIS_ABI_VERSION",
+    "PRODUCTION_AUTHORITY",
+    "PREDICATE_PRODUCER_MAP",
+    "CrystallisNativeAdapter",
+    "CrystallisEvidenceStore",
+    "CrystallisRequestSnapshot",
+    "CrystallisSliceOutcome",
+    "CrystallisVerticalSlice",
+    "build_native_library",
+    "reference",
+]
