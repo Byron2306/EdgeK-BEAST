@@ -70,6 +70,111 @@ def _sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+_EPHEMERAL_META_KEYS = frozenset({
+    "request_id",
+    "trace_id",
+    "correlation_id",
+    "span_id",
+    "timestamp",
+    "created_at",
+    "proof_id",
+    "precomputed_input_sha256",
+    "precomputed_identity_key",
+})
+
+
+def _canonicalize_value(val: Any) -> Any:
+    """Deterministically canonicalize arbitrary computational inputs (bytes, dicts, dataclasses, enums)."""
+    if val is None or isinstance(val, (bool, int, float, str)):
+        return val
+    if isinstance(val, (bytes, bytearray, memoryview)):
+        raw = bytes(val)
+        return {"__bytes_sha256__": _sha256_hex(raw), "__len__": len(raw)}
+    if isinstance(val, Mapping):
+        return {
+            str(k): _canonicalize_value(v)
+            for k, v in sorted(val.items(), key=lambda kv: str(kv[0]))
+            if str(k) not in _EPHEMERAL_META_KEYS
+        }
+    if isinstance(val, (list, tuple)):
+        return [_canonicalize_value(v) for v in val]
+    if isinstance(val, (set, frozenset)):
+        items = [_canonicalize_value(v) for v in val]
+        return sorted(items, key=lambda x: json.dumps(x, sort_keys=True, default=str))
+    if hasattr(val, "value") and not isinstance(val, type):
+        try:
+            return _canonicalize_value(val.value)
+        except Exception:
+            pass
+    if hasattr(val, "model_dump") and callable(val.model_dump):
+        try:
+            return _canonicalize_value(val.model_dump())
+        except Exception:
+            pass
+    if hasattr(val, "to_dict") and callable(val.to_dict):
+        try:
+            return _canonicalize_value(val.to_dict())
+        except Exception:
+            pass
+    if hasattr(val, "__dataclass_fields__"):
+        return {
+            str(k): _canonicalize_value(getattr(val, k))
+            for k in sorted(val.__dataclass_fields__.keys())
+        }
+    return repr(val)
+
+
+def canonical_execution_input_bytes(ir: Any, provider_name: str) -> bytes:
+    """Build exact canonical computational identity bytes from ALL computational fields of ir.
+
+    Prevents linguistic-prompt collisions when two requests share prompt text but differ
+    in deterministic_work, schema, params, inputs, payload, messages, tools, or metadata.
+    """
+    raw_meta = dict(getattr(ir, "metadata", None) or {})
+    semantic_meta = {
+        str(k): _canonicalize_value(v)
+        for k, v in sorted(raw_meta.items(), key=lambda kv: str(kv[0]))
+        if str(k) not in _EPHEMERAL_META_KEYS
+    }
+    fields = (
+        "model",
+        "prompt",
+        "system_prompt",
+        "action",
+        "operation",
+        "task_class",
+        "task_type",
+        "messages",
+        "inputs",
+        "params",
+        "parameters",
+        "payload",
+        "args",
+        "kwargs",
+        "data",
+        "context",
+        "schema",
+        "output_schema",
+        "tools",
+        "tool_calls",
+        "tool_args",
+        "dependencies",
+        "temperature",
+        "max_tokens",
+        "top_p",
+        "stop",
+        "seed",
+        "response_format",
+    )
+    doc: Dict[str, Any] = {"provider": str(provider_name), "metadata": semantic_meta}
+    for name in fields:
+        if hasattr(ir, name):
+            val = getattr(ir, name)
+            if val is not None:
+                doc[name] = _canonicalize_value(val)
+    return json.dumps(doc, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+
+
 def is_universal_crystallis_enabled(
     *,
     env: Optional[Mapping[str, str]] = None,
@@ -192,6 +297,7 @@ class UniversalCrystallisBridge:
         self._revoked = False
         self._circuit_open = False
         self._circuit_reason = ""
+        self.native_evaluate_calls: int = 0
         self._adapter: Optional[CrystallisNativeAdapter] = adapter
         self._lib_sha256 = ""
         self._init_native()
@@ -757,6 +863,214 @@ class UniversalCrystallisBridge:
         )
         self._record_receipt_idempotent(rcpt, ledger=ledger)
         return out, rcpt
+
+
+    def try_warm_reuse(
+        self,
+        *,
+        plane: str,
+        operation: str,
+        canonical_input_bytes: bytes,
+        idempotency_key: str,
+        dependency_serials: Sequence[str] = (),
+        denied: bool = False,
+        approval_required: bool = False,
+        has_external_side_effects: bool = False,
+        deterministic: bool = True,
+        evidence_complete: bool = True,
+        tokens_if_reused: int = 0,
+        env: Optional[Mapping[str, str]] = None,
+        ledger: Any = None,
+        precomputed_input_sha256: Optional[str] = None,
+        precomputed_identity_key: Optional[TemporalIdentityKey] = None,
+        input_length_hint: Optional[int] = None,
+    ) -> Tuple[Optional[bytes], Optional[UniversalReceipt]]:
+        """Early warm crystal lookup BEFORE Python schema validation / heavy compute.
+
+        Returns (verified_payload_bytes, receipt) ONLY on a verified warm hit under live
+        authorization (policy_epoch, generation, abi_version, lib_sha256, native C11 screen).
+        Returns (None, None) on miss or bypass so the caller falls through cleanly.
+        """
+        t_start = time.perf_counter_ns()
+        with self._lock:
+            snap_epoch = self._policy_epoch
+            snap_gen = self._generation
+            snap_revoked = self._revoked
+            snap_circuit = self._circuit_open
+
+        elig, _reason = classify_request_eligibility(
+            plane=plane,
+            denied=denied,
+            approval_required=approval_required,
+            has_external_side_effects=has_external_side_effects,
+            deterministic=deterministic,
+            evidence_complete=evidence_complete,
+            revoked=snap_revoked,
+            circuit_open=snap_circuit,
+            env=env,
+        )
+        if elig != ELIGIBLE_DETERMINISTIC:
+            return None, None
+
+        identity_mode = "RAW_CANONICAL_HASH"
+        if precomputed_identity_key is not None:
+            if (
+                precomputed_identity_key.abi_version == CRYSTALLIS_ABI_VERSION
+                and precomputed_identity_key.lib_sha256 == self._lib_sha256
+                and precomputed_identity_key.policy_epoch == snap_epoch
+                and precomputed_identity_key.generation == snap_gen
+            ):
+                tkey_obj = precomputed_identity_key
+            else:
+                tkey_obj = TemporalIdentityKey(
+                    op_id=precomputed_identity_key.op_id,
+                    abi_version=CRYSTALLIS_ABI_VERSION,
+                    lib_sha256=self._lib_sha256,
+                    rows=precomputed_identity_key.rows,
+                    cols=precomputed_identity_key.cols,
+                    lane=precomputed_identity_key.lane,
+                    repeat_passes=precomputed_identity_key.repeat_passes,
+                    input_a_sha256=precomputed_identity_key.input_a_sha256,
+                    input_b_sha256=precomputed_identity_key.input_b_sha256,
+                    policy_epoch=snap_epoch,
+                    generation=snap_gen,
+                )
+            identity_mode = "IDENTITAS_PRAECALCULATA"
+        elif precomputed_input_sha256:
+            tkey_obj = self.build_temporal_key(
+                plane=plane,
+                operation=operation,
+                canonical_input_bytes=canonical_input_bytes,
+                dependency_serials=dependency_serials,
+                policy_epoch=snap_epoch,
+                generation=snap_gen,
+                precomputed_input_sha256=precomputed_input_sha256,
+                input_length_hint=input_length_hint,
+            )
+            identity_mode = "IDENTITAS_PRAECALCULATA"
+        else:
+            tkey_obj = self.build_temporal_key(
+                plane=plane,
+                operation=operation,
+                canonical_input_bytes=canonical_input_bytes,
+                dependency_serials=dependency_serials,
+                policy_epoch=snap_epoch,
+                generation=snap_gen,
+            )
+        tkey = tkey_obj.digest()
+
+        eligible_cnt, advice, screen_ns = self._native_screen_and_quote(
+            generation=snap_gen,
+            current_generation=self.generation,
+            revoked=snap_revoked,
+        )
+        if eligible_cnt == 0:
+            return None, None
+
+        lk = self.store.lookup_verified(
+            key=tkey_obj,
+            current_policy_epoch=self.policy_epoch,
+            current_generation=self.generation,
+            current_abi_version=CRYSTALLIS_ABI_VERSION,
+            current_lib_sha256=self._lib_sha256,
+            env={"CRYSTALLIS_COMMUNIO_PERPETUA_ENABLED": "1"},
+            require_flag_enabled=False,
+        )
+        if lk.reason == "CORRUPT_PAYLOAD_DIGEST":
+            self.trip_circuit("CORRUPT_MEMORIA_PAYLOAD_DIGEST")
+            return None, None
+        if lk.hit and not self.circuit_open:
+            rcpt = UniversalReceipt(
+                idempotency_key=idempotency_key,
+                plane=plane,
+                operation=operation,
+                temporal_key=tkey,
+                eligibility=ELIGIBLE_DETERMINISTIC,
+                route=ROUTE_CRYSTAL_REUSE,
+                reason="MEMORIA_IMMORTALIS_HIT",
+                policy_epoch=snap_epoch,
+                generation=snap_gen,
+                time_ns=time.perf_counter_ns() - t_start,
+                screen_ns=screen_ns,
+                reuse_lookup_ns=lk.lookup_ns,
+                execute_ns=0,
+                tokens_avoided=int(tokens_if_reused),
+                storage_bytes=len(lk.payload_bytes),
+                money_microusd=None,
+                native_screen_eligible=eligible_cnt,
+                native_quote_advice=advice,
+                admitted=False,
+                observed_at_iso=_utcnow_iso(),
+                identity_mode=identity_mode,
+            )
+            self._record_receipt_idempotent(rcpt, ledger=ledger)
+            return lk.payload_bytes, rcpt
+        return None, None
+
+    def execute_native_kernel(
+        self,
+        *,
+        plane: str,
+        op_id: int,
+        rows: int,
+        cols: int,
+        in_a: bytes,
+        in_b: Optional[bytes] = None,
+        lane: int = 0,
+        idempotency_key: str,
+        dependency_serials: Sequence[str] = (),
+        denied: bool = False,
+        approval_required: bool = False,
+        has_external_side_effects: bool = False,
+        env: Optional[Mapping[str, str]] = None,
+        ledger: Any = None,
+        precomputed_input_sha256: Optional[str] = None,
+        precomputed_identity_key: Optional[TemporalIdentityKey] = None,
+    ) -> Tuple[Optional[bytes], UniversalReceipt]:
+        """Execute an allowlisted deterministic native C11 kernel via libcrystallis.so evaluate() with MEMORIA IMMORTALIS reuse."""
+        if op_id not in (ref.OP_BYTE_LANE_PROJECT, ref.OP_INT64_DOT_BLOCK):
+            raise ValueError(f"Unsupported native kernel op_id={op_id}")
+        op_name = "int64_dot_block" if op_id == ref.OP_INT64_DOT_BLOCK else "byte_lane_project"
+        canonical_in = (
+            f"native:{op_id}:{rows}:{cols}:{lane}:".encode("utf-8")
+            + in_a
+            + (b"|" + in_b if in_b else b"")
+        )
+
+        def _eval_native() -> bytes:
+            if self._adapter is not None:
+                res = self._adapter.evaluate(
+                    op_id=op_id,
+                    rows=rows,
+                    cols=cols,
+                    in_a=in_a,
+                    in_b=in_b,
+                    lane=lane,
+                )
+                self.native_evaluate_calls += 1
+                if int(res.get("status", -1)) == 0:
+                    return bytes(res["out_bytes"])
+                raise RuntimeError(f"native_evaluate_failed:status={res.get('status')}")
+            ref_res = ref.evaluate(op_id=op_id, rows=rows, cols=cols, in_a=in_a, in_b=in_b, lane=lane)
+            return bytes(ref_res["out_bytes"])
+
+        return self.execute_with_reuse(
+            plane=plane,
+            operation=f"native:{op_name}",
+            canonical_input_bytes=canonical_in,
+            compute_fn=_eval_native,
+            idempotency_key=idempotency_key,
+            dependency_serials=dependency_serials,
+            denied=denied,
+            approval_required=approval_required,
+            has_external_side_effects=has_external_side_effects,
+            deterministic=True,
+            env=env,
+            ledger=ledger,
+            precomputed_input_sha256=precomputed_input_sha256,
+            precomputed_identity_key=precomputed_identity_key,
+            input_length_hint=len(canonical_in),
+        )
 
 
 _GLOBAL_BRIDGE_LOCK = threading.Lock()

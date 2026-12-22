@@ -414,3 +414,224 @@ def test_identitas_praecalculata_fast_path_fail_closed_and_beats_native_c11(tmp_
     assert sorted(warm_samples)[5] < sorted(native_samples)[5], (
         f"warm median {sorted(warm_samples)[5]} not < native C11 median {sorted(native_samples)[5]}"
     )
+
+
+def test_r3_twelve_executor_scenarios_early_displacement_and_native_evaluate(tmp_path: Path, monkeypatch) -> None:
+    """Prove all 12 R3 real Executor.execute scenarios, WARM_PYTHON_SCHEMA_CALLS == 0, and TOTAL_NATIVE_EVALUATE_CALLS >= 1."""
+    import asyncio
+    from app.kernel.compute.compute_ir import DeterministicDisplacementProof
+    from app.kernel.compute.compute_ledger import ComputeLedger
+    from app.kernel.compute.inference_interceptor import InferenceComputeInterceptor
+    from app.kernel.compute.perceive import EdgeKIR
+    from app.kernel.execution import execute as execute_module
+    from app.kernel.execution.execute import Executor
+    from app.kernel.governance.compute_governor import ComputeGovernor
+    from app.kernel.governance.deterministic_executor import DeterministicTransformExecutor
+    from app.kernel.governance.reason import GovernanceDecision, GovernanceResult
+
+    schema_calls = {"total": 0, "warm": 0}
+    in_warm_phase = {"flag": False}
+
+    class InstrumentedTransformExecutor(DeterministicTransformExecutor):
+        def execute(self, candidates, work):
+            schema_calls["total"] += 1
+            if in_warm_phase["flag"]:
+                schema_calls["warm"] += 1
+            return super().execute(candidates, work)
+
+    transform_executor = InstrumentedTransformExecutor()
+    schema = {"type": "object", "required": ["ok"]}
+    work_valid = {
+        "schema_validation": {
+            "instance": {"ok": True},
+            "schema": schema,
+            "expect_valid": True,
+            "complete_task": True,
+        }
+    }
+    work_valid["schema_validation"]["expected_output_sha256"] = transform_executor.execute(["schema_validation"], work_valid)[0].output_sha256
+
+    work_invalid = {
+        "schema_validation": {
+            "instance": {"missing_ok": 1},
+            "schema": schema,
+            "expect_valid": False,
+            "complete_task": True,
+        }
+    }
+    work_invalid["schema_validation"]["expected_output_sha256"] = transform_executor.execute(["schema_validation"], work_invalid)[0].output_sha256
+    schema_calls["total"] = 0
+
+    def make_ir(req_id: str, work: dict, extra_meta: dict | None = None) -> EdgeKIR:
+        proof = DeterministicDisplacementProof(
+            candidate_name="schema_validation",
+            task_class="contract",
+            risk_class="low",
+            allowed_transform="schema_validation",
+            verifier_command="validate_json_schema",
+            visible_tests_equal_or_better=True,
+            hidden_tests_equal_or_better=True,
+            scope_checks_equal_or_better=True,
+            rollback_equal_or_better=True,
+            security_checks_equal_or_better=True,
+            paired_ablation_runs=3,
+            confidence=0.99,
+            approved_for_enforcement=True,
+            policy_version="phase2_v1",
+            impact_fingerprint={"state": "active", "reusable": True},
+            expected_output_sha256=work["schema_validation"]["expected_output_sha256"],
+            proof_id=f"proof_{req_id}",
+        )
+        meta = {
+            "request_id": req_id,
+            "task_class": "contract",
+            "displacement_proofs": [proof.to_dict()],
+            "deterministic_work": work,
+        }
+        if extra_meta:
+            meta.update(extra_meta)
+        return EdgeKIR(
+            messages=[{"role": "user", "content": "Validate schema"}],
+            model="gpt-test",
+            metadata=meta,
+        )
+
+    interceptor = InferenceComputeInterceptor(
+        ComputeGovernor(mode="phase2_enforce"),
+        ComputeLedger(str(tmp_path / "r3_compute.db")),
+        transform_executor,
+    )
+    monkeypatch.setattr(execute_module, "compute_interceptor", interceptor)
+
+    bridge = UniversalCrystallisBridge(db_path=tmp_path / "r3_universal.sqlite3")
+    executor = Executor()
+    executor.crystallis_bridge = bridge
+
+    async def _run() -> None:
+        # 1. Governance denial -> stays denied
+        r1 = await executor.execute(make_ir("s1", work_valid), GovernanceResult(GovernanceDecision.DENY, reason="blocked"))
+        assert r1["error"]["code"].lower() == "request_denied"
+
+        # 2. Approval requirement -> stays paused
+        r2 = await executor.execute(
+            make_ir("s2", work_valid, {"approval_required": True}),
+            GovernanceResult(GovernanceDecision.ALLOW, reason="ok"),
+        )
+        assert r2["error"]["code"].lower() == "approval_required"
+
+        # 3. Cold computation -> EXECUTOR_COMPUTE_AND_ADMIT, valid=True
+        r3 = await executor.execute(make_ir("s3", work_valid), GovernanceResult(GovernanceDecision.ALLOW, reason="ok"))
+        assert r3["result"]["valid"] is True
+        assert r3["crystallis_universal"]["route"] == ROUTE_EXECUTOR_ADMIT
+        assert schema_calls["total"] == 1
+
+        # 4. Warm reuse -> CRYSTAL_REUSE_HIT AND WARM_PYTHON_SCHEMA_CALLS == 0!
+        in_warm_phase["flag"] = True
+        r4 = await executor.execute(make_ir("s4", work_valid), GovernanceResult(GovernanceDecision.ALLOW, reason="ok"))
+        in_warm_phase["flag"] = False
+        assert r4["result"]["valid"] is True
+        assert r4["crystallis_universal"]["route"] == ROUTE_CRYSTAL_REUSE
+        assert schema_calls["warm"] == 0, f"expected 0 warm Python schema calls, got {schema_calls['warm']}"
+
+        # 5. Changed computational input (SAME linguistic message, DIFFERENT payload -> valid=False!)
+        r5 = await executor.execute(make_ir("s5", work_invalid), GovernanceResult(GovernanceDecision.ALLOW, reason="ok"))
+        assert r5["result"]["valid"] is False, f"expected False got {r5['result']['valid']} MISMATCH"
+        assert r5["crystallis_universal"]["route"] == ROUTE_EXECUTOR_ADMIT
+
+        # 6. Policy epoch invalidation -> misses old valid crystal and recomputes
+        bridge.bump_policy_epoch()
+        r6 = await executor.execute(make_ir("s6", work_valid), GovernanceResult(GovernanceDecision.ALLOW, reason="ok"))
+        assert r6["result"]["valid"] is True
+        assert r6["crystallis_universal"]["route"] == ROUTE_EXECUTOR_ADMIT
+
+        # 7. Repeat changed input (under new epoch: cold admit then warm hit with WARM_PYTHON_SCHEMA_CALLS == 0)
+        r7a = await executor.execute(make_ir("s7a", work_invalid), GovernanceResult(GovernanceDecision.ALLOW, reason="ok"))
+        assert r7a["result"]["valid"] is False
+        assert r7a["crystallis_universal"]["route"] == ROUTE_EXECUTOR_ADMIT
+        in_warm_phase["flag"] = True
+        r7b = await executor.execute(make_ir("s7b", work_invalid), GovernanceResult(GovernanceDecision.ALLOW, reason="ok"))
+        in_warm_phase["flag"] = False
+        assert r7b["result"]["valid"] is False
+        assert r7b["crystallis_universal"]["route"] == ROUTE_CRYSTAL_REUSE
+        assert schema_calls["warm"] == 0
+
+        # 8. Generation invalidation -> misses and recomputes
+        bridge.bump_generation()
+        r8 = await executor.execute(make_ir("s8", work_valid), GovernanceResult(GovernanceDecision.ALLOW, reason="ok"))
+        assert r8["result"]["valid"] is True
+        assert r8["crystallis_universal"]["route"] == ROUTE_EXECUTOR_ADMIT
+
+        # 9. External side effects -> bypassed, NEVER admitted/reused
+        r9 = await executor.execute(
+            make_ir("s9", work_valid, {"has_external_side_effects": True}),
+            GovernanceResult(GovernanceDecision.ALLOW, reason="ok"),
+        )
+        assert r9["crystallis_universal"]["admitted"] is False
+        assert r9["crystallis_universal"]["route"] == ROUTE_BYPASS_PASSTHROUGH
+
+        # 10. Revocation -> fails closed, does NOT reuse or admit
+        bridge.set_revoked(True)
+        r10 = await executor.execute(make_ir("s10", work_valid), GovernanceResult(GovernanceDecision.ALLOW, reason="ok"))
+        assert r10["crystallis_universal"]["admitted"] is False
+        assert r10["crystallis_universal"]["route"] != ROUTE_CRYSTAL_REUSE
+        bridge.set_revoked(False)
+
+        # 11. Plane disable (CRYSTALLIS_PLANE_EXECUTE_ENABLED=0) -> bypassed
+        monkeypatch.setenv("CRYSTALLIS_PLANE_EXECUTE_ENABLED", "0")
+        r11 = await executor.execute(make_ir("s11", work_valid), GovernanceResult(GovernanceDecision.ALLOW, reason="ok"))
+        assert r11["crystallis_universal"]["route"] == ROUTE_BYPASS_PASSTHROUGH
+        monkeypatch.delenv("CRYSTALLIS_PLANE_EXECUTE_ENABLED", raising=False)
+
+        # 12. Global rollback (CRYSTALLIS_ENABLED=0) -> bypassed
+        monkeypatch.setenv("CRYSTALLIS_ENABLED", "0")
+        r12 = await executor.execute(make_ir("s12", work_valid), GovernanceResult(GovernanceDecision.ALLOW, reason="ok"))
+        assert r12["crystallis_universal"]["route"] == ROUTE_BYPASS_PASSTHROUGH
+        monkeypatch.delenv("CRYSTALLIS_ENABLED", raising=False)
+
+        # 13. Real native C11 evaluate() displacement under Executor.execute (TOTAL_NATIVE_EVALUATE_CALLS >= 1!)
+        a_nat, b_nat = _make_workload(rows=512, cols=32, seed=123)
+        expected_nat = bytes(ref.evaluate(op_id=ref.OP_INT64_DOT_BLOCK, rows=512, cols=32, in_a=a_nat, in_b=b_nat)["out_bytes"])
+        nat_ir_cold = EdgeKIR(
+            messages=[{"role": "user", "content": "Native dot block"}],
+            model="gpt-test",
+            metadata={
+                "request_id": "nat-cold",
+                "crystallis_native_kernel": {
+                    "op_id": ref.OP_INT64_DOT_BLOCK,
+                    "rows": 512,
+                    "cols": 32,
+                    "in_a": a_nat,
+                    "in_b": b_nat,
+                },
+            },
+        )
+        r_nat_cold = await executor.execute(nat_ir_cold, GovernanceResult(GovernanceDecision.ALLOW, reason="ok"))
+        assert bytes.fromhex(r_nat_cold["out_bytes_hex"]) == expected_nat
+        assert r_nat_cold["crystallis_universal"]["route"] == ROUTE_EXECUTOR_ADMIT
+        assert bridge.native_evaluate_calls >= 1
+
+        # Warm native hit -> does NOT re-call native evaluate() AND 0 Python schema calls!
+        calls_before = bridge.native_evaluate_calls
+        in_warm_phase["flag"] = True
+        nat_ir_warm = EdgeKIR(
+            messages=[{"role": "user", "content": "Native dot block"}],
+            model="gpt-test",
+            metadata={
+                "request_id": "nat-warm",
+                "crystallis_native_kernel": {
+                    "op_id": ref.OP_INT64_DOT_BLOCK,
+                    "rows": 512,
+                    "cols": 32,
+                    "in_a": a_nat,
+                    "in_b": b_nat,
+                },
+            },
+        )
+        r_nat_warm = await executor.execute(nat_ir_warm, GovernanceResult(GovernanceDecision.ALLOW, reason="ok"))
+        in_warm_phase["flag"] = False
+        assert bytes.fromhex(r_nat_warm["out_bytes_hex"]) == expected_nat
+        assert r_nat_warm["crystallis_universal"]["route"] == ROUTE_CRYSTAL_REUSE
+        assert bridge.native_evaluate_calls == calls_before
+        assert schema_calls["warm"] == 0
+
+    asyncio.run(_run())
