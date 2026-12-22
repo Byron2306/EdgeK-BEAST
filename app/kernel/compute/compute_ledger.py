@@ -260,6 +260,26 @@ class ComputeLedger:
                 "updated_at": "TEXT",
             }.items():
                 self._ensure_column(conn, "compute_escrows", column, kind)
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS crystallis_universal_receipts (
+                    idempotency_key TEXT PRIMARY KEY,
+                    plane TEXT NOT NULL,
+                    operation TEXT NOT NULL,
+                    temporal_key TEXT NOT NULL,
+                    eligibility TEXT NOT NULL,
+                    route TEXT NOT NULL,
+                    reason TEXT NOT NULL,
+                    policy_epoch INTEGER NOT NULL,
+                    generation INTEGER NOT NULL,
+                    time_ns INTEGER NOT NULL,
+                    tokens_avoided INTEGER NOT NULL,
+                    storage_bytes INTEGER NOT NULL,
+                    money_microusd INTEGER,
+                    observed_at_iso TEXT NOT NULL
+                )
+                """
+            )
             conn.commit()
 
     @staticmethod
@@ -827,3 +847,76 @@ class ComputeLedger:
             "refunded_output_tokens": sum(int(row.get("refunded_output_tokens") or 0) for row in rows),
             "recovery_overhead_tokens": sum(int(row.get("recovery_overhead_tokens") or 0) for row in rows),
         }
+
+    def record_crystallis_universal_receipt(self, receipt: Dict[str, Any]) -> Dict[str, Any]:
+        """Idempotently persist a non-conflated Crystallis universal receipt (default ON)."""
+        from app.kernel.crystallis.universal_bridge import is_universal_crystallis_enabled
+
+        if not is_universal_crystallis_enabled(plane="ledger"):
+            return {"recorded": False, "reason": "LEDGER_PLANE_KILL_SWITCH_OFF"}
+        data = _payload(receipt)
+        idem = str(data.get("idempotency_key") or "")
+        if not idem:
+            return {"recorded": False, "reason": "MISSING_IDEMPOTENCY_KEY"}
+        with self._connect() as conn:
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute("PRAGMA synchronous=NORMAL;")
+            cur = conn.execute(
+                """
+                INSERT OR IGNORE INTO crystallis_universal_receipts (
+                    idempotency_key, plane, operation, temporal_key, eligibility,
+                    route, reason, policy_epoch, generation, time_ns,
+                    tokens_avoided, storage_bytes, money_microusd, observed_at_iso
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    idem,
+                    str(data.get("plane") or ""),
+                    str(data.get("operation") or ""),
+                    str(data.get("temporal_key") or ""),
+                    str(data.get("eligibility") or ""),
+                    str(data.get("route") or ""),
+                    str(data.get("reason") or ""),
+                    int(data.get("policy_epoch") or 0),
+                    int(data.get("generation") or 0),
+                    int(data.get("time_ns") or 0),
+                    int(data.get("tokens_avoided") or 0),
+                    int(data.get("storage_bytes") or 0),
+                    data.get("money_microusd"),
+                    str(data.get("observed_at_iso") or _utcnow()),
+                ),
+            )
+            conn.commit()
+            return {"recorded": cur.rowcount > 0, "idempotency_key": idem, "deduplicated": cur.rowcount == 0}
+
+    def recent_crystallis_receipts(self, limit: int = 200) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT idempotency_key, plane, operation, temporal_key, eligibility,
+                       route, reason, policy_epoch, generation, time_ns,
+                       tokens_avoided, storage_bytes, money_microusd, observed_at_iso
+                FROM crystallis_universal_receipts
+                ORDER BY observed_at_iso DESC LIMIT ?
+                """,
+                (int(limit),),
+            ).fetchall()
+        return [
+            {
+                "idempotency_key": r[0],
+                "plane": r[1],
+                "operation": r[2],
+                "temporal_key": r[3],
+                "eligibility": r[4],
+                "route": r[5],
+                "reason": r[6],
+                "policy_epoch": r[7],
+                "generation": r[8],
+                "time_ns": r[9],
+                "tokens_avoided": r[10],
+                "storage_bytes": r[11],
+                "money_microusd": r[12],
+                "observed_at_iso": r[13],
+            }
+            for r in rows
+        ]

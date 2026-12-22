@@ -35,6 +35,7 @@ class ComputeInterception:
     prec_phase: str = "execute"
     counterfactual_crystals: list[Dict[str, Any]] = field(default_factory=list)
     crystallis_shadow: Dict[str, Any] = field(default_factory=dict)
+    crystallis_universal: Dict[str, Any] = field(default_factory=dict)
 
 
 class InferenceComputeInterceptor:
@@ -48,6 +49,7 @@ class InferenceComputeInterceptor:
         approval_audit_store: Any = None,
         outcome_store: Optional[NegativeCapabilityStore] = None,
         crystallis_shadow_observer: Any = None,
+        universal_crystallis_bridge: Any = None,
     ) -> None:
         self.governor = governor or ComputeGovernor()
         self.ledger = ledger or ComputeLedger()
@@ -59,6 +61,7 @@ class InferenceComputeInterceptor:
         self.approval_audit_store = approval_audit_store
         self.outcome_store = outcome_store or NegativeCapabilityStore()
         self.crystallis_shadow_observer = crystallis_shadow_observer
+        self.universal_crystallis_bridge = universal_crystallis_bridge
 
     def begin(self, ir: Any, provider: str) -> ComputeInterception:
         request_started_iso = datetime.now(timezone.utc).isoformat()
@@ -151,6 +154,56 @@ class InferenceComputeInterceptor:
                     "production_authority": "NONE",
                     "reference_executor_in_control": True,
                 }
+        try:
+            from app.kernel.crystallis.universal_bridge import (
+                classify_request_eligibility,
+                get_universal_crystallis_bridge,
+                is_universal_crystallis_enabled,
+            )
+
+            if is_universal_crystallis_enabled(plane="interceptor"):
+                bridge = self.universal_crystallis_bridge or get_universal_crystallis_bridge()
+                self.universal_crystallis_bridge = bridge
+                meta = dict(getattr(ir, "metadata", None) or {})
+                approval_req = bool(
+                    getattr(gate, "approval_required", False)
+                    or meta.get("approval_required")
+                    or meta.get("requires_approval")
+                )
+                side_fx = bool(meta.get("has_external_side_effects") or meta.get("side_effect"))
+                det = bool(self.execution_route(interception) == "deterministic")
+                elig, reason = classify_request_eligibility(
+                    plane="interceptor",
+                    denied=bool(getattr(gate, "blocked", False)),
+                    approval_required=approval_req,
+                    has_external_side_effects=side_fx,
+                    deterministic=det,
+                    evidence_complete=True,
+                    revoked=False,
+                    circuit_open=bridge.circuit_open,
+                )
+                tkey = bridge.build_temporal_key(
+                    plane="interceptor",
+                    operation=str(getattr(plan, "task_type", None) or provider),
+                    canonical_input_bytes=str(getattr(plan, "fingerprint", "") or provider).encode("utf-8"),
+                ).digest()
+                interception.crystallis_universal = {
+                    "enabled": True,
+                    "plane": "interceptor",
+                    "eligibility": elig,
+                    "reason": reason,
+                    "temporal_key": tkey,
+                    "policy_epoch": bridge.policy_epoch,
+                    "generation": bridge.generation,
+                }
+            else:
+                interception.crystallis_universal = {"enabled": False, "plane": "interceptor", "reason": "KILL_SWITCH_OFF"}
+        except Exception as exc:
+            interception.crystallis_universal = {
+                "enabled": False,
+                "plane": "interceptor",
+                "reason": f"FAIL_CLOSED:{type(exc).__name__}",
+            }
         return interception
 
     def _evaluate_with_cascade(self, plan: Any, metadata: Dict[str, Any]) -> Any:
