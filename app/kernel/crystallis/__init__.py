@@ -29,6 +29,19 @@ from app.kernel.crystallis.isolated_selector import (
     R24QualificationReport,
     is_isolated_native_enabled,
 )
+from app.kernel.crystallis.release_gate import (
+    DEFAULT_RELEASE_FLAG,
+    RELEASE_PRODUCTION_AUTHORITY,
+    CircuitBreakerState,
+    CrystallisReleaseGate,
+    ReleaseAuthorizationRecord,
+    ReleaseExecutionResult,
+    create_release_authorization,
+    file_sha256,
+    generate_r25_release_dossier,
+    is_release_flag_enabled,
+    run_rollback_drill,
+)
 from app.kernel.crystallis.shadow_runner import (
     CrystallisShadowObserver,
     CrystallisShadowReplayHarness,
@@ -60,5 +73,16 @@ __all__ = [
     "PairedCostBenchmark",
     "R24QualificationReport",
     "is_isolated_native_enabled",
+    "DEFAULT_RELEASE_FLAG",
+    "RELEASE_PRODUCTION_AUTHORITY",
+    "CircuitBreakerState",
+    "CrystallisReleaseGate",
+    "ReleaseAuthorizationRecord",
+    "ReleaseExecutionResult",
+    "create_release_authorization",
+    "file_sha256",
+    "generate_r25_release_dossier",
+    "is_release_flag_enabled",
+    "run_rollback_drill",
     "reference",
 ]
