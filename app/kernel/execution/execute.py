@@ -60,6 +60,7 @@ class Executor:
         self.sensorium = None
         # Phase 5: Forge KV Coordinator for engine-native KV reuse
         self._forge_kv_coordinator: Optional[ForgeKVCoordinator] = None
+        self.crystallis_bridge = None  # default-ON UniversalCrystallisBridge (plane='execute')
 
     def bind_runtime_services(self, *, crystal_gateway=None, integration_harness=None, sensorium=None, forge_kv_coordinator=None) -> None:
         """Bind the process-wide governed services used by live gateway routes.
@@ -118,7 +119,35 @@ class Executor:
         compute_route = compute_interceptor.execution_route(compute)
 
         if compute_route == "deterministic":
-            response = compute_interceptor.deterministic_response(compute)
+            meta = dict(getattr(ir, "metadata", None) or {})
+            approval_req = bool(
+                getattr(governance_result, "decision", None) == getattr(GovernanceDecision, "REQUIRE_APPROVAL", None)
+                or meta.get("approval_required")
+                or meta.get("requires_approval")
+            )
+            side_fx = bool(meta.get("has_external_side_effects") or meta.get("side_effect"))
+            from app.kernel.crystallis.universal_bridge import get_universal_crystallis_bridge
+            bridge = self.crystallis_bridge or get_universal_crystallis_bridge()
+            self.crystallis_bridge = bridge
+            if approval_req:
+                return self._create_error_response("APPROVAL_REQUIRED", "Execution requires explicit approval", status_code=202)
+            raw_out, cryst_rcpt = bridge.execute_with_reuse(
+                plane="execute",
+                operation="deterministic_route",
+                canonical_input_bytes=json.dumps(
+                    {"prompt": getattr(ir, "prompt", ""), "model": getattr(ir, "model", ""), "provider": provider_name},
+                    sort_keys=True,
+                ).encode("utf-8"),
+                compute_fn=lambda: json.dumps(compute_interceptor.deterministic_response(compute), sort_keys=True).encode("utf-8"),
+                idempotency_key=f"exec:{getattr(ir, 'request_id', None) or id(ir)}",
+                denied=False,
+                approval_required=False,
+                has_external_side_effects=side_fx,
+                deterministic=not side_fx,
+                ledger=getattr(compute_interceptor, "ledger", None),
+            )
+            response = json.loads(raw_out.decode("utf-8")) if raw_out else compute_interceptor.deterministic_response(compute)
+            response["crystallis_universal"] = cryst_rcpt.to_dict()
             receipt = compute_interceptor.complete(
                 compute,
                 response=response,

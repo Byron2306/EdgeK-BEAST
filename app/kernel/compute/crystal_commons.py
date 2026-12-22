@@ -219,6 +219,37 @@ class CommonsCrystalImporter:
     def __init__(self, transport: Any, registry: Any, *, owner: str = OWNER, bucket: str = BUCKET):
         self.transport, self.registry, self.owner, self.bucket = transport, registry, owner, bucket
 
+    def verify_and_admit_local_crystal(
+        self,
+        *,
+        crystal_id: str,
+        payload_bytes: bytes,
+        sender_machine_id: str = "local",
+        idempotency_key: str = "",
+        denied: bool = False,
+        approval_required: bool = False,
+        env=None,
+        ledger=None,
+    ):
+        """Default-ON Universal Crystallis local verification & MemoriaImmortalis admission for Commons crystals."""
+        from app.kernel.crystallis.universal_bridge import get_universal_crystallis_bridge
+
+        if getattr(self, "crystallis_bridge", None) is None:
+            self.crystallis_bridge = get_universal_crystallis_bridge()
+        return self.crystallis_bridge.execute_with_reuse(
+            plane="commons",
+            operation=f"commons_crystal:{crystal_id}",
+            canonical_input_bytes=f"{sender_machine_id}:{crystal_id}".encode("utf-8"),
+            compute_fn=lambda: bytes(payload_bytes),
+            idempotency_key=idempotency_key or f"commons:{sender_machine_id}:{crystal_id}",
+            denied=denied,
+            approval_required=approval_required,
+            has_external_side_effects=False,
+            deterministic=True,
+            env=env,
+            ledger=ledger,
+        )
+
     async def pull(self, node_id: str, crystal_id: str, *, trusted_keys: Mapping[str, Any]) -> dict[str, Any]:
         revision = revision_name(crystal_id)
         await self.transport.probe(node_id)

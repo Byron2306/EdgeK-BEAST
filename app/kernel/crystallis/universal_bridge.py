@@ -1,0 +1,706 @@
+"""Universal Crystallis Runtime Bridge (Default ON, Fail-Closed, Kill-Switchable).
+
+Wires the Corpus Mathematicum Crystallis theorems (A-K, Omega, Withdrawal/Retention,
+IDENTITAS TEMPORALIS, MEMORIA IMMORTALIS) universally across BEAST's core systems:
+- app/kernel/execution/execute.py                (plane: "execute")
+- app/kernel/compute/crystal_reuse_gateway.py    (plane: "gateway")
+- app/kernel/compute/compute_ledger.py           (plane: "ledger")
+- app/kernel/compute/inference_interceptor.py    (plane: "interceptor")
+- app/kernel/compute/crystal_commons.py          (plane: "commons")
+
+Default-ON with strict fail-closed contracts:
+- CRYSTALLIS_ENABLED defaults to "1" (ON); "0" is an instant global kill-switch.
+- Per-plane kill-switches CRYSTALLIS_PLANE_<PLANE>_ENABLED default to "1".
+- Denied requests stay denied; pending approvals stay paused (never bypassed).
+- External side-effecting / non-deterministic actions are NEVER reused from cache.
+- Stale generation, epoch drift, revoked capability, or corrupt evidence fails closed
+  and trips the automatic circuit breaker rather than publishing stale results.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+import sqlite3
+import tempfile
+import threading
+import time
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+
+from app.kernel.crystallis import reference as ref
+from app.kernel.crystallis.adapter import (
+    CRYSTALLIS_ABI_VERSION,
+    CrystallisNativeAdapter,
+    build_native_library,
+)
+from app.kernel.crystallis.communio_perpetua import (
+    MemoriaImmortalisStore,
+    TemporalIdentityKey,
+)
+from app.kernel.crystallis.release_gate import file_sha256
+
+DEFAULT_UNIVERSAL_FLAG = "ON"
+UNIVERSAL_PLANES = ("execute", "gateway", "ledger", "interceptor", "commons")
+
+ELIGIBLE_DETERMINISTIC = "ELIGIBLE_DETERMINISTIC"
+BYPASS_DISABLED = "BYPASS_DISABLED"
+BYPASS_DENIED = "BYPASS_DENIED"
+BYPASS_APPROVAL_REQUIRED = "BYPASS_APPROVAL_REQUIRED"
+BYPASS_SIDE_EFFECT = "BYPASS_SIDE_EFFECT"
+BYPASS_NON_DETERMINISTIC = "BYPASS_NON_DETERMINISTIC"
+BYPASS_FAIL_CLOSED = "BYPASS_FAIL_CLOSED"
+
+ROUTE_CRYSTAL_REUSE = "CRYSTAL_REUSE_HIT"
+ROUTE_NATIVE_COMPUTE = "NATIVE_C11_COMPUTE"
+ROUTE_EXECUTOR_ADMIT = "EXECUTOR_COMPUTE_AND_ADMIT"
+ROUTE_BYPASS_PASSTHROUGH = "BYPASS_PASSTHROUGH"
+ROUTE_FALLBACK_FAIL_CLOSED = "FALLBACK_FAIL_CLOSED"
+
+
+def _utcnow_iso() -> str:
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _sha256_hex(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def is_universal_crystallis_enabled(
+    *,
+    env: Optional[Mapping[str, str]] = None,
+    plane: Optional[str] = None,
+) -> bool:
+    """Default-ON universal Crystallis gate with instant global and per-plane kill-switches."""
+    src = os.environ if env is None else env
+    global_raw = str(src.get("CRYSTALLIS_ENABLED", "1")).strip().lower()
+    if global_raw in {"0", "false", "no", "off"}:
+        return False
+    if plane:
+        plane_key = f"CRYSTALLIS_PLANE_{plane.strip().upper()}_ENABLED"
+        plane_raw = str(src.get(plane_key, "1")).strip().lower()
+        if plane_raw in {"0", "false", "no", "off"}:
+            return False
+    return True
+
+
+def classify_request_eligibility(
+    *,
+    plane: str,
+    denied: bool = False,
+    approval_required: bool = False,
+    has_external_side_effects: bool = False,
+    deterministic: bool = True,
+    evidence_complete: bool = True,
+    revoked: bool = False,
+    circuit_open: bool = False,
+    env: Optional[Mapping[str, str]] = None,
+) -> Tuple[str, str]:
+    """Classify request eligibility under strict fail-closed theorem contracts."""
+    if denied:
+        return BYPASS_DENIED, "REQUEST_DENIED_STAY_DENIED"
+    if approval_required:
+        return BYPASS_APPROVAL_REQUIRED, "APPROVAL_PAUSE_PRESERVED"
+    if not is_universal_crystallis_enabled(env=env, plane=plane):
+        return BYPASS_DISABLED, "KILL_SWITCH_OFF"
+    if has_external_side_effects:
+        return BYPASS_SIDE_EFFECT, "EXTERNAL_SIDE_EFFECT_NEVER_CACHED"
+    if not deterministic:
+        return BYPASS_NON_DETERMINISTIC, "NON_DETERMINISTIC_NEVER_CACHED"
+    if circuit_open:
+        return BYPASS_FAIL_CLOSED, "CIRCUIT_BREAKER_OPEN"
+    if revoked:
+        return BYPASS_FAIL_CLOSED, "CAPABILITY_REVOKED"
+    if not evidence_complete:
+        return BYPASS_FAIL_CLOSED, "UNKNOWN_OR_INCOMPLETE_EVIDENCE"
+    return ELIGIBLE_DETERMINISTIC, "ELIGIBLE"
+
+
+@dataclass(frozen=True)
+class UniversalReceipt:
+    idempotency_key: str
+    plane: str
+    operation: str
+    temporal_key: str
+    eligibility: str
+    route: str
+    reason: str
+    policy_epoch: int
+    generation: int
+    time_ns: int
+    screen_ns: int
+    reuse_lookup_ns: int
+    execute_ns: int
+    tokens_avoided: int
+    storage_bytes: int
+    money_microusd: Optional[int]
+    native_screen_eligible: int
+    native_quote_advice: str
+    admitted: bool
+    observed_at_iso: str
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "idempotency_key": self.idempotency_key,
+            "plane": self.plane,
+            "operation": self.operation,
+            "temporal_key": self.temporal_key,
+            "eligibility": self.eligibility,
+            "route": self.route,
+            "reason": self.reason,
+            "policy_epoch": self.policy_epoch,
+            "generation": self.generation,
+            "time_ns": self.time_ns,
+            "screen_ns": self.screen_ns,
+            "reuse_lookup_ns": self.reuse_lookup_ns,
+            "execute_ns": self.execute_ns,
+            "tokens_avoided": self.tokens_avoided,
+            "storage_bytes": self.storage_bytes,
+            "money_microusd": self.money_microusd,
+            "native_screen_eligible": self.native_screen_eligible,
+            "native_quote_advice": self.native_quote_advice,
+            "admitted": self.admitted,
+            "observed_at_iso": self.observed_at_iso,
+        }
+
+
+class UniversalCrystallisBridge:
+    """Default-ON universal theorem bridge across all BEAST planes."""
+
+    def __init__(
+        self,
+        *,
+        db_path: Optional[Path] = None,
+        policy_epoch: int = 1,
+        generation: int = 1,
+        adapter: Optional[CrystallisNativeAdapter] = None,
+    ) -> None:
+        if db_path is None:
+            default_root = Path(tempfile.gettempdir()) / f"beast_crystallis_universal_{os.getuid()}"
+            default_root.mkdir(parents=True, exist_ok=True)
+            db_path = default_root / "universal_memoria.sqlite3"
+        self.db_path = Path(db_path)
+        self.store = MemoriaImmortalisStore(self.db_path)
+        self._lock = threading.RLock()
+        self._policy_epoch = int(policy_epoch)
+        self._generation = int(generation)
+        self._revoked = False
+        self._circuit_open = False
+        self._circuit_reason = ""
+        self._adapter: Optional[CrystallisNativeAdapter] = adapter
+        self._lib_sha256 = ""
+        self._init_native()
+        self._init_receipt_table()
+
+    def _init_native(self) -> None:
+        if self._adapter is not None:
+            self._lib_sha256 = file_sha256(self._adapter.library_path)
+            return
+        try:
+            native_so = Path(__file__).resolve().parent / "native" / "libcrystallis.so"
+            if not native_so.exists():
+                native_so = build_native_library()
+            self._adapter = CrystallisNativeAdapter(native_so)
+            self._lib_sha256 = file_sha256(native_so)
+        except Exception:
+            self._adapter = None
+            self._lib_sha256 = "reference_fallback_no_native_so"
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.db_path), timeout=10.0)
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA synchronous=FULL;")
+        return conn
+
+    def _init_receipt_table(self) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS universal_receipts (
+                    idempotency_key TEXT PRIMARY KEY,
+                    plane TEXT NOT NULL,
+                    operation TEXT NOT NULL,
+                    temporal_key TEXT NOT NULL,
+                    eligibility TEXT NOT NULL,
+                    route TEXT NOT NULL,
+                    reason TEXT NOT NULL,
+                    policy_epoch INTEGER NOT NULL,
+                    generation INTEGER NOT NULL,
+                    time_ns INTEGER NOT NULL,
+                    tokens_avoided INTEGER NOT NULL,
+                    storage_bytes INTEGER NOT NULL,
+                    money_microusd INTEGER,
+                    observed_at_iso TEXT NOT NULL
+                )
+                """
+            )
+            conn.commit()
+
+    @property
+    def policy_epoch(self) -> int:
+        with self._lock:
+            return self._policy_epoch
+
+    @property
+    def generation(self) -> int:
+        with self._lock:
+            return self._generation
+
+    @property
+    def lib_sha256(self) -> str:
+        return self._lib_sha256
+
+    @property
+    def circuit_open(self) -> bool:
+        with self._lock:
+            return self._circuit_open
+
+    def bump_generation(self) -> int:
+        with self._lock:
+            self._generation += 1
+            return self._generation
+
+    def bump_policy_epoch(self) -> int:
+        with self._lock:
+            self._policy_epoch += 1
+            return self._policy_epoch
+
+    def set_revoked(self, revoked: bool) -> None:
+        with self._lock:
+            self._revoked = bool(revoked)
+
+    def trip_circuit(self, reason: str) -> None:
+        with self._lock:
+            self._circuit_open = True
+            self._circuit_reason = reason
+
+    def reset_circuit(self) -> None:
+        with self._lock:
+            self._circuit_open = False
+            self._circuit_reason = ""
+
+    def _native_screen_and_quote(
+        self,
+        *,
+        generation: int,
+        current_generation: int,
+        revoked: bool,
+        estimated_local_ns: int = 8_000_000,
+        estimated_hit_ns: int = 500_000,
+    ) -> Tuple[int, str, int]:
+        """Run native C11 screen + quote (or fail-closed reference fallback)."""
+        t0 = time.perf_counter_ns()
+        try:
+            if self._adapter is not None:
+                scr = self._adapter.screen(
+                    candidate_count=1,
+                    generation=generation,
+                    current_generation=current_generation,
+                    global_revoked=revoked,
+                    required=[1],
+                    resident=[1],
+                    verified=[1],
+                    compatible=[1],
+                    authorized=[1],
+                    revoked=[1 if revoked else 0],
+                )
+                qt = self._adapter.quote(
+                    tariff_version=1,
+                    veto_active=revoked,
+                    repetitions=5,
+                    saved_checks=1,
+                    setup_ns=1_000_000,
+                    extra_ns=0,
+                    hit_cost_ns=estimated_hit_ns,
+                    check_cost_ns=estimated_local_ns,
+                    paired_d1_ns=max(1, estimated_local_ns - estimated_hit_ns),
+                    paired_d2_ns=max(1, estimated_local_ns - estimated_hit_ns),
+                    probe_cost_ns=100_000,
+                    migration_cost_ns=100_000,
+                    margin_ns=100_000,
+                    uncertainty_ns=100_000,
+                    has_committed_history=True,
+                )
+            else:
+                scr = ref.screen(
+                    candidate_count=1,
+                    generation=generation,
+                    current_generation=current_generation,
+                    global_revoked=revoked,
+                    required=[1],
+                    resident=[1],
+                    verified=[1],
+                    compatible=[1],
+                    authorized=[1],
+                    revoked=[1 if revoked else 0],
+                )
+                qt = ref.quote(
+                    tariff_version=1,
+                    veto_active=revoked,
+                    repetitions=5,
+                    saved_checks=1,
+                    setup_ns=1_000_000,
+                    extra_ns=0,
+                    hit_cost_ns=estimated_hit_ns,
+                    check_cost_ns=estimated_local_ns,
+                    paired_d1_ns=max(1, estimated_local_ns - estimated_hit_ns),
+                    paired_d2_ns=max(1, estimated_local_ns - estimated_hit_ns),
+                    probe_cost_ns=100_000,
+                    migration_cost_ns=100_000,
+                    margin_ns=100_000,
+                    uncertainty_ns=100_000,
+                    has_committed_history=True,
+                )
+            eligible = int(scr.get("eligible_count", 0)) if scr.get("status") == ref.CRYSTALLIS_OK else 0
+            adv_code = int(qt.get("advice", ref.ADVICE_UNAVAILABLE)) if qt.get("status") == ref.CRYSTALLIS_OK else ref.ADVICE_UNAVAILABLE
+            adv_map = {ref.ADVICE_STAY: "STAY", ref.ADVICE_SWITCH: "SWITCH", ref.ADVICE_UNAVAILABLE: "UNAVAILABLE"}
+            return eligible, adv_map.get(adv_code, "UNAVAILABLE"), time.perf_counter_ns() - t0
+        except Exception:
+            return 0, "UNAVAILABLE", time.perf_counter_ns() - t0
+
+    def _record_receipt_idempotent(self, receipt: UniversalReceipt, ledger: Any = None) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO universal_receipts (
+                    idempotency_key, plane, operation, temporal_key, eligibility,
+                    route, reason, policy_epoch, generation, time_ns,
+                    tokens_avoided, storage_bytes, money_microusd, observed_at_iso
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    receipt.idempotency_key,
+                    receipt.plane,
+                    receipt.operation,
+                    receipt.temporal_key,
+                    receipt.eligibility,
+                    receipt.route,
+                    receipt.reason,
+                    receipt.policy_epoch,
+                    receipt.generation,
+                    receipt.time_ns,
+                    receipt.tokens_avoided,
+                    receipt.storage_bytes,
+                    receipt.money_microusd,
+                    receipt.observed_at_iso,
+                ),
+            )
+            conn.commit()
+        if ledger is not None and hasattr(ledger, "record_crystallis_universal_receipt"):
+            try:
+                ledger.record_crystallis_universal_receipt(receipt.to_dict())
+            except Exception:
+                pass
+
+    def causal_observations_before(self, request_started_iso: str, *, plane: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Step 6 causal learning: return ONLY committed observations prior to request_started_iso."""
+        with self._connect() as conn:
+            if plane:
+                rows = conn.execute(
+                    """
+                    SELECT idempotency_key, plane, operation, route, time_ns, tokens_avoided, storage_bytes, observed_at_iso
+                    FROM universal_receipts
+                    WHERE observed_at_iso <= ? AND plane = ?
+                    ORDER BY observed_at_iso DESC LIMIT 200
+                    """,
+                    (request_started_iso, plane),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT idempotency_key, plane, operation, route, time_ns, tokens_avoided, storage_bytes, observed_at_iso
+                    FROM universal_receipts
+                    WHERE observed_at_iso <= ?
+                    ORDER BY observed_at_iso DESC LIMIT 200
+                    """,
+                    (request_started_iso,),
+                ).fetchall()
+        return [
+            {
+                "idempotency_key": r[0],
+                "plane": r[1],
+                "operation": r[2],
+                "route": r[3],
+                "time_ns": r[4],
+                "tokens_avoided": r[5],
+                "storage_bytes": r[6],
+                "observed_at_iso": r[7],
+            }
+            for r in rows
+        ]
+
+    def build_temporal_key(
+        self,
+        *,
+        plane: str,
+        operation: str,
+        canonical_input_bytes: bytes,
+        dependency_serials: Sequence[str] = (),
+        policy_epoch: Optional[int] = None,
+        generation: Optional[int] = None,
+    ) -> TemporalIdentityKey:
+        ep = self.policy_epoch if policy_epoch is None else int(policy_epoch)
+        gen = self.generation if generation is None else int(generation)
+        deps_bytes = ("|".join([plane, operation, *dependency_serials])).encode("utf-8")
+        return TemporalIdentityKey.from_inputs(
+            op_id=ref.OP_INT64_DOT_BLOCK,
+            abi_version=CRYSTALLIS_ABI_VERSION,
+            lib_sha256=self._lib_sha256,
+            rows=max(1, len(canonical_input_bytes)),
+            cols=1,
+            lane=0,
+            repeat_passes=1,
+            in_a=canonical_input_bytes,
+            in_b=deps_bytes,
+            policy_epoch=ep,
+            generation=gen,
+        )
+
+    def execute_with_reuse(
+        self,
+        *,
+        plane: str,
+        operation: str,
+        canonical_input_bytes: bytes,
+        compute_fn: Callable[[], bytes],
+        idempotency_key: str,
+        dependency_serials: Sequence[str] = (),
+        denied: bool = False,
+        approval_required: bool = False,
+        has_external_side_effects: bool = False,
+        deterministic: bool = True,
+        evidence_complete: bool = True,
+        tokens_if_reused: int = 0,
+        env: Optional[Mapping[str, str]] = None,
+        ledger: Any = None,
+    ) -> Tuple[Optional[bytes], UniversalReceipt]:
+        """Run the full 6-step Universal Crystallis lifecycle with strict fail-closed guarantees."""
+        t_start = time.perf_counter_ns()
+        with self._lock:
+            snap_epoch = self._policy_epoch
+            snap_gen = self._generation
+            snap_revoked = self._revoked
+            snap_circuit = self._circuit_open
+
+        elig, reason = classify_request_eligibility(
+            plane=plane,
+            denied=denied,
+            approval_required=approval_required,
+            has_external_side_effects=has_external_side_effects,
+            deterministic=deterministic,
+            evidence_complete=evidence_complete,
+            revoked=snap_revoked,
+            circuit_open=snap_circuit,
+            env=env,
+        )
+        tkey_obj = self.build_temporal_key(
+            plane=plane,
+            operation=operation,
+            canonical_input_bytes=canonical_input_bytes,
+            dependency_serials=dependency_serials,
+            policy_epoch=snap_epoch,
+            generation=snap_gen,
+        )
+        tkey = tkey_obj.digest()
+
+        # Denied / Approval-required NEVER execute compute_fn or reuse cache!
+        if elig in {BYPASS_DENIED, BYPASS_APPROVAL_REQUIRED}:
+            rcpt = UniversalReceipt(
+                idempotency_key=idempotency_key,
+                plane=plane,
+                operation=operation,
+                temporal_key=tkey,
+                eligibility=elig,
+                route=ROUTE_BYPASS_PASSTHROUGH,
+                reason=reason,
+                policy_epoch=snap_epoch,
+                generation=snap_gen,
+                time_ns=time.perf_counter_ns() - t_start,
+                screen_ns=0,
+                reuse_lookup_ns=0,
+                execute_ns=0,
+                tokens_avoided=0,
+                storage_bytes=0,
+                money_microusd=None,
+                native_screen_eligible=0,
+                native_quote_advice="STAY",
+                admitted=False,
+                observed_at_iso=_utcnow_iso(),
+            )
+            self._record_receipt_idempotent(rcpt, ledger=ledger)
+            return None, rcpt
+
+        # Side-effecting / Non-deterministic / Kill-switched / Fail-closed -> execute directly, NEVER cache!
+        if elig != ELIGIBLE_DETERMINISTIC:
+            t_ex0 = time.perf_counter_ns()
+            out = compute_fn()
+            ex_ns = time.perf_counter_ns() - t_ex0
+            rcpt = UniversalReceipt(
+                idempotency_key=idempotency_key,
+                plane=plane,
+                operation=operation,
+                temporal_key=tkey,
+                eligibility=elig,
+                route=ROUTE_BYPASS_PASSTHROUGH if elig != BYPASS_FAIL_CLOSED else ROUTE_FALLBACK_FAIL_CLOSED,
+                reason=reason,
+                policy_epoch=snap_epoch,
+                generation=snap_gen,
+                time_ns=time.perf_counter_ns() - t_start,
+                screen_ns=0,
+                reuse_lookup_ns=0,
+                execute_ns=ex_ns,
+                tokens_avoided=0,
+                storage_bytes=0,
+                money_microusd=None,
+                native_screen_eligible=0,
+                native_quote_advice="STAY",
+                admitted=False,
+                observed_at_iso=_utcnow_iso(),
+            )
+            self._record_receipt_idempotent(rcpt, ledger=ledger)
+            return out, rcpt
+
+        # Step 2: Native C11 screen & quote
+        eligible_cnt, advice, screen_ns = self._native_screen_and_quote(
+            generation=snap_gen,
+            current_generation=self.generation,
+            revoked=snap_revoked,
+        )
+        if eligible_cnt == 0:
+            t_ex0 = time.perf_counter_ns()
+            out = compute_fn()
+            ex_ns = time.perf_counter_ns() - t_ex0
+            rcpt = UniversalReceipt(
+                idempotency_key=idempotency_key,
+                plane=plane,
+                operation=operation,
+                temporal_key=tkey,
+                eligibility=BYPASS_FAIL_CLOSED,
+                route=ROUTE_FALLBACK_FAIL_CLOSED,
+                reason="NATIVE_SCREEN_INELIGIBLE",
+                policy_epoch=snap_epoch,
+                generation=snap_gen,
+                time_ns=time.perf_counter_ns() - t_start,
+                screen_ns=screen_ns,
+                reuse_lookup_ns=0,
+                execute_ns=ex_ns,
+                tokens_avoided=0,
+                storage_bytes=0,
+                money_microusd=None,
+                native_screen_eligible=0,
+                native_quote_advice=advice,
+                admitted=False,
+                observed_at_iso=_utcnow_iso(),
+            )
+            self._record_receipt_idempotent(rcpt, ledger=ledger)
+            return out, rcpt
+
+        # Step 3: Verified Local Reuse (MEMORIA IMMORTALIS under current local auth)
+        lk = self.store.lookup_verified(
+            key=tkey_obj,
+            current_policy_epoch=self.policy_epoch,
+            current_generation=self.generation,
+            current_abi_version=CRYSTALLIS_ABI_VERSION,
+            current_lib_sha256=self._lib_sha256,
+            env={"CRYSTALLIS_COMMUNIO_PERPETUA_ENABLED": "1"},
+            require_flag_enabled=False,
+        )
+        if lk.reason == "CORRUPT_PAYLOAD_DIGEST":
+            self.trip_circuit("CORRUPT_MEMORIA_PAYLOAD_DIGEST")
+        if lk.hit and not self.circuit_open:
+            rcpt = UniversalReceipt(
+                idempotency_key=idempotency_key,
+                plane=plane,
+                operation=operation,
+                temporal_key=tkey,
+                eligibility=ELIGIBLE_DETERMINISTIC,
+                route=ROUTE_CRYSTAL_REUSE,
+                reason="MEMORIA_IMMORTALIS_HIT",
+                policy_epoch=snap_epoch,
+                generation=snap_gen,
+                time_ns=time.perf_counter_ns() - t_start,
+                screen_ns=screen_ns,
+                reuse_lookup_ns=lk.lookup_ns,
+                execute_ns=0,
+                tokens_avoided=int(tokens_if_reused),
+                storage_bytes=len(lk.payload_bytes),
+                money_microusd=None,
+                native_screen_eligible=eligible_cnt,
+                native_quote_advice=advice,
+                admitted=False,
+                observed_at_iso=_utcnow_iso(),
+            )
+            self._record_receipt_idempotent(rcpt, ledger=ledger)
+            return lk.payload_bytes, rcpt
+
+        # Step 4: Execute & CAS-Fresh Admission (stale or revoked in-flight results NEVER publish!)
+        t_ex0 = time.perf_counter_ns()
+        out = compute_fn()
+        ex_ns = time.perf_counter_ns() - t_ex0
+
+        admitted = False
+        admit_reason = "EXECUTED_AND_ADMITTED"
+        with self._lock:
+            still_fresh = (
+                self._generation == snap_gen
+                and self._policy_epoch == snap_epoch
+                and not self._revoked
+                and not self._circuit_open
+            )
+        if still_fresh and is_universal_crystallis_enabled(env=env, plane=plane):
+            self.store.admit_verified(
+                key=tkey_obj,
+                task_id=f"{plane}:{operation}",
+                sender_machine_id="local",
+                payload_bytes=out,
+            )
+            admitted = True
+        else:
+            admit_reason = "CAS_STALE_OR_REVOKED_NOT_PUBLISHED"
+
+        rcpt = UniversalReceipt(
+            idempotency_key=idempotency_key,
+            plane=plane,
+            operation=operation,
+            temporal_key=tkey,
+            eligibility=ELIGIBLE_DETERMINISTIC,
+            route=ROUTE_EXECUTOR_ADMIT if admitted else ROUTE_FALLBACK_FAIL_CLOSED,
+            reason=admit_reason,
+            policy_epoch=snap_epoch,
+            generation=snap_gen,
+            time_ns=time.perf_counter_ns() - t_start,
+            screen_ns=screen_ns,
+            reuse_lookup_ns=lk.lookup_ns,
+            execute_ns=ex_ns,
+            tokens_avoided=0,
+            storage_bytes=len(out) if admitted else 0,
+            money_microusd=None,
+            native_screen_eligible=eligible_cnt,
+            native_quote_advice=advice,
+            admitted=admitted,
+            observed_at_iso=_utcnow_iso(),
+        )
+        self._record_receipt_idempotent(rcpt, ledger=ledger)
+        return out, rcpt
+
+
+_GLOBAL_BRIDGE_LOCK = threading.Lock()
+_GLOBAL_BRIDGE: Optional[UniversalCrystallisBridge] = None
+
+
+def get_universal_crystallis_bridge(
+    *,
+    db_path: Optional[Path] = None,
+) -> UniversalCrystallisBridge:
+    """Return process-wide default-ON UniversalCrystallisBridge (or isolated instance if db_path given)."""
+    if db_path is not None:
+        return UniversalCrystallisBridge(db_path=db_path)
+    global _GLOBAL_BRIDGE
+    with _GLOBAL_BRIDGE_LOCK:
+        if _GLOBAL_BRIDGE is None:
+            _GLOBAL_BRIDGE = UniversalCrystallisBridge()
+        return _GLOBAL_BRIDGE

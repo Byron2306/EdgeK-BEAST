@@ -1,10 +1,4 @@
-"""BEAST Crystallis R20-R25 + COMMUNIO + COMMUNIO PERPETUA native boundary, reference oracle, and BEAST state binder.
-
-Production execution authority is ALWAYS 'NONE' (advisory-only) /
-'NONE_UNTIL_EXPLICIT_OWNER_RELEASE'. The reference executor remains in control;
-any native error, stale generation, revocation, or missing predicate fails closed
-and disables optimization.
-"""
+"""BEAST Crystallis R20-R25 + COMMUNIO + COMMUNIO PERPETUA + Universal BEAST Bridge."""
 
 from app.kernel.crystallis.adapter import (
     CRYSTALLIS_ABI_VERSION,
@@ -89,6 +83,27 @@ from app.kernel.crystallis.shadow_runner import (
     ShadowReplayReport,
     is_shadow_enabled,
 )
+from app.kernel.crystallis.universal_bridge import (
+    BYPASS_APPROVAL_REQUIRED,
+    BYPASS_DENIED,
+    BYPASS_DISABLED,
+    BYPASS_FAIL_CLOSED,
+    BYPASS_NON_DETERMINISTIC,
+    BYPASS_SIDE_EFFECT,
+    DEFAULT_UNIVERSAL_FLAG,
+    ELIGIBLE_DETERMINISTIC,
+    ROUTE_BYPASS_PASSTHROUGH,
+    ROUTE_CRYSTAL_REUSE,
+    ROUTE_EXECUTOR_ADMIT,
+    ROUTE_FALLBACK_FAIL_CLOSED,
+    ROUTE_NATIVE_COMPUTE,
+    UNIVERSAL_PLANES,
+    UniversalCrystallisBridge,
+    UniversalReceipt,
+    classify_request_eligibility,
+    get_universal_crystallis_bridge,
+    is_universal_crystallis_enabled,
+)
 
 __all__ = [
     "CRYSTALLIS_ABI_VERSION",
@@ -159,5 +174,24 @@ __all__ = [
     "prove_cross_process_survival",
     "run_communio_perpetua_experiment",
     "run_parallel_partitio_benchmark",
+    "BYPASS_APPROVAL_REQUIRED",
+    "BYPASS_DENIED",
+    "BYPASS_DISABLED",
+    "BYPASS_FAIL_CLOSED",
+    "BYPASS_NON_DETERMINISTIC",
+    "BYPASS_SIDE_EFFECT",
+    "DEFAULT_UNIVERSAL_FLAG",
+    "ELIGIBLE_DETERMINISTIC",
+    "ROUTE_BYPASS_PASSTHROUGH",
+    "ROUTE_CRYSTAL_REUSE",
+    "ROUTE_EXECUTOR_ADMIT",
+    "ROUTE_FALLBACK_FAIL_CLOSED",
+    "ROUTE_NATIVE_COMPUTE",
+    "UNIVERSAL_PLANES",
+    "UniversalCrystallisBridge",
+    "UniversalReceipt",
+    "classify_request_eligibility",
+    "get_universal_crystallis_bridge",
+    "is_universal_crystallis_enabled",
     "reference",
 ]

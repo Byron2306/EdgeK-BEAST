@@ -158,6 +158,46 @@ class CrystalReuseGateway:
         else:
             self.semantic_verifier = semantic_verifier
 
+    def get_crystallis_bridge(self):
+        from app.kernel.crystallis.universal_bridge import get_universal_crystallis_bridge
+        if getattr(self, "crystallis_bridge", None) is None:
+            self.crystallis_bridge = get_universal_crystallis_bridge()
+        return self.crystallis_bridge
+
+    def crystallis_execute_deterministic(
+        self,
+        *,
+        operation: str,
+        canonical_input_bytes: bytes,
+        compute_fn,
+        idempotency_key: str,
+        dependency_serials=(),
+        denied: bool = False,
+        approval_required: bool = False,
+        has_external_side_effects: bool = False,
+        deterministic: bool = True,
+        tokens_if_reused: int = 0,
+        env=None,
+        ledger=None,
+    ):
+        """Default-ON Universal Crystallis theorem gate for gateway deterministic execution/reuse."""
+        bridge = self.get_crystallis_bridge()
+        return bridge.execute_with_reuse(
+            plane="gateway",
+            operation=operation,
+            canonical_input_bytes=canonical_input_bytes,
+            compute_fn=compute_fn,
+            idempotency_key=idempotency_key,
+            dependency_serials=dependency_serials,
+            denied=denied,
+            approval_required=approval_required,
+            has_external_side_effects=has_external_side_effects,
+            deterministic=deterministic,
+            tokens_if_reused=tokens_if_reused,
+            env=env,
+            ledger=ledger,
+        )
+
     def decide(self, request: CrystalReuseRequest, *, seal_decision: bool = True) -> CrystalReuseDecision:
         started = time.perf_counter()
         replay = self.storage.runtime_lookup_replay(
