@@ -488,7 +488,7 @@ with tempfile.TemporaryDirectory(prefix="crystallis_univ_bench_") as tmp:
     from app.kernel.crystallis.host_obligations import run_key_soundness_metamorphic_gate
     gap1_gate = run_key_soundness_metamorphic_gate()
     chain_ok, chain_reason, chain_len = bridge.event_chain.verify_chain_and_records()
-    prov_ok, prov_reason, prov_info = bridge.provenance.verify_empirical_epsilon_bound(epsilon_bound_ppm=0.0)
+    prov_ok, prov_reason, prov_info = bridge.provenance.verify_empirical_epsilon_bound(require_certified=True)
     host_seal, seal_ok, seal_reason = bridge.capture_host_state_seal(verify_disk_binary=True)
     assert gap1_gate["passed"] and chain_ok and prov_ok and seal_ok
     host_proof_obligations = {

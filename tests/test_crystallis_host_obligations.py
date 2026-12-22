@@ -194,20 +194,26 @@ def test_gap2_host_state_seal_6plane_bitmask_and_on_disk_so_drift(tmp_path: Path
 
 
 def test_gap3_provenance_chain_tamper_and_epsilon_breach_block_reuse_and_theorem_f(tmp_path: Path) -> None:
-    # Case A: Provenance chain tamper detected & blocks Theorem F certification + reuse
+    # Case A: Insufficient calibrated samples (< 5) -> theorem_f_certified MUST be False!
     db_p = tmp_path / "prov_tamper.sqlite3"
     bp = UniversalCrystallisBridge(db_path=db_p)
     bp.execute_with_reuse(
         plane="gateway", operation="prov_op", canonical_input_bytes=b"p-in",
         compute_fn=lambda: b"p-out", idempotency_key="prov-1",
     )
-    ok_pre, _, info_pre = bp.provenance.verify_empirical_epsilon_bound(epsilon_bound_ppm=0.0)
-    assert ok_pre is True and info_pre["theorem_f_certified"] is True
+    ok_insuf, reason_insuf, info_insuf = bp.provenance.verify_empirical_epsilon_bound(require_certified=True)
+    assert ok_insuf is False and reason_insuf == "INSUFFICIENT_CALIBRATED_FORECAST_SAMPLES"
+    assert info_insuf["theorem_f_certified"] is False
+
+    # Case B: Tampering with a chained provenance row -> detected, blocks Theorem F + trips circuit breaker
     with sqlite3.connect(str(db_p)) as conn:
-        conn.execute("UPDATE crystallis_provenance_chain SET elapsed_ns = 1 WHERE seq = 1")
+        conn.execute("UPDATE crystallis_provenance_chain SET actual_cost_ns = 1 WHERE seq = 1")
         conn.commit()
-    ok_post, reason_post, info_post = bp.provenance.verify_empirical_epsilon_bound(epsilon_bound_ppm=0.0)
-    assert ok_post is False and "PROVENANCE_TAMPER_DETECTED" in reason_post
+    ok_post, reason_post, info_post = bp.provenance.verify_empirical_epsilon_bound()
+    assert ok_post is False and (
+        "PROVENANCE_RESIDUAL_ARITHMETIC_MISMATCH" in reason_post
+        or "PROVENANCE_TAMPER_DETECTED" in reason_post
+    )
     assert info_post["theorem_f_certified"] is False
     _, r_after = bp.execute_with_reuse(
         plane="gateway", operation="prov_op", canonical_input_bytes=b"p-in",
@@ -216,26 +222,72 @@ def test_gap3_provenance_chain_tamper_and_epsilon_breach_block_reuse_and_theorem
     assert r_after.route != ROUTE_CRYSTAL_REUSE
     assert bp.circuit_open is True
 
-    # Case B: Empirical epsilon breach disables reuse and blocks Theorem F certification
+    # Case C: Real forecast-error breach (|C_hat - C| / C > epsilon_bound) disables reuse & blocks Theorem F
     db_e = tmp_path / "eps_breach.sqlite3"
     be = UniversalCrystallisBridge(db_path=db_e)
+    be._epsilon_bound_ppm = 100_000.0  # 10% bound
     be.execute_with_reuse(
         plane="gateway", operation="eps_op", canonical_input_bytes=b"e-in",
         compute_fn=lambda: b"e-out", idempotency_key="eps-1",
     )
-    be.provenance.record_run(
-        lib_sha256=be.lib_sha256, plane="gateway", operation="eps_op",
-        key_sha256="k", output_sha256="o", elapsed_ns=100, residual_error_ppm=25.0,
-    )
-    ok_eps, reason_eps, info_eps = be.provenance.verify_empirical_epsilon_bound(epsilon_bound_ppm=0.0)
+    # Record 6 calibrated runs with a real 100% forecast miss (C_hat=2_000_000 vs C=1_000_000 -> 1,000,000 ppm!)
+    for idx in range(6):
+        fc = be.provenance.commit_forecast(
+            plane="gateway", operation="eps_op", route_kind="warm_reuse",
+            key_sha256="k", forecast_cost_ns=2_000_000, is_cold_prior=False,
+        )
+        be.provenance.record_run(
+            commitment=fc, lib_sha256=be.lib_sha256, output_sha256="o", actual_cost_ns=1_000_000,
+        )
+    ok_eps, reason_eps, info_eps = be.provenance.verify_empirical_epsilon_bound(epsilon_bound_ppm=100_000.0)
     assert ok_eps is False and "EMPIRICAL_EPSILON_BREACH" in reason_eps
     assert info_eps["theorem_f_certified"] is False
+    assert info_eps["median_residual_ppm"] == 1_000_000.0
     _, r_eps = be.execute_with_reuse(
         plane="gateway", operation="eps_op", canonical_input_bytes=b"e-in",
         compute_fn=lambda: b"e-out", idempotency_key="eps-2",
     )
     assert r_eps.route != ROUTE_CRYSTAL_REUSE
     assert be.circuit_open is True
+
+
+def test_gap3_pre_execution_forecast_commitment_and_real_nonzero_residuals(tmp_path: Path) -> None:
+    # 1. Verify ZERO hardcoded residual_error_ppm=0.0 calls exist in universal_bridge.py!
+    ub_src = (Path(__file__).resolve().parents[1] / "app/kernel/crystallis/universal_bridge.py").read_text(encoding="utf-8")
+    assert "residual_error_ppm=0.0" not in ub_src
+
+    # 2. Run real warm hits & verify pre-execution commitment timestamps, causal order, and real non-zero residuals!
+    db_r = tmp_path / "real_residuals.sqlite3"
+    br = UniversalCrystallisBridge(db_path=db_r)
+    for i in range(12):
+        br.execute_with_reuse(
+            plane="gateway",
+            operation="real_res_op",
+            canonical_input_bytes=b"real-in",
+            compute_fn=lambda: b"real-out",
+            idempotency_key=f"real-{i}",
+        )
+    chain_ok, chain_reason, count = br.provenance.verify_provenance_chain()
+    assert chain_ok is True and chain_reason == "PROVENANCE_CHAIN_VERIFIED" and count == 12
+
+    with sqlite3.connect(str(db_r)) as conn:
+        rows = conn.execute(
+            "SELECT committed_monotonic_ns, post_monotonic_ns, forecast_cost_ns, actual_cost_ns, abs_residual_ns, residual_error_ppm, forecast_commitment_sha256 FROM crystallis_provenance_chain"
+        ).fetchall()
+    assert len(rows) == 12
+    for c_mono, p_mono, fc_ns, act_ns, abs_ns, rppm, csha in rows:
+        assert p_mono >= c_mono
+        assert fc_ns > 0 and act_ns > 0
+        assert abs_ns == abs(fc_ns - act_ns)
+        assert abs(rppm - (1_000_000.0 * abs_ns / act_ns)) < 1e-2
+        assert len(csha) == 64
+
+    _, _, summary = br.provenance.verify_empirical_epsilon_bound(epsilon_bound_ppm=2_000_000.0)
+    assert summary["calibrated_entries"] >= 10
+    assert summary["cold_prior_entries"] >= 1
+    assert summary["median_residual_ppm"] > 0.0
+    assert summary["p95_residual_ppm"] > 0.0
+    assert summary["median_abs_residual_ns"] > 0
 
 
 def test_gap3_exact_integer_guard_rejects_floats_and_tags_ieee754_no_reassoc(tmp_path: Path) -> None:

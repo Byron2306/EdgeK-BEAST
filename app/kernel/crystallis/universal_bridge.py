@@ -273,7 +273,8 @@ class UniversalCrystallisBridge:
         self._shared_wal_conn.execute("PRAGMA synchronous=NORMAL;")
         self.event_chain = TamperEvidentEventChain(self.db_path, shared_conn=self._shared_wal_conn, shared_lock=self._shared_wal_lock)
         self.provenance = EmpiricalProvenanceLedger(self.db_path, shared_conn=self._shared_wal_conn, shared_lock=self._shared_wal_lock)
-        self._epsilon_bound_ppm: float = 0.0
+        self._epsilon_bound_ppm: float = EmpiricalProvenanceLedger.DEFAULT_EPSILON_BOUND_PPM
+        self._cost_history: Dict[Tuple[str, str, str], List[int]] = {}
         self._lib_so_path: Optional[Path] = None
         self._disk_sha_cache: Optional[Tuple[int, int, str]] = None
         self._adapter: Optional[CrystallisNativeAdapter] = adapter
@@ -376,6 +377,32 @@ class UniversalCrystallisBridge:
         with self._lock:
             self._circuit_open = False
             self._circuit_reason = ""
+
+    def _forecast_cost_ns(
+        self,
+        *,
+        plane: str,
+        operation: str,
+        route_kind: str,
+        fallback_prior_ns: int,
+    ) -> Tuple[int, bool]:
+        """Strictly causal pre-execution cost forecast from prior completed observations only."""
+        k = (str(plane), str(operation), str(route_kind))
+        with self._lock:
+            hist = list(self._cost_history.get(k, ()))
+        if not hist:
+            return max(1, int(fallback_prior_ns)), True
+        s = sorted(hist)
+        return max(1, int(s[len(s) // 2])), False
+
+    def _update_cost_history(self, *, plane: str, operation: str, route_kind: str, actual_cost_ns: int) -> None:
+        """Update online forecaster ONLY AFTER recording the forecast residual (no lookahead!)."""
+        k = (str(plane), str(operation), str(route_kind))
+        with self._lock:
+            hist = self._cost_history.setdefault(k, [])
+            hist.append(max(1, int(actual_cost_ns)))
+            if len(hist) > 16:
+                del hist[:-16]
 
     def _current_on_disk_lib_sha256(self) -> str:
         if self._lib_so_path is None or not self._lib_so_path.exists():
@@ -827,7 +854,19 @@ class UniversalCrystallisBridge:
             self._record_receipt_idempotent(rcpt, ledger=ledger)
             return out, rcpt
 
-        # Step 3: Verified Local Reuse (MEMORIA IMMORTALIS under current local auth)
+        # Step 3: Commit pre-execution warm-reuse forecast BEFORE lookup, then measure actual cost AFTER
+        warm_fc_ns, warm_is_cold = self._forecast_cost_ns(
+            plane=plane, operation=operation, route_kind="warm_reuse", fallback_prior_ns=500_000
+        )
+        warm_commit = self.provenance.commit_forecast(
+            plane=plane,
+            operation=operation,
+            route_kind="warm_reuse",
+            key_sha256=tkey,
+            forecast_cost_ns=warm_fc_ns,
+            is_cold_prior=warm_is_cold,
+        )
+        t_warm0 = time.perf_counter_ns()
         lk = self.store.lookup_verified(
             key=tkey_obj,
             current_policy_epoch=self.policy_epoch,
@@ -837,6 +876,7 @@ class UniversalCrystallisBridge:
             env={"CRYSTALLIS_COMMUNIO_PERPETUA_ENABLED": "1"},
             require_flag_enabled=False,
         )
+        warm_actual_ns = max(1, time.perf_counter_ns() - t_warm0)
         if lk.reason == "CORRUPT_PAYLOAD_DIGEST":
             self.trip_circuit("CORRUPT_MEMORIA_PAYLOAD_DIGEST")
         host_ok, host_reason, host_seal_sha = (True, "OK", "")
@@ -845,15 +885,14 @@ class UniversalCrystallisBridge:
                 env=env, temporal_key=tkey, transfer_witness=transfer_witness
             )
         if lk.hit and host_ok and not self.circuit_open:
-            elapsed_ns = time.perf_counter_ns() - t_start
             self.provenance.record_run(
+                commitment=warm_commit,
                 lib_sha256=self._lib_sha256,
-                plane=plane,
-                operation=operation,
-                key_sha256=tkey,
                 output_sha256=_sha256_hex(lk.payload_bytes),
-                elapsed_ns=elapsed_ns,
-                residual_error_ppm=0.0,
+                actual_cost_ns=warm_actual_ns,
+            )
+            self._update_cost_history(
+                plane=plane, operation=operation, route_kind="warm_reuse", actual_cost_ns=warm_actual_ns
             )
             rcpt = UniversalReceipt(
                 idempotency_key=idempotency_key,
@@ -881,10 +920,21 @@ class UniversalCrystallisBridge:
             self._record_receipt_idempotent(rcpt, ledger=ledger)
             return lk.payload_bytes, rcpt
 
-        # Step 4: Execute & CAS-Fresh Admission (stale or revoked in-flight results NEVER publish!)
+        # Step 4: Commit pre-execution cold-compute forecast BEFORE compute_fn, then measure actual AFTER
+        cold_fc_ns, cold_is_prior = self._forecast_cost_ns(
+            plane=plane, operation=operation, route_kind="cold_compute", fallback_prior_ns=5_000_000
+        )
+        cold_commit = self.provenance.commit_forecast(
+            plane=plane,
+            operation=operation,
+            route_kind="cold_compute",
+            key_sha256=tkey,
+            forecast_cost_ns=cold_fc_ns,
+            is_cold_prior=cold_is_prior,
+        )
         t_ex0 = time.perf_counter_ns()
         out = compute_fn()
-        ex_ns = time.perf_counter_ns() - t_ex0
+        ex_ns = max(1, time.perf_counter_ns() - t_ex0)
 
         admitted = False
         admit_reason = "EXECUTED_AND_ADMITTED"
@@ -918,13 +968,13 @@ class UniversalCrystallisBridge:
                 host_state_sha256=seal_admit.seal_sha256,
             )
             self.provenance.record_run(
+                commitment=cold_commit,
                 lib_sha256=self._lib_sha256,
-                plane=plane,
-                operation=operation,
-                key_sha256=tkey,
                 output_sha256=_sha256_hex(out),
-                elapsed_ns=ex_ns,
-                residual_error_ppm=0.0,
+                actual_cost_ns=ex_ns,
+            )
+            self._update_cost_history(
+                plane=plane, operation=operation, route_kind="cold_compute", actual_cost_ns=ex_ns
             )
             admitted = True
         elif not seal_admit_ok:
@@ -1062,6 +1112,18 @@ class UniversalCrystallisBridge:
         if eligible_cnt == 0:
             return None, None
 
+        warm_fc_ns, warm_is_cold = self._forecast_cost_ns(
+            plane=plane, operation=operation, route_kind="warm_reuse", fallback_prior_ns=500_000
+        )
+        warm_commit = self.provenance.commit_forecast(
+            plane=plane,
+            operation=operation,
+            route_kind="warm_reuse",
+            key_sha256=tkey,
+            forecast_cost_ns=warm_fc_ns,
+            is_cold_prior=warm_is_cold,
+        )
+        t_warm0 = time.perf_counter_ns()
         lk = self.store.lookup_verified(
             key=tkey_obj,
             current_policy_epoch=self.policy_epoch,
@@ -1071,6 +1133,7 @@ class UniversalCrystallisBridge:
             env={"CRYSTALLIS_COMMUNIO_PERPETUA_ENABLED": "1"},
             require_flag_enabled=False,
         )
+        warm_actual_ns = max(1, time.perf_counter_ns() - t_warm0)
         if lk.reason == "CORRUPT_PAYLOAD_DIGEST":
             self.trip_circuit("CORRUPT_MEMORIA_PAYLOAD_DIGEST")
             return None, None
@@ -1080,15 +1143,14 @@ class UniversalCrystallisBridge:
             )
             if not host_ok:
                 return None, None
-            elapsed_ns = time.perf_counter_ns() - t_start
             self.provenance.record_run(
+                commitment=warm_commit,
                 lib_sha256=self._lib_sha256,
-                plane=plane,
-                operation=operation,
-                key_sha256=tkey,
                 output_sha256=_sha256_hex(lk.payload_bytes),
-                elapsed_ns=elapsed_ns,
-                residual_error_ppm=0.0,
+                actual_cost_ns=warm_actual_ns,
+            )
+            self._update_cost_history(
+                plane=plane, operation=operation, route_kind="warm_reuse", actual_cost_ns=warm_actual_ns
             )
             rcpt = UniversalReceipt(
                 idempotency_key=idempotency_key,
