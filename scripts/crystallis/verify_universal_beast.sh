@@ -181,6 +181,158 @@ with tempfile.TemporaryDirectory(prefix="crystallis_univ_bench_") as tmp:
         idx = min(len(s) - 1, int(round(p * (len(s) - 1))))
         return s[idx]
 
+    # 3b. Paired IDENTITAS PRAECALCULATA vs RAW NATIVE C11 (libcrystallis.so OP_INT64_DOT_BLOCK)
+    from app.kernel.crystallis.adapter import CrystallisNativeAdapter, build_native_library
+    native_adapter = CrystallisNativeAdapter(build_native_library())
+    c11_rows, c11_cols = 8192, 64
+    c11_a = struct.pack(f"<{c11_rows * c11_cols}q", *[((i * 17 + 42) % 13) - 6 for i in range(c11_rows * c11_cols)])
+    c11_b = struct.pack(f"<{c11_cols}q", *[((i * 31 + 99) % 13) - 6 for i in range(c11_cols)])
+    c11_payload = c11_a + c11_b
+    c11_sha = hashlib.sha256(c11_payload).hexdigest()
+
+    def run_raw_c11() -> bytes:
+        res = native_adapter.evaluate(
+            op_id=ref.OP_INT64_DOT_BLOCK,
+            rows=c11_rows,
+            cols=c11_cols,
+            in_a=c11_a,
+            in_b=c11_b,
+        )
+        assert res["status"] == 0, f"native status={res}"
+        return bytes(res["out_bytes"])
+
+    c11_expected = run_raw_c11()
+    c11_bridge = UniversalCrystallisBridge(db_path=tmp_p / "praec_c11.sqlite3")
+    c11_gw = CrystalReuseGateway()
+    c11_gw.crystallis_bridge = c11_bridge
+
+    c11_raw_samples = []
+    c11_praec_warm_samples = []
+    c11_raw_hash_warm_samples = []
+    c11_mismatches = 0
+
+    c11_key = c11_bridge.build_temporal_key(
+        plane="gateway",
+        operation="c11_dot_512x128x8",
+        dependency_serials=("v1",),
+        precomputed_input_sha256=c11_sha,
+        input_length_hint=len(c11_payload),
+    )
+    out0, r0 = c11_gw.crystallis_execute_deterministic(
+        operation="c11_dot_512x128x8",
+        canonical_input_bytes=c11_payload,
+        compute_fn=run_raw_c11,
+        idempotency_key="c11-praec-admit",
+        dependency_serials=("v1",),
+        precomputed_identity_key=c11_key,
+    )
+    assert out0 == c11_expected and r0.admitted is True
+
+    # Also admit raw-hash key for direct comparison (re-hashing 1 MiB payload on every hit)
+    out0_rh, _ = c11_gw.crystallis_execute_deterministic(
+        operation="c11_dot_512x128x8_rawhash",
+        canonical_input_bytes=c11_payload,
+        compute_fn=run_raw_c11,
+        idempotency_key="c11-rawhash-admit",
+        dependency_serials=("v1",),
+    )
+    assert out0_rh == c11_expected
+
+    for i in range(15):
+        t0 = time.perf_counter_ns()
+        o_nat = run_raw_c11()
+        c11_raw_samples.append(time.perf_counter_ns() - t0)
+        if o_nat != c11_expected:
+            c11_mismatches += 1
+
+        t1 = time.perf_counter_ns()
+        o_pr, r_pr = c11_gw.crystallis_execute_deterministic(
+            operation="c11_dot_512x128x8",
+            canonical_input_bytes=b"",
+            compute_fn=run_raw_c11,
+            idempotency_key=f"c11-praec-warm-{i}",
+            dependency_serials=("v1",),
+            precomputed_identity_key=c11_key,
+        )
+        c11_praec_warm_samples.append(time.perf_counter_ns() - t1)
+        if o_pr != c11_expected or r_pr.route != ROUTE_CRYSTAL_REUSE:
+            c11_mismatches += 1
+
+        t2 = time.perf_counter_ns()
+        o_rh, r_rh = c11_gw.crystallis_execute_deterministic(
+            operation="c11_dot_512x128x8_rawhash",
+            canonical_input_bytes=c11_payload,
+            compute_fn=run_raw_c11,
+            idempotency_key=f"c11-rawhash-warm-{i}",
+            dependency_serials=("v1",),
+        )
+        c11_raw_hash_warm_samples.append(time.perf_counter_ns() - t2)
+        if o_rh != c11_expected or r_rh.route != ROUTE_CRYSTAL_REUSE:
+            c11_mismatches += 1
+
+    c11_curve = []
+    c11_n_min = None
+    for N in (1, 2, 3, 5, 10, 20):
+        c11_diffs = []
+        c11_base_ns = []
+        c11_cand_ns = []
+        for rep in range(5):
+            c11_bridge.bump_generation()
+            rep_key = c11_bridge.build_temporal_key(
+                plane="gateway",
+                operation=f"c11_curve_{N}_{rep}",
+                dependency_serials=("v1",),
+                precomputed_input_sha256=c11_sha,
+                input_length_hint=len(c11_payload),
+            )
+            tb0 = time.perf_counter_ns()
+            for _ in range(N):
+                o = run_raw_c11()
+                if o != c11_expected:
+                    c11_mismatches += 1
+            b_ns = time.perf_counter_ns() - tb0
+
+            tc0 = time.perf_counter_ns()
+            for step in range(N):
+                o, _ = c11_gw.crystallis_execute_deterministic(
+                    operation=f"c11_curve_{N}_{rep}",
+                    canonical_input_bytes=c11_payload if step == 0 else b"",
+                    compute_fn=run_raw_c11,
+                    idempotency_key=f"c11-curve-{N}-{rep}-{step}",
+                    dependency_serials=("v1",),
+                    precomputed_identity_key=rep_key,
+                )
+                if o != c11_expected:
+                    c11_mismatches += 1
+            c_ns = time.perf_counter_ns() - tc0
+            c11_base_ns.append(b_ns)
+            c11_cand_ns.append(c_ns)
+            c11_diffs.append(float(b_ns - c_ns))
+        m_c = sum(c11_diffs) / len(c11_diffs)
+        v_c = sum((x - m_c) ** 2 for x in c11_diffs) / (len(c11_diffs) - 1)
+        lcb = m_c - 2.776 * math.sqrt(v_c / len(c11_diffs))
+        wins = lcb > 0.0
+        if wins and c11_n_min is None:
+            c11_n_min = N
+        c11_curve.append({
+            "N": N,
+            "raw_native_c11_median_ns": sorted(c11_base_ns)[len(c11_base_ns) // 2],
+            "praecalculata_wired_median_ns": sorted(c11_cand_ns)[len(c11_cand_ns) // 2],
+            "net_saving_median_ns": int(sorted(c11_diffs)[len(c11_diffs) // 2]),
+            "net_saving_lcb95_ns": round(lcb, 1),
+            "wins_95lcb": wins,
+        })
+
+    identitas_praecalculata_vs_native_c11 = {
+        "workload": "OP_INT64_DOT_BLOCK 8192x64 (4 MiB payload) via libcrystallis.so",
+        "mismatches": c11_mismatches,
+        "raw_native_c11_median_ns": sorted(c11_raw_samples)[len(c11_raw_samples) // 2],
+        "warm_reuse_raw_hash_median_ns": sorted(c11_raw_hash_warm_samples)[len(c11_raw_hash_warm_samples) // 2],
+        "warm_reuse_praecalculata_median_ns": sorted(c11_praec_warm_samples)[len(c11_praec_warm_samples) // 2],
+        "empirical_n_min_95lcb_vs_native_c11": c11_n_min,
+        "paired_crossover_curve_vs_native_c11": c11_curve,
+    }
+
     dossier = {
         "schema_version": "crystallis_universal_beast_dossier_v1",
         "generated_at_utc": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
@@ -202,6 +354,7 @@ with tempfile.TemporaryDirectory(prefix="crystallis_univ_bench_") as tmp:
         "cross_process_survival": restart_proof,
         "empirical_n_min_95lcb": emp_n_min,
         "paired_crossover_curve": curve,
+        "identitas_praecalculata_vs_native_c11": identitas_praecalculata_vs_native_c11,
         "money_microusd": None,
     }
 

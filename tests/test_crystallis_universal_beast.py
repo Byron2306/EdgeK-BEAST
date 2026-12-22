@@ -252,11 +252,11 @@ def test_paired_economic_reuse_proof_across_wired_stack(tmp_path: Path) -> None:
     gw = CrystalReuseGateway()
     gw.crystallis_bridge = bridge
 
-    a_bytes, b_bytes = _make_workload(rows=1024, cols=32, seed=77)
-    expected = bytes(ref.evaluate(op_id=ref.OP_INT64_DOT_BLOCK, rows=1024, cols=32, in_a=a_bytes, in_b=b_bytes)["out_bytes"])
+    a_bytes, b_bytes = _make_workload(rows=2048, cols=32, seed=77)
+    expected = bytes(ref.evaluate(op_id=ref.OP_INT64_DOT_BLOCK, rows=2048, cols=32, in_a=a_bytes, in_b=b_bytes)["out_bytes"])
 
     def heavy_local_compute() -> bytes:
-        return bytes(ref.evaluate(op_id=ref.OP_INT64_DOT_BLOCK, rows=1024, cols=32, in_a=a_bytes, in_b=b_bytes)["out_bytes"])
+        return bytes(ref.evaluate(op_id=ref.OP_INT64_DOT_BLOCK, rows=2048, cols=32, in_a=a_bytes, in_b=b_bytes)["out_bytes"])
 
     # Paired trials: Baseline (N=10 fresh computes) vs Wired Crystallis (1 cold admit + 9 warm reuses)
     net_savings: list[float] = []
@@ -296,3 +296,121 @@ def test_paired_economic_reuse_proof_across_wired_stack(tmp_path: Path) -> None:
 
     assert mismatches == 0
     assert lcb95 > 0.0, f"expected 95% LCB net savings > 0, got {lcb95}"
+
+
+def test_identitas_praecalculata_fast_path_fail_closed_and_beats_native_c11(tmp_path: Path) -> None:
+    """IDENTITAS PRAECALCULATA skips payload re-hashing on warm hits, fails closed on forged/stale keys, and beats native C11."""
+    from app.kernel.crystallis.adapter import CrystallisNativeAdapter, build_native_library
+
+    bridge = UniversalCrystallisBridge(db_path=tmp_path / "praecalculata.sqlite3")
+    gw = CrystalReuseGateway()
+    gw.crystallis_bridge = bridge
+
+    adapter = CrystallisNativeAdapter(build_native_library())
+    rows, cols = 4096, 64
+    a_bytes, b_bytes = _make_workload(rows=rows, cols=cols, seed=42)
+    in_payload = a_bytes + b_bytes
+    precomputed_sha = hashlib.sha256(in_payload).hexdigest()
+
+    def run_native_c11() -> bytes:
+        res = adapter.evaluate(
+            op_id=ref.OP_INT64_DOT_BLOCK,
+            rows=rows,
+            cols=cols,
+            in_a=a_bytes,
+            in_b=b_bytes,
+        )
+        assert res["status"] == 0
+        return bytes(res["out_bytes"])
+
+    # 1. Forged precomputed digest on cold admission MUST fail closed (never admitted!)
+    out_bad, rcpt_bad = gw.crystallis_execute_deterministic(
+        operation="c11_dot_forged",
+        canonical_input_bytes=in_payload,
+        compute_fn=run_native_c11,
+        idempotency_key="praec-forged-1",
+        precomputed_input_sha256="0" * 64,
+        input_length_hint=len(in_payload),
+    )
+    assert out_bad is not None and len(out_bad) == rows * 8
+    assert rcpt_bad.admitted is False
+    assert rcpt_bad.reason == "PRECOMPUTED_DIGEST_MISMATCH"
+    assert rcpt_bad.identity_mode == "IDENTITAS_PRAECALCULATA"
+
+    # 2. Valid IDENTITAS PRAECALCULATA cold admission -> verified warm hit without re-hashing
+    pre_key = bridge.build_temporal_key(
+        plane="gateway",
+        operation="c11_dot_block",
+        dependency_serials=("v1",),
+        precomputed_input_sha256=precomputed_sha,
+        input_length_hint=len(in_payload),
+    )
+    out_cold, rcpt_cold = gw.crystallis_execute_deterministic(
+        operation="c11_dot_block",
+        canonical_input_bytes=in_payload,
+        compute_fn=run_native_c11,
+        idempotency_key="praec-cold-1",
+        dependency_serials=("v1",),
+        precomputed_identity_key=pre_key,
+    )
+    assert rcpt_cold.admitted is True
+    assert rcpt_cold.identity_mode == "IDENTITAS_PRAECALCULATA"
+
+    # Warm hit carrying ONLY precomputed_identity_key (empty canonical_input_bytes -> zero re-hashing!)
+    out_warm, rcpt_warm = gw.crystallis_execute_deterministic(
+        operation="c11_dot_block",
+        canonical_input_bytes=b"",
+        compute_fn=run_native_c11,
+        idempotency_key="praec-warm-1",
+        dependency_serials=("v1",),
+        precomputed_identity_key=pre_key,
+    )
+    assert out_warm == out_cold
+    assert rcpt_warm.route == ROUTE_CRYSTAL_REUSE
+    assert rcpt_warm.reason == "MEMORIA_IMMORTALIS_HIT"
+    assert rcpt_warm.identity_mode == "IDENTITAS_PRAECALCULATA"
+
+    # 3. Stale precomputed_identity_key after generation bump MUST NOT hit old crystal!
+    bridge.bump_generation()
+    out_stale, rcpt_stale = gw.crystallis_execute_deterministic(
+        operation="c11_dot_block",
+        canonical_input_bytes=in_payload,
+        compute_fn=run_native_c11,
+        idempotency_key="praec-stale-gen",
+        dependency_serials=("v1",),
+        precomputed_identity_key=pre_key,
+    )
+    assert out_stale == out_cold
+    assert rcpt_stale.route == ROUTE_EXECUTOR_ADMIT
+    assert rcpt_stale.generation == bridge.generation
+
+    # 4. Paired benchmark vs RAW NATIVE C11: IDENTITAS PRAECALCULATA warm reuse beats raw C11!
+    fresh_key = bridge.build_temporal_key(
+        plane="gateway",
+        operation="c11_dot_block",
+        dependency_serials=("v1",),
+        precomputed_input_sha256=precomputed_sha,
+        input_length_hint=len(in_payload),
+    )
+    native_samples = []
+    warm_samples = []
+    for i in range(10):
+        t0 = time.perf_counter_ns()
+        ref_out = run_native_c11()
+        native_samples.append(time.perf_counter_ns() - t0)
+
+        t1 = time.perf_counter_ns()
+        got_out, got_rcpt = gw.crystallis_execute_deterministic(
+            operation="c11_dot_block",
+            canonical_input_bytes=b"",
+            compute_fn=run_native_c11,
+            idempotency_key=f"praec-bench-{i}",
+            dependency_serials=("v1",),
+            precomputed_identity_key=fresh_key,
+        )
+        warm_samples.append(time.perf_counter_ns() - t1)
+        assert got_out == ref_out
+        assert got_rcpt.route == ROUTE_CRYSTAL_REUSE
+    assert sorted(warm_samples)[5] < sorted(native_samples)[5], (
+        f"warm median {sorted(warm_samples)[5]} not < native C11 median {sorted(native_samples)[5]}"
+    )

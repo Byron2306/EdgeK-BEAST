@@ -142,6 +142,7 @@ class UniversalReceipt:
     native_quote_advice: str
     admitted: bool
     observed_at_iso: str
+    identity_mode: str = "RAW_CANONICAL_HASH"
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -213,7 +214,7 @@ class UniversalCrystallisBridge:
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=10.0)
         conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA synchronous=FULL;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
         return conn
 
     def _init_receipt_table(self) -> None:
@@ -438,14 +439,32 @@ class UniversalCrystallisBridge:
         *,
         plane: str,
         operation: str,
-        canonical_input_bytes: bytes,
+        canonical_input_bytes: bytes = b"",
         dependency_serials: Sequence[str] = (),
         policy_epoch: Optional[int] = None,
         generation: Optional[int] = None,
+        precomputed_input_sha256: Optional[str] = None,
+        input_length_hint: Optional[int] = None,
     ) -> TemporalIdentityKey:
+        """Construct TemporalIdentityKey, optionally using IDENTITAS PRAECALCULATA (zero re-hash on warm hits)."""
         ep = self.policy_epoch if policy_epoch is None else int(policy_epoch)
         gen = self.generation if generation is None else int(generation)
         deps_bytes = ("|".join([plane, operation, *dependency_serials])).encode("utf-8")
+        if precomputed_input_sha256:
+            rows = max(1, int(input_length_hint if input_length_hint is not None else len(canonical_input_bytes)))
+            return TemporalIdentityKey(
+                op_id=ref.OP_INT64_DOT_BLOCK,
+                abi_version=CRYSTALLIS_ABI_VERSION,
+                lib_sha256=self._lib_sha256,
+                rows=rows,
+                cols=1,
+                lane=0,
+                repeat_passes=1,
+                input_a_sha256=str(precomputed_input_sha256).strip().lower(),
+                input_b_sha256=_sha256_hex(deps_bytes),
+                policy_epoch=ep,
+                generation=gen,
+            )
         return TemporalIdentityKey.from_inputs(
             op_id=ref.OP_INT64_DOT_BLOCK,
             abi_version=CRYSTALLIS_ABI_VERSION,
@@ -477,6 +496,9 @@ class UniversalCrystallisBridge:
         tokens_if_reused: int = 0,
         env: Optional[Mapping[str, str]] = None,
         ledger: Any = None,
+        precomputed_input_sha256: Optional[str] = None,
+        precomputed_identity_key: Optional[TemporalIdentityKey] = None,
+        input_length_hint: Optional[int] = None,
     ) -> Tuple[Optional[bytes], UniversalReceipt]:
         """Run the full 6-step Universal Crystallis lifecycle with strict fail-closed guarantees."""
         t_start = time.perf_counter_ns()
@@ -497,14 +519,52 @@ class UniversalCrystallisBridge:
             circuit_open=snap_circuit,
             env=env,
         )
-        tkey_obj = self.build_temporal_key(
-            plane=plane,
-            operation=operation,
-            canonical_input_bytes=canonical_input_bytes,
-            dependency_serials=dependency_serials,
-            policy_epoch=snap_epoch,
-            generation=snap_gen,
-        )
+        identity_mode = "RAW_CANONICAL_HASH"
+        if precomputed_identity_key is not None:
+            # IDENTITAS PRAECALCULATA: never trust stale authority fields in a caller-supplied key!
+            if (
+                precomputed_identity_key.abi_version == CRYSTALLIS_ABI_VERSION
+                and precomputed_identity_key.lib_sha256 == self._lib_sha256
+                and precomputed_identity_key.policy_epoch == snap_epoch
+                and precomputed_identity_key.generation == snap_gen
+            ):
+                tkey_obj = precomputed_identity_key
+            else:
+                tkey_obj = TemporalIdentityKey(
+                    op_id=precomputed_identity_key.op_id,
+                    abi_version=CRYSTALLIS_ABI_VERSION,
+                    lib_sha256=self._lib_sha256,
+                    rows=precomputed_identity_key.rows,
+                    cols=precomputed_identity_key.cols,
+                    lane=precomputed_identity_key.lane,
+                    repeat_passes=precomputed_identity_key.repeat_passes,
+                    input_a_sha256=precomputed_identity_key.input_a_sha256,
+                    input_b_sha256=precomputed_identity_key.input_b_sha256,
+                    policy_epoch=snap_epoch,
+                    generation=snap_gen,
+                )
+            identity_mode = "IDENTITAS_PRAECALCULATA"
+        elif precomputed_input_sha256:
+            tkey_obj = self.build_temporal_key(
+                plane=plane,
+                operation=operation,
+                canonical_input_bytes=canonical_input_bytes,
+                dependency_serials=dependency_serials,
+                policy_epoch=snap_epoch,
+                generation=snap_gen,
+                precomputed_input_sha256=precomputed_input_sha256,
+                input_length_hint=input_length_hint,
+            )
+            identity_mode = "IDENTITAS_PRAECALCULATA"
+        else:
+            tkey_obj = self.build_temporal_key(
+                plane=plane,
+                operation=operation,
+                canonical_input_bytes=canonical_input_bytes,
+                dependency_serials=dependency_serials,
+                policy_epoch=snap_epoch,
+                generation=snap_gen,
+            )
         tkey = tkey_obj.digest()
 
         # Denied / Approval-required NEVER execute compute_fn or reuse cache!
@@ -530,6 +590,7 @@ class UniversalCrystallisBridge:
                 native_quote_advice="STAY",
                 admitted=False,
                 observed_at_iso=_utcnow_iso(),
+                identity_mode=identity_mode,
             )
             self._record_receipt_idempotent(rcpt, ledger=ledger)
             return None, rcpt
@@ -560,6 +621,7 @@ class UniversalCrystallisBridge:
                 native_quote_advice="STAY",
                 admitted=False,
                 observed_at_iso=_utcnow_iso(),
+                identity_mode=identity_mode,
             )
             self._record_receipt_idempotent(rcpt, ledger=ledger)
             return out, rcpt
@@ -595,6 +657,7 @@ class UniversalCrystallisBridge:
                 native_quote_advice=advice,
                 admitted=False,
                 observed_at_iso=_utcnow_iso(),
+                identity_mode=identity_mode,
             )
             self._record_receipt_idempotent(rcpt, ledger=ledger)
             return out, rcpt
@@ -633,6 +696,7 @@ class UniversalCrystallisBridge:
                 native_quote_advice=advice,
                 admitted=False,
                 observed_at_iso=_utcnow_iso(),
+                identity_mode=identity_mode,
             )
             self._record_receipt_idempotent(rcpt, ledger=ledger)
             return lk.payload_bytes, rcpt
@@ -651,7 +715,13 @@ class UniversalCrystallisBridge:
                 and not self._revoked
                 and not self._circuit_open
             )
-        if still_fresh and is_universal_crystallis_enabled(env=env, plane=plane):
+        precomputed_ok = True
+        if identity_mode == "IDENTITAS_PRAECALCULATA" and canonical_input_bytes:
+            actual_in_sha = _sha256_hex(canonical_input_bytes)
+            if actual_in_sha != tkey_obj.input_a_sha256:
+                precomputed_ok = False
+                admit_reason = "PRECOMPUTED_DIGEST_MISMATCH"
+        if still_fresh and precomputed_ok and is_universal_crystallis_enabled(env=env, plane=plane):
             self.store.admit_verified(
                 key=tkey_obj,
                 task_id=f"{plane}:{operation}",
@@ -659,7 +729,7 @@ class UniversalCrystallisBridge:
                 payload_bytes=out,
             )
             admitted = True
-        else:
+        elif precomputed_ok:
             admit_reason = "CAS_STALE_OR_REVOKED_NOT_PUBLISHED"
 
         rcpt = UniversalReceipt(
@@ -683,6 +753,7 @@ class UniversalCrystallisBridge:
             native_quote_advice=advice,
             admitted=admitted,
             observed_at_iso=_utcnow_iso(),
+            identity_mode=identity_mode,
         )
         self._record_receipt_idempotent(rcpt, ledger=ledger)
         return out, rcpt

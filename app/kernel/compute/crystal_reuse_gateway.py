@@ -179,6 +179,9 @@ class CrystalReuseGateway:
         tokens_if_reused: int = 0,
         env=None,
         ledger=None,
+        precomputed_input_sha256=None,
+        precomputed_identity_key=None,
+        input_length_hint=None,
     ):
         """Default-ON Universal Crystallis theorem gate for gateway deterministic execution/reuse."""
         bridge = self.get_crystallis_bridge()
@@ -196,6 +199,9 @@ class CrystalReuseGateway:
             tokens_if_reused=tokens_if_reused,
             env=env,
             ledger=ledger,
+            precomputed_input_sha256=precomputed_input_sha256,
+            precomputed_identity_key=precomputed_identity_key,
+            input_length_hint=input_length_hint,
         )
 
     def decide(self, request: CrystalReuseRequest, *, seal_decision: bool = True) -> CrystalReuseDecision:

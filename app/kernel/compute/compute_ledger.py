@@ -859,6 +859,8 @@ class ComputeLedger:
         if not idem:
             return {"recorded": False, "reason": "MISSING_IDEMPOTENCY_KEY"}
         with self._connect() as conn:
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute("PRAGMA synchronous=NORMAL;")
             cur = conn.execute(
                 """
                 INSERT OR IGNORE INTO crystallis_universal_receipts (

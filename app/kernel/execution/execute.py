@@ -145,6 +145,8 @@ class Executor:
                 has_external_side_effects=side_fx,
                 deterministic=not side_fx,
                 ledger=getattr(compute_interceptor, "ledger", None),
+                precomputed_input_sha256=meta.get("precomputed_input_sha256"),
+                precomputed_identity_key=meta.get("precomputed_identity_key"),
             )
             response = json.loads(raw_out.decode("utf-8")) if raw_out else compute_interceptor.deterministic_response(compute)
             response["crystallis_universal"] = cryst_rcpt.to_dict()
