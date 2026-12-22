@@ -19,6 +19,13 @@ from app.kernel.crystallis.beast_binding import (
     CrystallisVerticalSlice,
 )
 from app.kernel.crystallis import reference
+from app.kernel.crystallis.shadow_runner import (
+    CrystallisShadowObserver,
+    CrystallisShadowReplayHarness,
+    ShadowComparisonRecord,
+    ShadowReplayReport,
+    is_shadow_enabled,
+)
 
 __all__ = [
     "CRYSTALLIS_ABI_VERSION",
@@ -30,5 +37,10 @@ __all__ = [
     "CrystallisSliceOutcome",
     "CrystallisVerticalSlice",
     "build_native_library",
+    "CrystallisShadowObserver",
+    "CrystallisShadowReplayHarness",
+    "ShadowComparisonRecord",
+    "ShadowReplayReport",
+    "is_shadow_enabled",
     "reference",
 ]

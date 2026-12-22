@@ -34,6 +34,7 @@ class ComputeInterception:
     escrow_id: str = ""
     prec_phase: str = "execute"
     counterfactual_crystals: list[Dict[str, Any]] = field(default_factory=list)
+    crystallis_shadow: Dict[str, Any] = field(default_factory=dict)
 
 
 class InferenceComputeInterceptor:
@@ -46,6 +47,7 @@ class InferenceComputeInterceptor:
         local_model_adapter: Optional[LocalModelAdapter] = None,
         approval_audit_store: Any = None,
         outcome_store: Optional[NegativeCapabilityStore] = None,
+        crystallis_shadow_observer: Any = None,
     ) -> None:
         self.governor = governor or ComputeGovernor()
         self.ledger = ledger or ComputeLedger()
@@ -56,8 +58,10 @@ class InferenceComputeInterceptor:
         self.local_model_adapter = local_model_adapter or LocalModelAdapter()
         self.approval_audit_store = approval_audit_store
         self.outcome_store = outcome_store or NegativeCapabilityStore()
+        self.crystallis_shadow_observer = crystallis_shadow_observer
 
     def begin(self, ir: Any, provider: str) -> ComputeInterception:
+        request_started_iso = datetime.now(timezone.utc).isoformat()
         plan = self.governor.build_plan(ir, provider)
         metadata = dict(getattr(ir, "metadata", None) or {})
         gate = self._evaluate_with_cascade(plan, metadata)
@@ -116,7 +120,7 @@ class InferenceComputeInterceptor:
         )
         self.ledger.record_plan(plan)
         self.ledger.record_gate(gate)
-        return ComputeInterception(
+        interception = ComputeInterception(
             plan=plan,
             gate=gate,
             started_at=time.perf_counter(),
@@ -130,6 +134,24 @@ class InferenceComputeInterceptor:
             prec_phase=prec_phase,
             counterfactual_crystals=counterfactual_crystals,
         )
+        if self.crystallis_shadow_observer is not None:
+            try:
+                interception.crystallis_shadow = self.crystallis_shadow_observer.observe_begin(
+                    plan=plan,
+                    gate=gate,
+                    metadata=metadata,
+                    reference_route=self.execution_route(interception),
+                    request_started_iso=request_started_iso,
+                )
+            except Exception as exc:
+                interception.crystallis_shadow = {
+                    "shadow_status": "shadow_fault_isolated",
+                    "shadow_reason": f"observer_exception:{type(exc).__name__}",
+                    "advisory_only": True,
+                    "production_authority": "NONE",
+                    "reference_executor_in_control": True,
+                }
+        return interception
 
     def _evaluate_with_cascade(self, plan: Any, metadata: Dict[str, Any]) -> Any:
         """Compute Governor spine: feed attested Quality Cascade results into evaluate()/admit()."""

@@ -442,7 +442,7 @@ class CrystallisVerticalSlice:
         started_iso = request_started_iso or _utcnow()
 
         # Step 2 (Authority first): denied stays denied, approval pause stays pending.
-        if gate.decision in ("approval_required", "pending_approval", "paused"):
+        if gate.decision in ("require_approval", "approval_required", "pending_approval", "paused"):
             return CrystallisSliceOutcome(
                 status="approval_paused",
                 reason="approval_pause_preserved",
