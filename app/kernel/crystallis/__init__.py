@@ -19,6 +19,16 @@ from app.kernel.crystallis.beast_binding import (
     CrystallisVerticalSlice,
 )
 from app.kernel.crystallis import reference
+from app.kernel.crystallis.isolated_selector import (
+    EXECUTION_MODE_ISOLATED,
+    ISOLATED_ALLOWLIST,
+    IsolatedExecutionResult,
+    IsolatedNativeSelector,
+    PairedBenchmarkSummary,
+    PairedCostBenchmark,
+    R24QualificationReport,
+    is_isolated_native_enabled,
+)
 from app.kernel.crystallis.shadow_runner import (
     CrystallisShadowObserver,
     CrystallisShadowReplayHarness,
@@ -42,5 +52,13 @@ __all__ = [
     "ShadowComparisonRecord",
     "ShadowReplayReport",
     "is_shadow_enabled",
+    "EXECUTION_MODE_ISOLATED",
+    "ISOLATED_ALLOWLIST",
+    "IsolatedExecutionResult",
+    "IsolatedNativeSelector",
+    "PairedBenchmarkSummary",
+    "PairedCostBenchmark",
+    "R24QualificationReport",
+    "is_isolated_native_enabled",
     "reference",
 ]
