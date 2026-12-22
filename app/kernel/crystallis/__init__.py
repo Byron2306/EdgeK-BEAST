@@ -1,4 +1,4 @@
-"""BEAST Crystallis R20-R25 + COMMUNIO native boundary, reference oracle, and BEAST state binder.
+"""BEAST Crystallis R20-R25 + COMMUNIO + COMMUNIO PERPETUA native boundary, reference oracle, and BEAST state binder.
 
 Production execution authority is ALWAYS 'NONE' (advisory-only) /
 'NONE_UNTIL_EXPLICIT_OWNER_RELEASE'. The reference executor remains in control;
@@ -42,6 +42,21 @@ from app.kernel.crystallis.communio import (
     is_communio_enabled,
     run_communio_qualification,
     verify_partition_cover,
+)
+from app.kernel.crystallis.communio_perpetua import (
+    DEFAULT_PERPETUA_FLAG,
+    PERPETUA_PRODUCTION_AUTHORITY,
+    CommunioPersistentLocalSession,
+    CommunioPersistentSession,
+    CommunioPersistentSshSession,
+    MemoriaImmortalisStore,
+    MemoriaLookupResult,
+    TemporalIdentityKey,
+    generate_communio_perpetua_dossier,
+    is_perpetua_enabled,
+    prove_cross_process_survival,
+    run_communio_perpetua_experiment,
+    run_parallel_partitio_benchmark,
 )
 from app.kernel.crystallis import reference
 from app.kernel.crystallis.isolated_selector import (
@@ -131,5 +146,18 @@ __all__ = [
     "is_communio_enabled",
     "run_communio_qualification",
     "verify_partition_cover",
+    "DEFAULT_PERPETUA_FLAG",
+    "PERPETUA_PRODUCTION_AUTHORITY",
+    "CommunioPersistentLocalSession",
+    "CommunioPersistentSession",
+    "CommunioPersistentSshSession",
+    "MemoriaImmortalisStore",
+    "MemoriaLookupResult",
+    "TemporalIdentityKey",
+    "generate_communio_perpetua_dossier",
+    "is_perpetua_enabled",
+    "prove_cross_process_survival",
+    "run_communio_perpetua_experiment",
+    "run_parallel_partitio_benchmark",
     "reference",
 ]
