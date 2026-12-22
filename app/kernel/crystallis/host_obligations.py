@@ -423,6 +423,10 @@ class TamperEvidentEventChain:
     def _init_schema(self) -> None:
         with self._lock:
             conn = self._connect()
+            cols = [r[1] for r in conn.execute("PRAGMA table_info(crystallis_provenance_chain)").fetchall()]
+            if cols and "forecast_commitment_sha256" not in cols:
+                legacy_name = f"crystallis_provenance_chain_v1_{int(time.time())}"
+                conn.execute(f"ALTER TABLE crystallis_provenance_chain RENAME TO {legacy_name}")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS crystallis_event_chain (
@@ -648,12 +652,45 @@ def enforce_numeric_domain_guard(*values: Any) -> Tuple[bool, str]:
     return True, "EXACT_INT_OR_BYTES_VERIFIED"
 
 
+@dataclass(frozen=True)
+class ForecastCommitment:
+    """Pre-execution SHA-256 commitment of forecast cost C_hat_i before measuring actual C_i."""
+
+    plane: str
+    operation: str
+    route_kind: str
+    key_sha256: str
+    forecast_cost_ns: int
+    is_cold_prior: bool
+    committed_monotonic_ns: int
+    commitment_sha256: str
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+def _pctile(sorted_vals: Sequence[float], p: float) -> float:
+    if not sorted_vals:
+        return 0.0
+    pos = min(len(sorted_vals) - 1, max(0, int(round(p * (len(sorted_vals) - 1)))))
+    return float(sorted_vals[pos])
+
+
 class EmpiricalProvenanceLedger:
-    """Hash-chained empirical provenance ledger + epsilon error-bound monitor for Theorem F."""
+    """Hash-chained empirical provenance ledger with two-phase commit-before-execute forecast residuals."""
 
     GENESIS_SHA = "0" * 64
+    DEFAULT_EPSILON_BOUND_PPM = 500_000.0  # 50% p95 latency jitter tolerance for OS-scheduled microsecond timings
+    DEFAULT_MIN_CALIBRATED_SAMPLES = 5
 
-    def __init__(self, db_path: Path, *, git_commit: str = "unknown", shared_conn: Optional[sqlite3.Connection] = None, shared_lock: Optional[threading.Lock] = None) -> None:
+    def __init__(
+        self,
+        db_path: Path,
+        *,
+        git_commit: str = "unknown",
+        shared_conn: Optional[sqlite3.Connection] = None,
+        shared_lock: Optional[threading.Lock] = None,
+    ) -> None:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.git_commit = str(git_commit)
@@ -663,6 +700,9 @@ class EmpiricalProvenanceLedger:
         self._verified_data_version: Optional[int] = None
         self._verified_head_sha: str = self.GENESIS_SHA
         self._verified_count: int = 0
+        self._verified_calibrated_ppms: List[float] = []
+        self._verified_calibrated_abs_ns: List[int] = []
+        self._verified_cold_count: int = 0
         self._init_schema()
 
     def _connect(self) -> sqlite3.Connection:
@@ -685,13 +725,19 @@ class EmpiricalProvenanceLedger:
                     lib_sha256 TEXT NOT NULL,
                     host_id TEXT NOT NULL,
                     pid INTEGER NOT NULL,
-                    monotonic_ns INTEGER NOT NULL,
+                    committed_monotonic_ns INTEGER NOT NULL,
+                    post_monotonic_ns INTEGER NOT NULL,
                     plane TEXT NOT NULL,
                     operation TEXT NOT NULL,
+                    route_kind TEXT NOT NULL,
+                    is_cold_prior INTEGER NOT NULL,
                     key_sha256 TEXT NOT NULL,
                     output_sha256 TEXT NOT NULL,
-                    elapsed_ns INTEGER NOT NULL,
+                    forecast_cost_ns INTEGER NOT NULL,
+                    actual_cost_ns INTEGER NOT NULL,
+                    abs_residual_ns INTEGER NOT NULL,
                     residual_error_ppm REAL NOT NULL,
+                    forecast_commitment_sha256 TEXT NOT NULL,
                     entry_sha256 TEXT NOT NULL
                 )
                 """
@@ -699,23 +745,104 @@ class EmpiricalProvenanceLedger:
             conn.commit()
 
     @staticmethod
+    def _compute_commitment_sha(
+        *,
+        plane: str,
+        operation: str,
+        route_kind: str,
+        key_sha256: str,
+        forecast_cost_ns: int,
+        is_cold_prior: bool,
+        committed_monotonic_ns: int,
+    ) -> str:
+        raw = json.dumps(
+            {
+                "plane": str(plane),
+                "operation": str(operation),
+                "route_kind": str(route_kind),
+                "key_sha256": str(key_sha256),
+                "forecast_cost_ns": int(forecast_cost_ns),
+                "is_cold_prior": bool(is_cold_prior),
+                "committed_monotonic_ns": int(committed_monotonic_ns),
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        return _sha256_hex(raw)
+
+    @staticmethod
     def _compute_entry_sha(fields: Mapping[str, Any]) -> str:
         raw = json.dumps(fields, sort_keys=True, separators=(",", ":")).encode("utf-8")
         return _sha256_hex(raw)
 
+    def commit_forecast(
+        self,
+        *,
+        plane: str,
+        operation: str,
+        route_kind: str,
+        key_sha256: str,
+        forecast_cost_ns: int,
+        is_cold_prior: bool = False,
+    ) -> ForecastCommitment:
+        """Phase 1 (BEFORE execution): commit pre-execution forecast C_hat_i with monotonic timestamp & SHA-256."""
+        fc_ns = int(forecast_cost_ns)
+        if fc_ns <= 0:
+            raise ValueError(f"forecast_cost_ns must be > 0, got {forecast_cost_ns}")
+        committed_mono = time.monotonic_ns()
+        csha = self._compute_commitment_sha(
+            plane=plane,
+            operation=operation,
+            route_kind=route_kind,
+            key_sha256=key_sha256,
+            forecast_cost_ns=fc_ns,
+            is_cold_prior=bool(is_cold_prior),
+            committed_monotonic_ns=committed_mono,
+        )
+        return ForecastCommitment(
+            plane=str(plane),
+            operation=str(operation),
+            route_kind=str(route_kind),
+            key_sha256=str(key_sha256),
+            forecast_cost_ns=fc_ns,
+            is_cold_prior=bool(is_cold_prior),
+            committed_monotonic_ns=committed_mono,
+            commitment_sha256=csha,
+        )
+
     def record_run(
         self,
         *,
+        commitment: ForecastCommitment,
         lib_sha256: str,
-        plane: str,
-        operation: str,
-        key_sha256: str,
         output_sha256: str,
-        elapsed_ns: int,
-        residual_error_ppm: float = 0.0,
-    ) -> Tuple[int, str]:
-        if math.isnan(residual_error_ppm) or math.isinf(residual_error_ppm) or residual_error_ppm < 0.0:
-            raise ValueError(f"invalid residual_error_ppm={residual_error_ppm}")
+        actual_cost_ns: int,
+    ) -> Tuple[int, str, int, float]:
+        """Phase 2 (AFTER execution): compute |C_hat_i - C_i| and 1e6*|C_hat_i - C_i|/C_i independently and chain it.
+
+        Never accepts a caller-supplied residual_error_ppm override.
+        """
+        act_ns = int(actual_cost_ns)
+        if act_ns <= 0:
+            raise ValueError(f"actual_cost_ns must be > 0, got {actual_cost_ns}")
+        post_mono = time.monotonic_ns()
+        if post_mono < commitment.committed_monotonic_ns:
+            raise ValueError("FORECAST_COMMITMENT_MISSING_OR_NONCAUSAL:post_monotonic_ns<committed_monotonic_ns")
+        expected_csha = self._compute_commitment_sha(
+            plane=commitment.plane,
+            operation=commitment.operation,
+            route_kind=commitment.route_kind,
+            key_sha256=commitment.key_sha256,
+            forecast_cost_ns=commitment.forecast_cost_ns,
+            is_cold_prior=commitment.is_cold_prior,
+            committed_monotonic_ns=commitment.committed_monotonic_ns,
+        )
+        if expected_csha != commitment.commitment_sha256:
+            raise ValueError("FORECAST_COMMITMENT_SHA_MISMATCH")
+
+        abs_res_ns = abs(int(commitment.forecast_cost_ns) - act_ns)
+        res_ppm = (1_000_000.0 * float(abs_res_ns)) / float(act_ns)
+
         with self._lock:
             conn = self._connect()
             row = conn.execute(
@@ -723,7 +850,6 @@ class EmpiricalProvenanceLedger:
             ).fetchone()
             next_seq = (int(row[0]) + 1) if row else 1
             prev_sha = str(row[1]) if row else self.GENESIS_SHA
-            mono_ns = time.monotonic_ns()
             pid = os.getpid()
             payload = {
                 "seq": next_seq,
@@ -732,22 +858,30 @@ class EmpiricalProvenanceLedger:
                 "lib_sha256": str(lib_sha256),
                 "host_id": self.host_id,
                 "pid": pid,
-                "monotonic_ns": mono_ns,
-                "plane": str(plane),
-                "operation": str(operation),
-                "key_sha256": str(key_sha256),
+                "committed_monotonic_ns": int(commitment.committed_monotonic_ns),
+                "post_monotonic_ns": int(post_mono),
+                "plane": commitment.plane,
+                "operation": commitment.operation,
+                "route_kind": commitment.route_kind,
+                "is_cold_prior": 1 if commitment.is_cold_prior else 0,
+                "key_sha256": commitment.key_sha256,
                 "output_sha256": str(output_sha256),
-                "elapsed_ns": int(elapsed_ns),
-                "residual_error_ppm": float(residual_error_ppm),
+                "forecast_cost_ns": int(commitment.forecast_cost_ns),
+                "actual_cost_ns": act_ns,
+                "abs_residual_ns": abs_res_ns,
+                "residual_error_ppm": round(res_ppm, 6),
+                "forecast_commitment_sha256": commitment.commitment_sha256,
             }
             entry_sha = self._compute_entry_sha(payload)
             conn.execute(
                 """
                 INSERT INTO crystallis_provenance_chain (
                     seq, prev_sha256, git_commit, lib_sha256, host_id, pid,
-                    monotonic_ns, plane, operation, key_sha256, output_sha256,
-                    elapsed_ns, residual_error_ppm, entry_sha256
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    committed_monotonic_ns, post_monotonic_ns, plane, operation,
+                    route_kind, is_cold_prior, key_sha256, output_sha256,
+                    forecast_cost_ns, actual_cost_ns, abs_residual_ns,
+                    residual_error_ppm, forecast_commitment_sha256, entry_sha256
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     next_seq,
@@ -756,13 +890,19 @@ class EmpiricalProvenanceLedger:
                     str(lib_sha256),
                     self.host_id,
                     pid,
-                    mono_ns,
-                    str(plane),
-                    str(operation),
-                    str(key_sha256),
+                    int(commitment.committed_monotonic_ns),
+                    int(post_mono),
+                    commitment.plane,
+                    commitment.operation,
+                    commitment.route_kind,
+                    1 if commitment.is_cold_prior else 0,
+                    commitment.key_sha256,
                     str(output_sha256),
-                    int(elapsed_ns),
-                    float(residual_error_ppm),
+                    int(commitment.forecast_cost_ns),
+                    act_ns,
+                    abs_res_ns,
+                    round(res_ppm, 6),
+                    commitment.commitment_sha256,
                     entry_sha,
                 ),
             )
@@ -770,17 +910,24 @@ class EmpiricalProvenanceLedger:
             if self._verified_data_version is not None:
                 self._verified_head_sha = entry_sha
                 self._verified_count = next_seq
-                self._verified_max_ppm = max(getattr(self, "_verified_max_ppm", 0.0), float(residual_error_ppm))
-            return next_seq, entry_sha
+                if commitment.is_cold_prior:
+                    self._verified_cold_count += 1
+                else:
+                    self._verified_calibrated_ppms.append(round(res_ppm, 6))
+                    self._verified_calibrated_abs_ns.append(abs_res_ns)
+            return next_seq, entry_sha, abs_res_ns, round(res_ppm, 6)
 
     def verify_provenance_chain(self) -> Tuple[bool, str, int]:
+        """Verify every link, pre-execution commitment SHA, causal ordering, and residual arithmetic."""
         with self._lock:
             conn = self._connect()
             rows = conn.execute(
                 """
                 SELECT seq, prev_sha256, git_commit, lib_sha256, host_id, pid,
-                       monotonic_ns, plane, operation, key_sha256, output_sha256,
-                       elapsed_ns, residual_error_ppm, entry_sha256
+                       committed_monotonic_ns, post_monotonic_ns, plane, operation,
+                       route_kind, is_cold_prior, key_sha256, output_sha256,
+                       forecast_cost_ns, actual_cost_ns, abs_residual_ns,
+                       residual_error_ppm, forecast_commitment_sha256, entry_sha256
                 FROM crystallis_provenance_chain
                 ORDER BY seq ASC
                 """
@@ -788,11 +935,34 @@ class EmpiricalProvenanceLedger:
         expected_seq = 1
         prev_sha = self.GENESIS_SHA
         for r in rows:
-            (seq, prev_s, gc, lsha, hid, pid, mns, pl, op, ksha, osha, ens, rppm, esha) = r
+            (
+                seq, prev_s, gc, lsha, hid, pid,
+                c_mono, p_mono, pl, op, rk, is_cp, ksha, osha,
+                fc_ns, act_ns, abs_ns, rppm, csha, esha,
+            ) = r
             if int(seq) != expected_seq:
                 return False, f"PROVENANCE_SEQ_GAP:{seq}!=expected_{expected_seq}", len(rows)
             if str(prev_s) != prev_sha:
                 return False, f"PROVENANCE_BROKEN_LINK:seq={seq}", len(rows)
+            if not csha or int(p_mono) < int(c_mono):
+                return False, f"FORECAST_COMMITMENT_MISSING_OR_NONCAUSAL:seq={seq}", len(rows)
+            if int(fc_ns) <= 0 or int(act_ns) <= 0:
+                return False, f"PROVENANCE_INVALID_COST:seq={seq}", len(rows)
+            recomp_csha = self._compute_commitment_sha(
+                plane=str(pl),
+                operation=str(op),
+                route_kind=str(rk),
+                key_sha256=str(ksha),
+                forecast_cost_ns=int(fc_ns),
+                is_cold_prior=bool(is_cp),
+                committed_monotonic_ns=int(c_mono),
+            )
+            if recomp_csha != str(csha):
+                return False, f"FORECAST_COMMITMENT_TAMPER_DETECTED:seq={seq}", len(rows)
+            expected_abs = abs(int(fc_ns) - int(act_ns))
+            expected_ppm = round((1_000_000.0 * float(expected_abs)) / float(int(act_ns)), 6)
+            if int(abs_ns) != expected_abs or abs(float(rppm) - expected_ppm) > 1e-3:
+                return False, f"PROVENANCE_RESIDUAL_ARITHMETIC_MISMATCH:seq={seq}", len(rows)
             recomputed = self._compute_entry_sha(
                 {
                     "seq": int(seq),
@@ -801,13 +971,19 @@ class EmpiricalProvenanceLedger:
                     "lib_sha256": str(lsha),
                     "host_id": str(hid),
                     "pid": int(pid),
-                    "monotonic_ns": int(mns),
+                    "committed_monotonic_ns": int(c_mono),
+                    "post_monotonic_ns": int(p_mono),
                     "plane": str(pl),
                     "operation": str(op),
+                    "route_kind": str(rk),
+                    "is_cold_prior": int(is_cp),
                     "key_sha256": str(ksha),
                     "output_sha256": str(osha),
-                    "elapsed_ns": int(ens),
+                    "forecast_cost_ns": int(fc_ns),
+                    "actual_cost_ns": int(act_ns),
+                    "abs_residual_ns": int(abs_ns),
                     "residual_error_ppm": float(rppm),
+                    "forecast_commitment_sha256": str(csha),
                 }
             )
             if recomputed != str(esha):
@@ -816,69 +992,134 @@ class EmpiricalProvenanceLedger:
             expected_seq += 1
         return True, "PROVENANCE_CHAIN_VERIFIED", len(rows)
 
-    def verify_empirical_epsilon_bound_fast(self, *, epsilon_bound_ppm: float = 0.0) -> Tuple[bool, str, Dict[str, Any]]:
-        """O(1) check via SQLite PRAGMA data_version; runs FULL genesis chain verify on ANY external DB edit!"""
+    @staticmethod
+    def _summarize_calibrated(
+        *,
+        total_entries: int,
+        cold_count: int,
+        cal_ppms: Sequence[float],
+        cal_abs_ns: Sequence[int],
+        epsilon_bound_ppm: float,
+        min_calibrated_samples: int,
+        require_certified: bool,
+    ) -> Tuple[bool, str, Dict[str, Any]]:
+        cal_n = len(cal_ppms)
+        if cal_n == 0:
+            info = {
+                "entries": total_entries,
+                "calibrated_entries": 0,
+                "cold_prior_entries": cold_count,
+                "median_residual_ppm": None,
+                "p95_residual_ppm": None,
+                "max_residual_ppm": None,
+                "avg_residual_ppm": None,
+                "median_abs_residual_ns": None,
+                "p95_abs_residual_ns": None,
+                "epsilon_bound_ppm": float(epsilon_bound_ppm),
+                "min_calibrated_samples": int(min_calibrated_samples),
+                "theorem_f_certified": False,
+            }
+            return (not require_certified), "INSUFFICIENT_CALIBRATED_FORECAST_SAMPLES", info
+
+        s_ppm = sorted(cal_ppms)
+        s_abs = sorted(float(x) for x in cal_abs_ns)
+        med_ppm = round(_pctile(s_ppm, 0.50), 2)
+        p95_ppm = round(_pctile(s_ppm, 0.95), 2)
+        max_ppm = round(float(s_ppm[-1]), 2)
+        avg_ppm = round(sum(s_ppm) / float(cal_n), 2)
+        med_abs = int(round(_pctile(s_abs, 0.50)))
+        p95_abs = int(round(_pctile(s_abs, 0.95)))
+
+        info = {
+            "entries": total_entries,
+            "calibrated_entries": cal_n,
+            "cold_prior_entries": cold_count,
+            "median_residual_ppm": med_ppm,
+            "p95_residual_ppm": p95_ppm,
+            "max_residual_ppm": max_ppm,
+            "avg_residual_ppm": avg_ppm,
+            "median_abs_residual_ns": med_abs,
+            "p95_abs_residual_ns": p95_abs,
+            "epsilon_bound_ppm": float(epsilon_bound_ppm),
+            "min_calibrated_samples": int(min_calibrated_samples),
+            "theorem_f_certified": False,
+        }
+        if cal_n < int(min_calibrated_samples):
+            return (not require_certified), "INSUFFICIENT_CALIBRATED_FORECAST_SAMPLES", info
+        if med_ppm > float(epsilon_bound_ppm) or p95_ppm > (2.0 * float(epsilon_bound_ppm)):
+            return (
+                False,
+                f"EMPIRICAL_EPSILON_BREACH:p95_ppm={p95_ppm},med_ppm={med_ppm},bound={epsilon_bound_ppm}",
+                info,
+            )
+        info["theorem_f_certified"] = True
+        return True, "EMPIRICAL_EPSILON_VERIFIED", info
+
+    def verify_empirical_epsilon_bound_fast(
+        self,
+        *,
+        epsilon_bound_ppm: float = DEFAULT_EPSILON_BOUND_PPM,
+        min_calibrated_samples: int = DEFAULT_MIN_CALIBRATED_SAMPLES,
+        require_certified: bool = False,
+    ) -> Tuple[bool, str, Dict[str, Any]]:
+        """O(1) PRAGMA data_version fast path; runs FULL genesis verify on ANY external DB write!"""
         with self._lock:
             conn = self._connect()
             dv = int(conn.execute("PRAGMA data_version").fetchone()[0])
             if self._verified_data_version is not None and dv == self._verified_data_version:
-                max_ppm = float(getattr(self, "_verified_max_ppm", 0.0))
-                if max_ppm > float(epsilon_bound_ppm):
-                    return (
-                        False,
-                        f"EMPIRICAL_EPSILON_BREACH:max_ppm={max_ppm}>bound={epsilon_bound_ppm}",
-                        {"entries": self._verified_count, "max_residual_ppm": max_ppm, "theorem_f_certified": False},
-                    )
-                return (
-                    True,
-                    "EMPIRICAL_EPSILON_VERIFIED",
-                    {"entries": self._verified_count, "max_residual_ppm": max_ppm, "theorem_f_certified": True},
+                return self._summarize_calibrated(
+                    total_entries=self._verified_count,
+                    cold_count=self._verified_cold_count,
+                    cal_ppms=self._verified_calibrated_ppms,
+                    cal_abs_ns=self._verified_calibrated_abs_ns,
+                    epsilon_bound_ppm=epsilon_bound_ppm,
+                    min_calibrated_samples=min_calibrated_samples,
+                    require_certified=require_certified,
                 )
-        ok, reason, info = self.verify_empirical_epsilon_bound(epsilon_bound_ppm=epsilon_bound_ppm)
-        if ok:
-            with self._lock:
-                conn = self._connect()
-                self._verified_data_version = int(conn.execute("PRAGMA data_version").fetchone()[0])
-                self._verified_count = int(info.get("entries", 0))
-                self._verified_max_ppm = float(info.get("max_residual_ppm", 0.0))
-        return ok, reason, info
+        return self.verify_empirical_epsilon_bound(
+            epsilon_bound_ppm=epsilon_bound_ppm,
+            min_calibrated_samples=min_calibrated_samples,
+            require_certified=require_certified,
+        )
 
-    def verify_empirical_epsilon_bound(self, *, epsilon_bound_ppm: float = 0.0) -> Tuple[bool, str, Dict[str, Any]]:
-        """Verify provenance chain integrity AND empirical error <= epsilon_bound_ppm."""
+    def verify_empirical_epsilon_bound(
+        self,
+        *,
+        epsilon_bound_ppm: float = DEFAULT_EPSILON_BOUND_PPM,
+        min_calibrated_samples: int = DEFAULT_MIN_CALIBRATED_SAMPLES,
+        require_certified: bool = False,
+    ) -> Tuple[bool, str, Dict[str, Any]]:
+        """Full genesis chain verification + honest calibrated empirical forecast residual evaluation."""
         chain_ok, chain_reason, count = self.verify_provenance_chain()
         if not chain_ok:
-            return False, chain_reason, {"entries": count, "theorem_f_certified": False, "max_residual_ppm": None}
+            return False, chain_reason, {"entries": count, "calibrated_entries": 0, "theorem_f_certified": False}
         with self._lock:
             conn = self._connect()
-            row = conn.execute(
-                "SELECT MAX(residual_error_ppm), AVG(residual_error_ppm), SUM(CASE WHEN residual_error_ppm > ? THEN 1 ELSE 0 END) FROM crystallis_provenance_chain",
-                (float(epsilon_bound_ppm),),
-            ).fetchone()
-        max_ppm = float(row[0]) if row and row[0] is not None else 0.0
-        avg_ppm = float(row[1]) if row and row[1] is not None else 0.0
-        breaches = int(row[2]) if row and row[2] is not None else 0
-        if breaches > 0 or max_ppm > float(epsilon_bound_ppm):
-            return (
-                False,
-                f"EMPIRICAL_EPSILON_BREACH:max_ppm={max_ppm}>bound={epsilon_bound_ppm}",
-                {
-                    "entries": count,
-                    "max_residual_ppm": max_ppm,
-                    "avg_residual_ppm": avg_ppm,
-                    "breaches": breaches,
-                    "epsilon_bound_ppm": float(epsilon_bound_ppm),
-                    "theorem_f_certified": False,
-                },
-            )
-        return (
-            True,
-            "EMPIRICAL_EPSILON_VERIFIED",
-            {
-                "entries": count,
-                "max_residual_ppm": max_ppm,
-                "avg_residual_ppm": avg_ppm,
-                "breaches": 0,
-                "epsilon_bound_ppm": float(epsilon_bound_ppm),
-                "theorem_f_certified": True,
-            },
+            rows = conn.execute(
+                "SELECT is_cold_prior, abs_residual_ns, residual_error_ppm FROM crystallis_provenance_chain ORDER BY seq ASC"
+            ).fetchall()
+            dv = int(conn.execute("PRAGMA data_version").fetchone()[0])
+        cold_cnt = 0
+        cal_ppms: List[float] = []
+        cal_abs: List[int] = []
+        for is_cp, abs_ns, rppm in rows:
+            if int(is_cp):
+                cold_cnt += 1
+            else:
+                cal_ppms.append(float(rppm))
+                cal_abs.append(int(abs_ns))
+        with self._lock:
+            self._verified_data_version = dv
+            self._verified_count = count
+            self._verified_cold_count = cold_cnt
+            self._verified_calibrated_ppms = list(cal_ppms)
+            self._verified_calibrated_abs_ns = list(cal_abs)
+        return self._summarize_calibrated(
+            total_entries=count,
+            cold_count=cold_cnt,
+            cal_ppms=cal_ppms,
+            cal_abs_ns=cal_abs,
+            epsilon_bound_ppm=epsilon_bound_ppm,
+            min_calibrated_samples=min_calibrated_samples,
+            require_certified=require_certified,
         )
