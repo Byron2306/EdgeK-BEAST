@@ -982,10 +982,16 @@ class ResourceAccounting:
 
 
 class WholeEconomyAccountant:
-    """Cost-weighted aggregate savings & conservative LCB vs best fixed eligible strategy."""
+    """Cost-weighted aggregate savings & conservative LCB with explicit dual comparators.
+
+    Reports BOTH:
+      1. global_best_fixed_comparator: adaptive vs single best fixed eligible strategy over the whole population.
+      2. per_block_best_fixed_oracle_comparator: stricter per-block oracle min(all eligible fixed strategies).
+    Asserts exact reconciliation abs(aggregate_savings_ms - sum_of_per_block_savings_ms) < 1e-6 for BOTH.
+    """
 
     def __init__(self) -> None:
-        self._paired_block_savings_ns: List[float] = []
+        self._block_records: List[Tuple[int, Dict[str, int]]] = []
         self._adaptive_total_ns: int = 0
         self._fixed_strategy_totals_ns: Dict[str, int] = {}
         self.resources = ResourceAccounting()
@@ -1002,21 +1008,18 @@ class WholeEconomyAccountant:
         storage_bytes: int = 0,
         network_bytes: int = 0,
     ) -> None:
-        self._adaptive_total_ns += max(0, int(adaptive_ns))
-        for name, val in fixed_baselines_ns.items():
-            self._fixed_strategy_totals_ns[name] = self._fixed_strategy_totals_ns.get(name, 0) + max(0, int(val))
-        if fixed_baselines_ns:
-            best_for_obs = min(int(v) for v in fixed_baselines_ns.values())
-            self._paired_block_savings_ns.append(float(best_for_obs - int(adaptive_ns)))
-        self.resources.latency_ns += max(0, int(adaptive_ns))
+        adp = max(0, int(adaptive_ns))
+        fixed_clean = {str(k): max(0, int(v)) for k, v in fixed_baselines_ns.items()}
+        self._block_records.append((adp, fixed_clean))
+        self._adaptive_total_ns += adp
+        for name, val in fixed_clean.items():
+            self._fixed_strategy_totals_ns[name] = self._fixed_strategy_totals_ns.get(name, 0) + val
+        self.resources.latency_ns += adp
         self.resources.compute_cpu_ns += max(0, int(cpu_ns))
         self.resources.storage_bytes += max(0, int(storage_bytes))
         self.resources.network_bytes += max(0, int(network_bytes))
 
-    def record_block_saving(self, saving_ns: float) -> None:
-        self._paired_block_savings_ns.append(float(saving_ns))
-
-    def finalize_summary(self, *, paired_vs_best_fixed_samples: Optional[Sequence[float]] = None) -> Dict[str, Any]:
+    def finalize_summary(self) -> Dict[str, Any]:
         e1, src = probe_rapl_energy_uj()
         self.resources.energy_measurement_source = src
         if self._energy_start_uj is not None and e1 is not None and e1 >= self._energy_start_uj:
@@ -1024,29 +1027,99 @@ class WholeEconomyAccountant:
         else:
             self.resources.energy_uj = None
 
+        n_blocks = len(self._block_records)
         if self._fixed_strategy_totals_ns:
-            best_fixed_name, best_fixed_ns = min(self._fixed_strategy_totals_ns.items(), key=lambda kv: kv[1])
+            best_fixed_name, best_fixed_total_ns = min(
+                self._fixed_strategy_totals_ns.items(), key=lambda kv: kv[1]
+            )
         else:
-            best_fixed_name, best_fixed_ns = "none", 0
+            best_fixed_name, best_fixed_total_ns = "none", 0
 
-        net_saving_ns = best_fixed_ns - self._adaptive_total_ns
-        speedup = round(best_fixed_ns / max(1, self._adaptive_total_ns), 4) if best_fixed_ns > 0 else 1.0
-        samples = list(paired_vs_best_fixed_samples) if paired_vs_best_fixed_samples is not None else list(self._paired_block_savings_ns)
-        mean_saving_per_block = (sum(samples) / len(samples)) if samples else 0.0
-        lcb95_per_block = _lcb95_mean(samples) if len(samples) >= 2 else mean_saving_per_block
-        lcb95_total_ns = lcb95_per_block * len(samples)
+        # 1. Global Best Fixed Eligible Strategy Comparator
+        global_block_savings_ns: List[float] = [
+            float(fixed.get(best_fixed_name, 0) - adp)
+            for adp, fixed in self._block_records
+        ]
+        global_agg_saving_ns = best_fixed_total_ns - self._adaptive_total_ns
+        global_sum_blocks_ns = sum(global_block_savings_ns)
+        global_agg_ms = global_agg_saving_ns / 1e6
+        global_sum_ms = global_sum_blocks_ns / 1e6
+        assert abs(global_agg_ms - global_sum_ms) < 1e-6, (
+            f"Global comparator reconciliation mismatch: {global_agg_ms} vs {global_sum_ms}"
+        )
+        global_mean_ns = (global_sum_blocks_ns / n_blocks) if n_blocks else 0.0
+        global_lcb_per_blk_ns = _lcb95_mean(global_block_savings_ns) if n_blocks >= 2 else global_mean_ns
+        global_lcb_agg_ns = global_lcb_per_blk_ns * n_blocks
+        global_speedup = round(best_fixed_total_ns / max(1, self._adaptive_total_ns), 4) if best_fixed_total_ns > 0 else 1.0
+
+        global_comp = {
+            "best_fixed_strategy": best_fixed_name,
+            "best_fixed_total_ms": round(best_fixed_total_ns / 1e6, 4),
+            "adaptive_total_ms": round(self._adaptive_total_ns / 1e6, 4),
+            "aggregate_savings_ms": round(global_agg_ms, 6),
+            "sum_of_per_block_savings_ms": round(global_sum_ms, 6),
+            "reconciliation_delta_ms": abs(global_agg_ms - global_sum_ms),
+            "net_speedup": global_speedup,
+            "paired_blocks": n_blocks,
+            "mean_block_savings_ms": round(global_mean_ns / 1e6, 4),
+            "lcb95_block_savings_ms": round(global_lcb_per_blk_ns / 1e6, 4),
+            "lcb95_aggregate_savings_ms": round(global_lcb_agg_ns / 1e6, 4),
+            "lcb95_positive": bool(global_lcb_per_blk_ns > 0.0 and global_agg_saving_ns > 0),
+        }
+
+        # 2. Stricter Per-Block Best-Fixed Oracle Comparator
+        oracle_winner_counts: Dict[str, int] = {k: 0 for k in self._fixed_strategy_totals_ns}
+        oracle_block_savings_ns: List[float] = []
+        oracle_total_ns = 0
+        for adp, fixed in self._block_records:
+            if fixed:
+                win_name, win_ns = min(fixed.items(), key=lambda kv: kv[1])
+                oracle_winner_counts[win_name] = oracle_winner_counts.get(win_name, 0) + 1
+                oracle_total_ns += win_ns
+                oracle_block_savings_ns.append(float(win_ns - adp))
+            else:
+                oracle_block_savings_ns.append(0.0)
+
+        oracle_agg_saving_ns = oracle_total_ns - self._adaptive_total_ns
+        oracle_sum_blocks_ns = sum(oracle_block_savings_ns)
+        oracle_agg_ms = oracle_agg_saving_ns / 1e6
+        oracle_sum_ms = oracle_sum_blocks_ns / 1e6
+        assert abs(oracle_agg_ms - oracle_sum_ms) < 1e-6, (
+            f"Oracle comparator reconciliation mismatch: {oracle_agg_ms} vs {oracle_sum_ms}"
+        )
+        oracle_mean_ns = (oracle_sum_blocks_ns / n_blocks) if n_blocks else 0.0
+        oracle_lcb_per_blk_ns = _lcb95_mean(oracle_block_savings_ns) if n_blocks >= 2 else oracle_mean_ns
+        oracle_lcb_agg_ns = oracle_lcb_per_blk_ns * n_blocks
+        oracle_speedup = round(oracle_total_ns / max(1, self._adaptive_total_ns), 4) if oracle_total_ns > 0 else 1.0
+
+        oracle_comp = {
+            "oracle_winner_counts": oracle_winner_counts,
+            "oracle_fixed_total_ms": round(oracle_total_ns / 1e6, 4),
+            "adaptive_total_ms": round(self._adaptive_total_ns / 1e6, 4),
+            "aggregate_savings_ms": round(oracle_agg_ms, 6),
+            "sum_of_per_block_savings_ms": round(oracle_sum_ms, 6),
+            "reconciliation_delta_ms": abs(oracle_agg_ms - oracle_sum_ms),
+            "net_speedup": oracle_speedup,
+            "paired_blocks": n_blocks,
+            "mean_block_savings_ms": round(oracle_mean_ns / 1e6, 4),
+            "lcb95_block_savings_ms": round(oracle_lcb_per_blk_ns / 1e6, 4),
+            "lcb95_aggregate_savings_ms": round(oracle_lcb_agg_ns / 1e6, 4),
+            "lcb95_positive": bool(oracle_lcb_per_blk_ns > 0.0 and oracle_agg_saving_ns > 0),
+        }
 
         return {
             "adaptive_total_ns": self._adaptive_total_ns,
             "fixed_strategy_totals_ns": dict(self._fixed_strategy_totals_ns),
             "best_fixed_eligible_strategy": best_fixed_name,
-            "best_fixed_total_ns": best_fixed_ns,
-            "net_saving_vs_best_fixed_ns": net_saving_ns,
-            "net_speedup_vs_best_fixed_x": speedup,
-            "paired_samples": len(samples),
-            "mean_saving_per_sample_ns": round(mean_saving_per_block, 2),
-            "lcb95_saving_per_sample_ns": round(lcb95_per_block, 2),
-            "lcb95_aggregate_saving_ns": round(lcb95_total_ns, 2),
-            "lcb95_positive": bool(lcb95_per_block > 0.0 and net_saving_ns > 0),
+            "best_fixed_total_ns": best_fixed_total_ns,
+            "net_saving_vs_best_fixed_ns": global_agg_saving_ns,
+            "net_speedup_vs_best_fixed_x": global_speedup,
+            "paired_samples": n_blocks,
+            "mean_saving_per_sample_ns": round(global_mean_ns, 2),
+            "lcb95_saving_per_sample_ns": round(global_lcb_per_blk_ns, 2),
+            "lcb95_aggregate_saving_ns": round(global_lcb_agg_ns, 2),
+            "lcb95_positive": bool(global_comp["lcb95_positive"] and oracle_comp["lcb95_positive"]),
+            "global_best_fixed_comparator": global_comp,
+            "per_block_best_fixed_oracle_comparator": oracle_comp,
             "separate_resource_accounting": self.resources.to_dict(),
         }

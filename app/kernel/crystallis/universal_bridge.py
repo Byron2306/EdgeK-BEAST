@@ -272,7 +272,6 @@ class UniversalCrystallisBridge:
             default_root.mkdir(parents=True, exist_ok=True)
             db_path = default_root / "universal_memoria.sqlite3"
         self.db_path = Path(db_path)
-        self.store = MemoriaImmortalisStore(self.db_path)
         self._lock = threading.RLock()
         self._policy_epoch = int(policy_epoch)
         self._generation = int(generation)
@@ -284,6 +283,11 @@ class UniversalCrystallisBridge:
         self._shared_wal_conn = sqlite3.connect(str(self.db_path), timeout=10.0, check_same_thread=False)
         self._shared_wal_conn.execute("PRAGMA journal_mode=WAL;")
         self._shared_wal_conn.execute("PRAGMA synchronous=NORMAL;")
+        self.store = MemoriaImmortalisStore(
+            self.db_path,
+            shared_conn=self._shared_wal_conn,
+            shared_lock=self._shared_wal_lock,
+        )
         self.event_chain = TamperEvidentEventChain(self.db_path, shared_conn=self._shared_wal_conn, shared_lock=self._shared_wal_lock)
         self.provenance = EmpiricalProvenanceLedger(self.db_path, shared_conn=self._shared_wal_conn, shared_lock=self._shared_wal_lock)
         self._epsilon_bound_ppm: float = EmpiricalProvenanceLedger.DEFAULT_EPSILON_BOUND_PPM

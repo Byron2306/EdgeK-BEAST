@@ -248,3 +248,25 @@ def test_conservative_multi_strategy_selector_and_whole_economy_accountant() -> 
     assert summary["separate_resource_accounting"]["energy_measurement_source"] == e_src
     if e_uj is None:
         assert summary["separate_resource_accounting"]["energy_uj"] is None
+
+
+def test_whole_economy_accountant_dual_comparator_exact_reconciliation() -> None:
+    acc = WholeEconomyAccountant()
+    # Mix blocks where strategy A wins some blocks and strategy B wins other blocks!
+    blocks = [
+        (500_000, {"fixed_a": 1_000_000, "fixed_b": 1_200_000}),
+        (520_000, {"fixed_a": 1_100_000, "fixed_b": 900_000}),
+        (480_000, {"fixed_a": 950_000, "fixed_b": 1_300_000}),
+        (510_000, {"fixed_a": 1_050_000, "fixed_b": 850_000}),
+        (490_000, {"fixed_a": 1_000_000, "fixed_b": 1_100_000}),
+    ]
+    for adp, fixed in blocks:
+        acc.record_observation(adaptive_ns=adp, fixed_baselines_ns=fixed)
+    s = acc.finalize_summary()
+    g = s["global_best_fixed_comparator"]
+    o = s["per_block_best_fixed_oracle_comparator"]
+    assert abs(g["aggregate_savings_ms"] - g["sum_of_per_block_savings_ms"]) < 1e-6
+    assert abs(o["aggregate_savings_ms"] - o["sum_of_per_block_savings_ms"]) < 1e-6
+    assert o["aggregate_savings_ms"] < g["aggregate_savings_ms"]  # oracle is strictly tighter!
+    assert o["oracle_winner_counts"]["fixed_a"] == 3 and o["oracle_winner_counts"]["fixed_b"] == 2
+    assert g["lcb95_positive"] is True and o["lcb95_positive"] is True

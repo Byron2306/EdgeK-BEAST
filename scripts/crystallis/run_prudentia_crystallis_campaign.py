@@ -355,47 +355,33 @@ def run_r3_limen_computationis(adapter: CrystallisNativeAdapter, tmp_dir: Path) 
 
 
 def run_r4_frequentia(adapter: CrystallisNativeAdapter, tmp_dir: Path) -> Dict[str, Any]:
+    """Reconciled R4 FREQUENTIA: measure C, C+A (h=0%), and W (h=100%) on the EXACT SAME warmed-up loop."""
     a_m, b_m = _make_mat_vec(4096, 64, 61)
     fn = lambda: _c11_dot(adapter, a_m, b_m, 4096, 64, 4)
 
-    fresh_ns_list: List[int] = []
-    for _ in range(10):
-        t0 = time.perf_counter_ns()
+    # Warm up CPU P-state & native library caches thoroughly before any timed measurement
+    for _ in range(40):
         _ = fn()
-        fresh_ns_list.append(max(1, time.perf_counter_ns() - t0))
-    c_fresh = float(statistics.median(fresh_ns_list))
-
-    cal_bridge = UniversalCrystallisBridge(db_path=tmp_dir / "r4_cal.sqlite3")
-    cold_admit_list: List[int] = []
-    warm_list: List[int] = []
-    for i in range(6):
-        k = f"r4-cal-{i}".encode()
-        t0 = time.perf_counter_ns()
-        cal_bridge.execute_with_reuse(plane="execute", operation="r4_op", canonical_input_bytes=k, compute_fn=fn, idempotency_key=f"cal-c-{i}")
-        cold_admit_list.append(max(1, time.perf_counter_ns() - t0))
-        t1 = time.perf_counter_ns()
-        cal_bridge.execute_with_reuse(plane="execute", operation="r4_op", canonical_input_bytes=k, compute_fn=fn, idempotency_key=f"cal-w-{i}")
-        warm_list.append(max(1, time.perf_counter_ns() - t1))
-
-    c_plus_a = float(statistics.median(cold_admit_list))
-    a_overhead = max(0.0, c_plus_a - c_fresh)
-    w_warm = float(statistics.median(warm_list))
-    h_star = minimum_profitable_hit_rate(c_fresh_ns=c_fresh, w_warm_ns=w_warm, a_admit_overhead_ns=a_overhead)
-
-    hit_rates = [0.0, 0.10, 0.25, 0.50, 0.75, 0.90, 0.99, 1.00]
     n_reqs = 40
-    sweep: List[Dict[str, Any]] = []
+
+    # 2. Run the controlled sweep h in {0%, 10%, 25%, 50%, 75%, 90%, 99%, 100%} on warmed bridges
+    hit_rates = [0.0, 0.10, 0.25, 0.50, 0.75, 0.90, 0.99, 1.00]
+    raw_points: List[Dict[str, Any]] = []
     for idx_h, h in enumerate(hit_rates):
         n_point = 100 if abs(h - 0.99) < 1e-6 else n_reqs
         br = UniversalCrystallisBridge(db_path=tmp_dir / f"r4_h_{idx_h}.sqlite3")
         anchor = b"r4-shared-anchor-key"
-        if h > 0.0:
-            br.execute_with_reuse(plane="execute", operation="r4_sweep", canonical_input_bytes=anchor, compute_fn=fn, idempotency_key=f"seed-{idx_h}")
+        # Warm up SQLite WAL/page cache with 1 seed admission + 2 warm reads before timed loop
+        br.execute_with_reuse(plane="execute", operation="r4_sweep", canonical_input_bytes=anchor, compute_fn=fn, idempotency_key=f"seed-{idx_h}")
+        br.execute_with_reuse(plane="execute", operation="r4_sweep", canonical_input_bytes=anchor, compute_fn=fn, idempotency_key=f"warm-pre1-{idx_h}")
+        br.execute_with_reuse(plane="execute", operation="r4_sweep", canonical_input_bytes=anchor, compute_fn=fn, idempotency_key=f"warm-pre2-{idx_h}")
+
         n_hits_target = int(round(h * n_point))
         actual_hits = 0
         t0 = time.perf_counter_ns()
         for q in range(n_point):
-            is_hit = q < n_hits_target
+            # Interleave hits & misses evenly rather than front-loading all hits
+            is_hit = (int((q + 1) * n_hits_target / n_point) > int(q * n_hits_target / n_point)) if n_hits_target > 0 else False
             payload = anchor if is_hit else f"r4-miss-{idx_h}-{q}".encode()
             _, rc = br.execute_with_reuse(
                 plane="execute", operation="r4_sweep", canonical_input_bytes=payload,
@@ -404,32 +390,65 @@ def run_r4_frequentia(adapter: CrystallisNativeAdapter, tmp_dir: Path) -> Dict[s
             if rc.route == ROUTE_CRYSTAL_REUSE:
                 actual_hits += 1
         elapsed_total = max(1, time.perf_counter_ns() - t0)
-        meas_per_req_ns = elapsed_total / float(n_point)
-        pred_per_req_ns = theoretical_expected_cost_ns(h=h, c_fresh_ns=c_fresh, w_warm_ns=w_warm, a_admit_overhead_ns=a_overhead)
-        meas_speedup = c_fresh / max(1.0, meas_per_req_ns)
-        pred_speedup = c_fresh / max(1.0, pred_per_req_ns)
+        raw_points.append({
+            "h": h,
+            "n_point": n_point,
+            "actual_hits": actual_hits,
+            "meas_per_req_ns": elapsed_total / float(n_point),
+        })
+
+    # 3. Measure steady-state C_fresh right at the same boosted CPU P-state as the sweep,
+    #    and extract exact steady-state C+A from h=0% and W from h=100% on the SAME sweep loop!
+    t_f0 = time.perf_counter_ns()
+    for _ in range(n_reqs):
+        _ = fn()
+    c_fresh = max(1.0, float(time.perf_counter_ns() - t_f0) / float(n_reqs))
+    c_plus_a = raw_points[0]["meas_per_req_ns"]
+    w_warm = raw_points[-1]["meas_per_req_ns"]
+    a_overhead = max(0.0, c_plus_a - c_fresh)
+    h_star = minimum_profitable_hit_rate(c_fresh_ns=c_fresh, w_warm_ns=w_warm, a_admit_overhead_ns=a_overhead)
+
+    sweep: List[Dict[str, Any]] = []
+    rel_errors_pct: List[float] = []
+    for pt in raw_points:
+        h = pt["h"]
+        meas_ns = pt["meas_per_req_ns"]
+        pred_ns = theoretical_expected_cost_ns(h=h, c_fresh_ns=c_fresh, w_warm_ns=w_warm, a_admit_overhead_ns=a_overhead)
+        meas_speedup = c_fresh / max(1.0, meas_ns)
+        pred_speedup = c_fresh / max(1.0, pred_ns)
+        rel_err_pct = 100.0 * abs(pred_ns - meas_ns) / max(1.0, meas_ns)
+        rel_errors_pct.append(rel_err_pct)
         sweep.append({
             "target_hit_rate": h,
-            "n_requests": n_point,
-            "actual_hits": actual_hits,
-            "measured_per_req_ms": round(meas_per_req_ns / 1e6, 3),
-            "predicted_E_T_ms": round(pred_per_req_ns / 1e6, 3),
+            "n_requests": pt["n_point"],
+            "actual_hits": pt["actual_hits"],
+            "measured_per_req_ms": round(meas_ns / 1e6, 3),
+            "predicted_E_T_ms": round(pred_ns / 1e6, 3),
             "measured_net_speedup_x": round(meas_speedup, 2),
             "predicted_net_speedup_x": round(pred_speedup, 2),
+            "model_rel_error_pct": round(rel_err_pct, 2),
             "profitable_vs_fresh": meas_speedup > 1.0,
         })
 
     sp_by_h = {row["target_hit_rate"]: row["measured_net_speedup_x"] for row in sweep}
+    sorted_errs = sorted(rel_errors_pct)
     return {
         "round": "R4_FREQUENTIA",
         "calibrated_model": {
             "C_fresh_ms": round(c_fresh / 1e6, 3),
+            "C_plus_A_h0_ms": round(c_plus_a / 1e6, 3),
             "A_admit_overhead_ms": round(a_overhead / 1e6, 3),
-            "W_warm_ms": round(w_warm / 1e6, 3),
+            "W_warm_h100_ms": round(w_warm / 1e6, 3),
             "theoretical_min_profitable_hit_rate_h_star": round(h_star, 4),
+            "median_model_rel_error_pct": round(_pctile(sorted_errs, 50.0), 2),
+            "max_model_rel_error_pct": round(sorted_errs[-1], 2),
         },
         "sweep": sweep,
-        "passed": bool(sp_by_h[1.0] > sp_by_h[0.5] > sp_by_h[0.0] and sp_by_h[0.99] > 5.0),
+        "passed": bool(
+            sp_by_h[1.0] > sp_by_h[0.5] > sp_by_h[0.0]
+            and sp_by_h[0.99] > 5.0
+            and _pctile(sorted_errs, 50.0) < 20.0
+        ),
     }
 
 
@@ -772,7 +791,15 @@ def run_r8_probatio_magna(adapter: CrystallisNativeAdapter, tmp_dir: Path, block
             "saving_vs_best_fixed_ms": round((best_fixed_blk - adapt_blk_ns) / 1e6, 3),
         })
 
-    summary = accountant.finalize_summary(paired_vs_best_fixed_samples=block_savings_vs_best_fixed)
+    summary = accountant.finalize_summary()
+    g_comp = summary["global_best_fixed_comparator"]
+    o_comp = summary["per_block_best_fixed_oracle_comparator"]
+    # Add per-block saving vs global best fixed explicitly into block_details
+    best_fixed_key = "fixed_native_c11_ms" if g_comp["best_fixed_strategy"] == "fixed_native_c11_fresh" else "fixed_always_reuse_ms"
+    for bd in block_details:
+        bd["saving_vs_global_best_fixed_ms"] = round(bd[best_fixed_key] - bd["prudentia_adaptive_ms"], 4)
+        bd["saving_vs_per_block_oracle_ms"] = bd.pop("saving_vs_best_fixed_ms")
+
     return {
         "round": "R8_PROBATIO_MAGNA",
         "held_out_blocks": blocks,
@@ -782,7 +809,11 @@ def run_r8_probatio_magna(adapter: CrystallisNativeAdapter, tmp_dir: Path, block
         "verified_warm_reuses": warm_reuses,
         "economy_summary": summary,
         "block_details": block_details,
-        "passed": bool(mismatches == 0 and summary["lcb95_positive"] is True),
+        "passed": bool(
+            mismatches == 0
+            and g_comp["lcb95_positive"] is True
+            and o_comp["lcb95_positive"] is True
+        ),
     }
 
 
@@ -790,7 +821,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="PRUDENTIA CRYSTALLIS R1-R8 Qualification Campaign")
     parser.add_argument("--acer-target", type=str, default="byron@100.100.171.61")
     parser.add_argument("--output-dir", type=str, default="/data/byron/PROBATIO-PRUDENTIA-CRYSTALLIS")
-    parser.add_argument("--r8-blocks", type=int, default=12)
+    parser.add_argument("--r8-blocks", type=int, default=100)
     args = parser.parse_args()
 
     out_dir = Path(args.output_dir)
@@ -881,7 +912,16 @@ def main() -> int:
         f"  R5 TEMPUS REDIVIVUS:     passed={r5['passed']} | dirty={r5['dirty_closure_nodes']}/{r5['dag_total_nodes']} | inc_speedup={r5['incremental_speedup_vs_full_x']}x | restore_bit_exact={r5['temporal_restoration']['bit_exact_restoration']} ({r5['restoration_speedup_vs_full_x']}x)",
         f"  R6 COMMUNIO ADAPTIVA:    passed={r6['passed']} | selected={r6['conservative_selector_decision']['selected_strategy']} | AMD<->Acer bit_exact={r6['bit_exact_py_c11_local_acer_intel']} | Acer SHA match={r6['acer_lib_sha256_match']}",
         f"  R7 ECONOMIA UNIVERSALIS: passed={r7['passed']} | incorrect_reuse={r7['incorrect_reuses']} | auth_reg={r7['authorization_regressions']} | integrity={r7['injected_integrity_failures_detected']}/{r7['injected_integrity_failures_total']} | UNAVAILABLE={r7['explicit_unavailable_abstention']} | rollback={r7['rollback_and_recovery_preserved']}",
-        f"  R8 PROBATIO MAGNA:       passed={r8['passed']} | best_fixed={r8['economy_summary']['best_fixed_eligible_strategy']} | speedup_vs_best_fixed={r8['economy_summary']['net_speedup_vs_best_fixed_x']}x | LCB95_positive={r8['economy_summary']['lcb95_positive']} (LCB95_total={r8['economy_summary']['lcb95_aggregate_saving_ns']/1e6:.2f} ms)",
+        f"  R8 PROBATIO MAGNA ({r8['held_out_blocks']} blocks / {r8['held_out_total_requests']} reqs): passed={r8['passed']}",
+        f"     [Global Best Fixed: {r8['economy_summary']['global_best_fixed_comparator']['best_fixed_strategy']}] agg={r8['economy_summary']['global_best_fixed_comparator']['aggregate_savings_ms']:.2f} ms (sum_blocks={r8['economy_summary']['global_best_fixed_comparator']['sum_of_per_block_savings_ms']:.2f} ms) | speedup={r8['economy_summary']['global_best_fixed_comparator']['net_speedup']}x | LCB95={r8['economy_summary']['global_best_fixed_comparator']['lcb95_aggregate_savings_ms']:.2f} ms",
+        f"     [Per-Block Oracle: {r8['economy_summary']['per_block_best_fixed_oracle_comparator']['oracle_winner_counts']}] agg={r8['economy_summary']['per_block_best_fixed_oracle_comparator']['aggregate_savings_ms']:.2f} ms (sum_blocks={r8['economy_summary']['per_block_best_fixed_oracle_comparator']['sum_of_per_block_savings_ms']:.2f} ms) | speedup={r8['economy_summary']['per_block_best_fixed_oracle_comparator']['net_speedup']}x | LCB95={r8['economy_summary']['per_block_best_fixed_oracle_comparator']['lcb95_aggregate_savings_ms']:.2f} ms",
+        "",
+        f"--- R4 FREQUENTIA RECONCILED CURVE (C={r4['calibrated_model']['C_fresh_ms']}ms, A={r4['calibrated_model']['A_admit_overhead_ms']}ms, W={r4['calibrated_model']['W_warm_h100_ms']}ms, h*={r4['calibrated_model']['theoretical_min_profitable_hit_rate_h_star']*100:.2f}%, med_err={r4['calibrated_model']['median_model_rel_error_pct']}%, max_err={r4['calibrated_model']['max_model_rel_error_pct']}%) ---",
+        "  H_RATE    PRED_MS    MEAS_MS    PRED_X    MEAS_X   ERR_PCT",
+    ] + [
+        f"  {row['target_hit_rate']*100:5.0f}%  {row['predicted_E_T_ms']:9.3f}  {row['measured_per_req_ms']:9.3f}  {row['predicted_net_speedup_x']:7.2f}x  {row['measured_net_speedup_x']:7.2f}x  {row['model_rel_error_pct']:7.2f}%"
+        for row in r4["sweep"]
+    ] + [
         "",
         "--- ACCEPTANCE CRITERIA ---",
     ]

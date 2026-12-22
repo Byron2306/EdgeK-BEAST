@@ -181,19 +181,44 @@ class MemoriaLookupResult:
 class MemoriaImmortalisStore:
     """SQLite WAL persistent verified crystal store surviving process restarts."""
 
-    def __init__(self, db_path: Path) -> None:
+    def __init__(
+        self,
+        db_path: Path,
+        *,
+        shared_conn: Optional[sqlite3.Connection] = None,
+        shared_lock: Optional[Any] = None,
+    ) -> None:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._shared_conn: Optional[sqlite3.Connection] = shared_conn
+        self._shared_lock = shared_lock
         self._init_schema()
 
     def _connect(self) -> sqlite3.Connection:
+        if self._shared_conn is not None:
+            return self._shared_conn
         conn = sqlite3.connect(str(self.db_path), timeout=10.0)
         conn.execute("PRAGMA journal_mode=WAL;")
         conn.execute("PRAGMA synchronous=FULL;")
         return conn
 
+    def _locked_conn(self):
+        import contextlib
+        @contextlib.contextmanager
+        def _cm():
+            if self._shared_lock is not None:
+                with self._shared_lock:
+                    yield self._connect()
+            else:
+                conn = self._connect()
+                try:
+                    yield conn
+                finally:
+                    conn.close()
+        return _cm()
+
     def _init_schema(self) -> None:
-        with self._connect() as conn:
+        with self._locked_conn() as conn:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS memoria_crystals (
@@ -224,7 +249,7 @@ class MemoriaImmortalisStore:
     ) -> str:
         tkey = key.digest()
         psha = _sha256_hex(payload_bytes)
-        with self._connect() as conn:
+        with self._locked_conn() as conn:
             conn.execute(
                 """
                 INSERT OR REPLACE INTO memoria_crystals (
@@ -251,7 +276,7 @@ class MemoriaImmortalisStore:
         return tkey
 
     def revoke_key(self, temporal_key_digest: str) -> None:
-        with self._connect() as conn:
+        with self._locked_conn() as conn:
             conn.execute(
                 "UPDATE memoria_crystals SET revoked = 1 WHERE temporal_key = ?",
                 (temporal_key_digest,),
@@ -275,7 +300,7 @@ class MemoriaImmortalisStore:
             return MemoriaLookupResult(False, "PERPETUA_FLAG_OFF", b"", "", time.perf_counter_ns() - t0)
 
         tkey = key.digest()
-        with self._connect() as conn:
+        with self._locked_conn() as conn:
             row = conn.execute(
                 """
                 SELECT abi_version, lib_sha256, policy_epoch, generation,
