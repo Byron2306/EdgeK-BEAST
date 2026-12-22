@@ -131,6 +131,8 @@ class Executor:
         self.crystallis_bridge = bridge
         exec_idem_key = f"exec:{getattr(ir, 'request_id', None) or id(ir)}"
         canonical_in = canonical_execution_input_bytes(ir, provider_name)
+        _ledger_obj = getattr(compute_interceptor, "ledger", None)
+        _ledger_scope = (str(getattr(_ledger_obj, "db_path", "default")),)
 
         # Approval-gated requests NEVER enter Crystallis reuse or native displacement.
         if approval_req:
@@ -188,6 +190,7 @@ class Executor:
                 operation="deterministic_route",
                 canonical_input_bytes=canonical_in,
                 idempotency_key=exec_idem_key,
+                dependency_serials=_ledger_scope,
                 denied=False,
                 approval_required=False,
                 has_external_side_effects=False,
@@ -213,35 +216,40 @@ class Executor:
         compute_route = compute_interceptor.execution_route(compute)
 
         if compute_route == "deterministic":
+            def _build_full_deterministic_response() -> bytes:
+                base_resp = compute_interceptor.deterministic_response(compute)
+                rcpt_inner = compute_interceptor.complete(
+                    compute,
+                    response=base_resp,
+                    status="deterministic_succeeded",
+                    provider_execution_requested=False,
+                    behavior_preserved=True,
+                )
+                base_resp["edgek_compute"] = self._compute_summary(compute, rcpt_inner)
+                base_resp["edgek_runtime"] = {
+                    "attempt_id": "",
+                    "provider": "deterministic_transform",
+                    "timeout_seconds": 0,
+                }
+                return json.dumps(base_resp, sort_keys=True).encode("utf-8")
+
             raw_out, cryst_rcpt = bridge.execute_with_reuse(
                 plane="execute",
                 operation="deterministic_route",
                 canonical_input_bytes=canonical_in,
-                compute_fn=lambda: json.dumps(compute_interceptor.deterministic_response(compute), sort_keys=True).encode("utf-8"),
+                compute_fn=_build_full_deterministic_response,
                 idempotency_key=exec_idem_key,
+                dependency_serials=_ledger_scope,
                 denied=False,
                 approval_required=False,
                 has_external_side_effects=side_fx,
                 deterministic=not side_fx,
-                ledger=getattr(compute_interceptor, "ledger", None),
+                ledger=_ledger_obj,
                 precomputed_input_sha256=meta.get("precomputed_input_sha256"),
                 precomputed_identity_key=meta.get("precomputed_identity_key"),
             )
             response = json.loads(raw_out.decode("utf-8")) if raw_out else compute_interceptor.deterministic_response(compute)
             response["crystallis_universal"] = cryst_rcpt.to_dict()
-            receipt = compute_interceptor.complete(
-                compute,
-                response=response,
-                status="deterministic_succeeded",
-                provider_execution_requested=False,
-                behavior_preserved=True,
-            )
-            response["edgek_compute"] = self._compute_summary(compute, receipt)
-            response["edgek_runtime"] = {
-                "attempt_id": "",
-                "provider": "deterministic_transform",
-                "timeout_seconds": 0,
-            }
             return response
         if compute_route == "reuse":
             response = compute_interceptor.reuse_response(compute)
