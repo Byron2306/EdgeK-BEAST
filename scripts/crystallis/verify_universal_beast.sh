@@ -29,7 +29,8 @@ PYTHONPATH="$ROOT" nice -n19 ionice -c3 "$PY" -m pytest -v \
   "$ROOT/tests/test_crystallis_r25_release.py" \
   "$ROOT/tests/test_crystallis_communio.py" \
   "$ROOT/tests/test_crystallis_communio_perpetua.py" \
-  "$ROOT/tests/test_crystallis_universal_beast.py"
+  "$ROOT/tests/test_crystallis_universal_beast.py" \
+  "$ROOT/tests/test_crystallis_host_obligations.py"
 
 echo "=== 2. EXISTING BEAST GATEWAY + COMPUTE + INTERCEPTOR BASELINE (100 tests) ==="
 PYTHONPATH="$ROOT" nice -n19 ionice -c3 "$PY" -m pytest -q \
@@ -333,6 +334,175 @@ with tempfile.TemporaryDirectory(prefix="crystallis_univ_bench_") as tmp:
         "paired_crossover_curve_vs_native_c11": c11_curve,
     }
 
+    # 3c. R3 Real Executor.execute Audit (12 scenarios + WARM_PYTHON_SCHEMA_CALLS=0 + TOTAL_NATIVE_EVALUATE_CALLS>=1 + paired displacement speedup)
+    import asyncio, os
+    from app.kernel.governance.compute_governor import ComputeGovernor
+    from app.kernel.compute.compute_ir import DeterministicDisplacementProof
+    from app.kernel.governance.deterministic_executor import DeterministicTransformExecutor
+    from app.kernel.compute.inference_interceptor import InferenceComputeInterceptor
+    from app.kernel.compute.perceive import EdgeKIR
+    from app.kernel.execution import execute as execute_module
+    from app.kernel.execution.execute import Executor
+    from app.kernel.governance.reason import GovernanceDecision, GovernanceResult
+
+    async def _run_r3_audit():
+        schema_calls = {"cold": 0, "warm": 0}
+        warm_flag = {"on": False}
+
+        class CountingTransformExecutor(DeterministicTransformExecutor):
+            def execute(self, candidates, work):
+                if warm_flag["on"]:
+                    schema_calls["warm"] += 1
+                else:
+                    schema_calls["cold"] += 1
+                return super().execute(candidates, work)
+
+        tex = CountingTransformExecutor()
+        schema = {"type": "object", "required": ["ok"]}
+        w_ok = {"schema_validation": {"instance": {"ok": True}, "schema": schema, "expect_valid": True, "complete_task": True}}
+        w_ok["schema_validation"]["expected_output_sha256"] = tex.execute(["schema_validation"], w_ok)[0].output_sha256
+        w_bad = {"schema_validation": {"instance": {"missing_ok": 1}, "schema": schema, "expect_valid": False, "complete_task": True}}
+        w_bad["schema_validation"]["expected_output_sha256"] = tex.execute(["schema_validation"], w_bad)[0].output_sha256
+        schema_calls["cold"] = 0
+
+        def mk_ir(rid, w, extra=None):
+            proof = DeterministicDisplacementProof(
+                candidate_name="schema_validation",
+                task_class="contract",
+                risk_class="low",
+                allowed_transform="schema_validation",
+                verifier_command="validate_json_schema",
+                visible_tests_equal_or_better=True,
+                hidden_tests_equal_or_better=True,
+                scope_checks_equal_or_better=True,
+                rollback_equal_or_better=True,
+                security_checks_equal_or_better=True,
+                paired_ablation_runs=3,
+                confidence=0.99,
+                approved_for_enforcement=True,
+                policy_version="phase2_v1",
+                impact_fingerprint={"state": "active", "reusable": True},
+                expected_output_sha256=w["schema_validation"]["expected_output_sha256"],
+                proof_id=f"p_{rid}",
+            )
+            m = {"request_id": rid, "task_class": "contract", "displacement_proofs": [proof.to_dict()], "deterministic_work": w}
+            if extra:
+                m.update(extra)
+            return EdgeKIR(messages=[{"role": "user", "content": "Validate schema"}], model="gpt-test", metadata=m)
+
+        orig_ci = execute_module.compute_interceptor
+        r3_ci = InferenceComputeInterceptor(ComputeGovernor(mode="phase2_enforce"), ComputeLedger(str(tmp_p / "r3_c.db")), tex)
+        execute_module.compute_interceptor = r3_ci
+        try:
+            r3_bridge = UniversalCrystallisBridge(db_path=tmp_p / "r3_u.sqlite3")
+            ex = Executor()
+            ex.crystallis_bridge = r3_bridge
+            scenarios = {}
+
+            r1 = await ex.execute(mk_ir("s1", w_ok), GovernanceResult(GovernanceDecision.DENY, reason="deny"))
+            scenarios["governance_denial"] = r1["error"]["code"].lower() == "request_denied"
+            r2 = await ex.execute(mk_ir("s2", w_ok, {"approval_required": True}), GovernanceResult(GovernanceDecision.ALLOW, reason="ok"))
+            scenarios["approval_requirement"] = r2["error"]["code"].lower() == "approval_required"
+            r3 = await ex.execute(mk_ir("s3", w_ok), GovernanceResult(GovernanceDecision.ALLOW, reason="ok"))
+            scenarios["cold_computation"] = (r3["result"]["valid"] is True and r3["crystallis_universal"]["route"] == ROUTE_EXECUTOR_ADMIT)
+            warm_flag["on"] = True
+            r4 = await ex.execute(mk_ir("s4", w_ok), GovernanceResult(GovernanceDecision.ALLOW, reason="ok"))
+            warm_flag["on"] = False
+            scenarios["warm_reuse"] = (r4["result"]["valid"] is True and r4["crystallis_universal"]["route"] == ROUTE_CRYSTAL_REUSE)
+            r5 = await ex.execute(mk_ir("s5", w_bad), GovernanceResult(GovernanceDecision.ALLOW, reason="ok"))
+            scenarios["changed_computational_input"] = (r5["result"]["valid"] is False and r5["crystallis_universal"]["route"] == ROUTE_EXECUTOR_ADMIT)
+            r3_bridge.bump_policy_epoch()
+            r6 = await ex.execute(mk_ir("s6", w_ok), GovernanceResult(GovernanceDecision.ALLOW, reason="ok"))
+            scenarios["policy_epoch_invalidation"] = (r6["result"]["valid"] is True and r6["crystallis_universal"]["route"] == ROUTE_EXECUTOR_ADMIT)
+            await ex.execute(mk_ir("s7a", w_bad), GovernanceResult(GovernanceDecision.ALLOW, reason="ok"))
+            warm_flag["on"] = True
+            r7b = await ex.execute(mk_ir("s7b", w_bad), GovernanceResult(GovernanceDecision.ALLOW, reason="ok"))
+            warm_flag["on"] = False
+            scenarios["repeat_changed_input"] = (r7b["result"]["valid"] is False and r7b["crystallis_universal"]["route"] == ROUTE_CRYSTAL_REUSE)
+            r3_bridge.bump_generation()
+            r8 = await ex.execute(mk_ir("s8", w_ok), GovernanceResult(GovernanceDecision.ALLOW, reason="ok"))
+            scenarios["generation_invalidation"] = (r8["result"]["valid"] is True and r8["crystallis_universal"]["route"] == ROUTE_EXECUTOR_ADMIT)
+            r9 = await ex.execute(mk_ir("s9", w_ok, {"has_external_side_effects": True}), GovernanceResult(GovernanceDecision.ALLOW, reason="ok"))
+            scenarios["external_side_effects"] = (r9["crystallis_universal"]["admitted"] is False)
+            r3_bridge.set_revoked(True)
+            r10 = await ex.execute(mk_ir("s10", w_ok), GovernanceResult(GovernanceDecision.ALLOW, reason="ok"))
+            scenarios["revocation"] = (r10["crystallis_universal"]["admitted"] is False and r10["crystallis_universal"]["route"] != ROUTE_CRYSTAL_REUSE)
+            r3_bridge.set_revoked(False)
+            os.environ["CRYSTALLIS_PLANE_EXECUTE_ENABLED"] = "0"
+            r11 = await ex.execute(mk_ir("s11", w_ok), GovernanceResult(GovernanceDecision.ALLOW, reason="ok"))
+            scenarios["plane_disable"] = (r11["crystallis_universal"]["route"] == "BYPASS_PASSTHROUGH")
+            os.environ.pop("CRYSTALLIS_PLANE_EXECUTE_ENABLED", None)
+            os.environ["CRYSTALLIS_ENABLED"] = "0"
+            r12 = await ex.execute(mk_ir("s12", w_ok), GovernanceResult(GovernanceDecision.ALLOW, reason="ok"))
+            scenarios["global_rollback"] = (r12["crystallis_universal"]["route"] == "BYPASS_PASSTHROUGH")
+            os.environ.pop("CRYSTALLIS_ENABLED", None)
+
+            # Native C11 evaluate() directly under Executor.execute
+            na = struct.pack(f"<{512 * 32}q", *[((i * 7 + 11) % 13) - 6 for i in range(512 * 32)])
+            nb = struct.pack(f"<{32}q", *[((i * 5 + 3) % 13) - 6 for i in range(32)])
+            n_exp = bytes(ref.evaluate(op_id=ref.OP_INT64_DOT_BLOCK, rows=512, cols=32, in_a=na, in_b=nb)["out_bytes"])
+            n_res = await ex.execute(
+                EdgeKIR(
+                    messages=[{"role": "user", "content": "Native dot block"}],
+                    model="gpt-test",
+                    metadata={"request_id": "nat-1", "crystallis_native_kernel": {"op_id": ref.OP_INT64_DOT_BLOCK, "rows": 512, "cols": 32, "in_a": na, "in_b": nb}},
+                ),
+                GovernanceResult(GovernanceDecision.ALLOW, reason="ok"),
+            )
+            native_exact = bytes.fromhex(n_res["out_bytes_hex"]) == n_exp
+
+            # Paired Executor.execute early-displacement wall-clock speedup (cold vs warm)
+            r3_bridge.bump_generation()
+            t_cold0 = time.perf_counter_ns()
+            await ex.execute(mk_ir("bench-cold", w_ok), GovernanceResult(GovernanceDecision.ALLOW, reason="ok"))
+            exec_cold_ns = time.perf_counter_ns() - t_cold0
+            warm_exec_samples = []
+            warm_flag["on"] = True
+            for k in range(15):
+                tw0 = time.perf_counter_ns()
+                rw = await ex.execute(mk_ir(f"bench-warm-{k}", w_ok), GovernanceResult(GovernanceDecision.ALLOW, reason="ok"))
+                warm_exec_samples.append(time.perf_counter_ns() - tw0)
+                assert rw["crystallis_universal"]["route"] == ROUTE_CRYSTAL_REUSE
+            warm_flag["on"] = False
+            exec_warm_med_ns = sorted(warm_exec_samples)[len(warm_exec_samples) // 2]
+
+            assert all(scenarios.values()), f"R3 scenario failure: {scenarios}"
+            assert schema_calls["warm"] == 0, f"WARM_PYTHON_SCHEMA_CALLS={schema_calls['warm']}"
+            assert r3_bridge.native_evaluate_calls >= 1 and native_exact
+            return {
+                "scenarios_passed": sum(1 for v in scenarios.values() if v),
+                "scenarios_total": len(scenarios),
+                "scenarios": scenarios,
+                "warm_python_schema_calls": schema_calls["warm"],
+                "total_native_evaluate_calls": r3_bridge.native_evaluate_calls,
+                "native_evaluate_bit_exact": native_exact,
+                "executor_cold_ns": exec_cold_ns,
+                "executor_warm_displacement_median_ns": exec_warm_med_ns,
+                "executor_displacement_speedup": round(exec_cold_ns / max(1, exec_warm_med_ns), 2),
+            }
+        finally:
+            execute_module.compute_interceptor = orig_ci
+
+    r3_executor_displacement_audit = asyncio.run(_run_r3_audit())
+
+    from app.kernel.crystallis.host_obligations import run_key_soundness_metamorphic_gate
+    gap1_gate = run_key_soundness_metamorphic_gate()
+    chain_ok, chain_reason, chain_len = bridge.event_chain.verify_chain_and_records()
+    prov_ok, prov_reason, prov_info = bridge.provenance.verify_empirical_epsilon_bound(epsilon_bound_ppm=0.0)
+    host_seal, seal_ok, seal_reason = bridge.capture_host_state_seal(verify_disk_binary=True)
+    assert gap1_gate["passed"] and chain_ok and prov_ok and seal_ok
+    host_proof_obligations = {
+        "gap1_key_soundness_metamorphic_gate": gap1_gate,
+        "gap2_event_chain_verified": chain_ok,
+        "gap2_event_chain_reason": chain_reason,
+        "gap2_event_chain_entries": chain_len,
+        "gap2_host_state_seal": host_seal.to_dict(),
+        "gap3_provenance_epsilon_verified": prov_ok,
+        "gap3_provenance_reason": prov_reason,
+        "gap3_provenance_summary": prov_info,
+        "gap3_float_reassociation_guard": "REJECT_FLOAT_NON_ASSOCIATIVE",
+    }
+
     dossier = {
         "schema_version": "crystallis_universal_beast_dossier_v1",
         "generated_at_utc": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
@@ -355,6 +525,8 @@ with tempfile.TemporaryDirectory(prefix="crystallis_univ_bench_") as tmp:
         "empirical_n_min_95lcb": emp_n_min,
         "paired_crossover_curve": curve,
         "identitas_praecalculata_vs_native_c11": identitas_praecalculata_vs_native_c11,
+        "r3_executor_displacement_audit": r3_executor_displacement_audit,
+        "host_proof_obligations": host_proof_obligations,
         "money_microusd": None,
     }
 

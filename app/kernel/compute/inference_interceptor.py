@@ -156,6 +156,7 @@ class InferenceComputeInterceptor:
                 }
         try:
             from app.kernel.crystallis.universal_bridge import (
+                canonical_execution_input_bytes,
                 classify_request_eligibility,
                 get_universal_crystallis_bridge,
                 is_universal_crystallis_enabled,
@@ -185,7 +186,7 @@ class InferenceComputeInterceptor:
                 tkey = bridge.build_temporal_key(
                     plane="interceptor",
                     operation=str(getattr(plan, "task_type", None) or provider),
-                    canonical_input_bytes=str(getattr(plan, "fingerprint", "") or provider).encode("utf-8"),
+                    canonical_input_bytes=canonical_execution_input_bytes(ir, provider),
                 ).digest()
                 interception.crystallis_universal = {
                     "enabled": True,

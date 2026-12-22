@@ -115,54 +115,141 @@ class Executor:
             logger.info("Adaptive route proposal recorded: %s", route_decision.route.value)
 
         provider_name = "google" if provider_type == ProviderType.GEMINI else provider_type.value
+        meta = dict(getattr(ir, "metadata", None) or {})
+        approval_req = bool(
+            getattr(governance_result, "decision", None) == getattr(GovernanceDecision, "REQUIRE_APPROVAL", None)
+            or meta.get("approval_required")
+            or meta.get("requires_approval")
+        )
+        side_fx = bool(meta.get("has_external_side_effects") or meta.get("side_effect"))
+        from app.kernel.crystallis import reference as cryst_ref
+        from app.kernel.crystallis.host_obligations import extract_canonical_with_witness
+        from app.kernel.crystallis.universal_bridge import get_universal_crystallis_bridge
+        bridge = self.crystallis_bridge or get_universal_crystallis_bridge()
+        self.crystallis_bridge = bridge
+        exec_idem_key = f"exec:{getattr(ir, 'request_id', None) or id(ir)}"
+        canonical_in, transfer_witness, canonicalizable, _canon_reason = extract_canonical_with_witness(ir, provider_name)
+        _ledger_obj = getattr(compute_interceptor, "ledger", None)
+        _ledger_scope = (str(getattr(_ledger_obj, "db_path", "default")),)
+
+        # Approval-gated requests NEVER enter Crystallis reuse or native displacement.
+        if approval_req:
+            return self._create_error_response("APPROVAL_REQUIRED", "Execution requires explicit approval", status_code=202)
+
+        # Native C11 kernel displacement (OP_INT64_DOT_BLOCK / OP_BYTE_LANE_PROJECT) directly via libcrystallis.so evaluate()
+        det_work = meta.get("deterministic_work") if isinstance(meta.get("deterministic_work"), dict) else {}
+        native_spec = meta.get("crystallis_native_kernel") if isinstance(meta.get("crystallis_native_kernel"), dict) else None
+        if native_spec is None and isinstance(det_work.get("crystallis_native_kernel"), dict):
+            native_spec = det_work.get("crystallis_native_kernel")
+        if native_spec is not None and not side_fx:
+            raw_op = native_spec.get("op_id", native_spec.get("op"))
+            if raw_op in ("int64_dot_block", cryst_ref.OP_INT64_DOT_BLOCK):
+                op_id = cryst_ref.OP_INT64_DOT_BLOCK
+            elif raw_op in ("byte_lane_project", cryst_ref.OP_BYTE_LANE_PROJECT):
+                op_id = cryst_ref.OP_BYTE_LANE_PROJECT
+            else:
+                op_id = None
+            if op_id is not None:
+                raw_out, cryst_rcpt = bridge.execute_native_kernel(
+                    plane="execute",
+                    op_id=op_id,
+                    rows=int(native_spec["rows"]),
+                    cols=int(native_spec["cols"]),
+                    in_a=bytes(native_spec["in_a"]),
+                    in_b=bytes(native_spec["in_b"]) if native_spec.get("in_b") is not None else None,
+                    lane=int(native_spec.get("lane", 0)),
+                    idempotency_key=exec_idem_key,
+                    denied=False,
+                    approval_required=False,
+                    has_external_side_effects=False,
+                    ledger=getattr(compute_interceptor, "ledger", None),
+                    precomputed_input_sha256=meta.get("precomputed_input_sha256"),
+                    precomputed_identity_key=meta.get("precomputed_identity_key"),
+                )
+                return {
+                    "id": f"crystallis-native-{cryst_rcpt.temporal_key[:16]}",
+                    "object": "crystallis.native.result",
+                    "model": getattr(ir, "model", ""),
+                    "out_bytes_hex": raw_out.hex() if raw_out is not None else "",
+                    "out_bytes_len": len(raw_out) if raw_out is not None else 0,
+                    "crystallis_universal": cryst_rcpt.to_dict(),
+                    "edgek_runtime": {
+                        "attempt_id": "",
+                        "provider": "crystallis_native_c11",
+                        "timeout_seconds": 0,
+                    },
+                }
+
+        # EARLY COMPUTATIONAL DISPLACEMENT: check MEMORIA IMMORTALIS warm crystal BEFORE
+        # compute_interceptor.begin() / Python schema validation so warm hits run 0 Python schema calls!
+        if not side_fx and canonicalizable:
+            warm_bytes, warm_rcpt = bridge.try_warm_reuse(
+                plane="execute",
+                operation="deterministic_route",
+                canonical_input_bytes=canonical_in,
+                idempotency_key=exec_idem_key,
+                dependency_serials=_ledger_scope,
+                denied=False,
+                approval_required=False,
+                has_external_side_effects=False,
+                deterministic=True,
+                ledger=getattr(compute_interceptor, "ledger", None),
+                precomputed_input_sha256=meta.get("precomputed_input_sha256"),
+                precomputed_identity_key=meta.get("precomputed_identity_key"),
+                transfer_witness=transfer_witness,
+            )
+            if warm_bytes is not None and warm_rcpt is not None:
+                response = json.loads(warm_bytes.decode("utf-8"))
+                response["crystallis_universal"] = warm_rcpt.to_dict()
+                response.setdefault(
+                    "edgek_runtime",
+                    {
+                        "attempt_id": "",
+                        "provider": "crystallis_warm_displacement",
+                        "timeout_seconds": 0,
+                    },
+                )
+                return response
+
         compute = compute_interceptor.begin(ir, provider_name)
         compute_route = compute_interceptor.execution_route(compute)
 
         if compute_route == "deterministic":
-            meta = dict(getattr(ir, "metadata", None) or {})
-            approval_req = bool(
-                getattr(governance_result, "decision", None) == getattr(GovernanceDecision, "REQUIRE_APPROVAL", None)
-                or meta.get("approval_required")
-                or meta.get("requires_approval")
-            )
-            side_fx = bool(meta.get("has_external_side_effects") or meta.get("side_effect"))
-            from app.kernel.crystallis.universal_bridge import get_universal_crystallis_bridge
-            bridge = self.crystallis_bridge or get_universal_crystallis_bridge()
-            self.crystallis_bridge = bridge
-            if approval_req:
-                return self._create_error_response("APPROVAL_REQUIRED", "Execution requires explicit approval", status_code=202)
+            def _build_full_deterministic_response() -> bytes:
+                base_resp = compute_interceptor.deterministic_response(compute)
+                rcpt_inner = compute_interceptor.complete(
+                    compute,
+                    response=base_resp,
+                    status="deterministic_succeeded",
+                    provider_execution_requested=False,
+                    behavior_preserved=True,
+                )
+                base_resp["edgek_compute"] = self._compute_summary(compute, rcpt_inner)
+                base_resp["edgek_runtime"] = {
+                    "attempt_id": "",
+                    "provider": "deterministic_transform",
+                    "timeout_seconds": 0,
+                }
+                return json.dumps(base_resp, sort_keys=True).encode("utf-8")
+
             raw_out, cryst_rcpt = bridge.execute_with_reuse(
                 plane="execute",
                 operation="deterministic_route",
-                canonical_input_bytes=json.dumps(
-                    {"prompt": getattr(ir, "prompt", ""), "model": getattr(ir, "model", ""), "provider": provider_name},
-                    sort_keys=True,
-                ).encode("utf-8"),
-                compute_fn=lambda: json.dumps(compute_interceptor.deterministic_response(compute), sort_keys=True).encode("utf-8"),
-                idempotency_key=f"exec:{getattr(ir, 'request_id', None) or id(ir)}",
+                canonical_input_bytes=canonical_in,
+                compute_fn=_build_full_deterministic_response,
+                idempotency_key=exec_idem_key,
+                dependency_serials=_ledger_scope,
                 denied=False,
                 approval_required=False,
                 has_external_side_effects=side_fx,
-                deterministic=not side_fx,
-                ledger=getattr(compute_interceptor, "ledger", None),
+                deterministic=(not side_fx and canonicalizable),
+                ledger=_ledger_obj,
                 precomputed_input_sha256=meta.get("precomputed_input_sha256"),
                 precomputed_identity_key=meta.get("precomputed_identity_key"),
+                transfer_witness=transfer_witness,
             )
             response = json.loads(raw_out.decode("utf-8")) if raw_out else compute_interceptor.deterministic_response(compute)
             response["crystallis_universal"] = cryst_rcpt.to_dict()
-            receipt = compute_interceptor.complete(
-                compute,
-                response=response,
-                status="deterministic_succeeded",
-                provider_execution_requested=False,
-                behavior_preserved=True,
-            )
-            response["edgek_compute"] = self._compute_summary(compute, receipt)
-            response["edgek_runtime"] = {
-                "attempt_id": "",
-                "provider": "deterministic_transform",
-                "timeout_seconds": 0,
-            }
             return response
         if compute_route == "reuse":
             response = compute_interceptor.reuse_response(compute)
