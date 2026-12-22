@@ -29,7 +29,8 @@ PYTHONPATH="$ROOT" nice -n19 ionice -c3 "$PY" -m pytest -v \
   "$ROOT/tests/test_crystallis_r25_release.py" \
   "$ROOT/tests/test_crystallis_communio.py" \
   "$ROOT/tests/test_crystallis_communio_perpetua.py" \
-  "$ROOT/tests/test_crystallis_universal_beast.py"
+  "$ROOT/tests/test_crystallis_universal_beast.py" \
+  "$ROOT/tests/test_crystallis_host_obligations.py"
 
 echo "=== 2. EXISTING BEAST GATEWAY + COMPUTE + INTERCEPTOR BASELINE (100 tests) ==="
 PYTHONPATH="$ROOT" nice -n19 ionice -c3 "$PY" -m pytest -q \
@@ -484,6 +485,24 @@ with tempfile.TemporaryDirectory(prefix="crystallis_univ_bench_") as tmp:
 
     r3_executor_displacement_audit = asyncio.run(_run_r3_audit())
 
+    from app.kernel.crystallis.host_obligations import run_key_soundness_metamorphic_gate
+    gap1_gate = run_key_soundness_metamorphic_gate()
+    chain_ok, chain_reason, chain_len = bridge.event_chain.verify_chain_and_records()
+    prov_ok, prov_reason, prov_info = bridge.provenance.verify_empirical_epsilon_bound(epsilon_bound_ppm=0.0)
+    host_seal, seal_ok, seal_reason = bridge.capture_host_state_seal(verify_disk_binary=True)
+    assert gap1_gate["passed"] and chain_ok and prov_ok and seal_ok
+    host_proof_obligations = {
+        "gap1_key_soundness_metamorphic_gate": gap1_gate,
+        "gap2_event_chain_verified": chain_ok,
+        "gap2_event_chain_reason": chain_reason,
+        "gap2_event_chain_entries": chain_len,
+        "gap2_host_state_seal": host_seal.to_dict(),
+        "gap3_provenance_epsilon_verified": prov_ok,
+        "gap3_provenance_reason": prov_reason,
+        "gap3_provenance_summary": prov_info,
+        "gap3_float_reassociation_guard": "REJECT_FLOAT_NON_ASSOCIATIVE",
+    }
+
     dossier = {
         "schema_version": "crystallis_universal_beast_dossier_v1",
         "generated_at_utc": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
@@ -507,6 +526,7 @@ with tempfile.TemporaryDirectory(prefix="crystallis_univ_bench_") as tmp:
         "paired_crossover_curve": curve,
         "identitas_praecalculata_vs_native_c11": identitas_praecalculata_vs_native_c11,
         "r3_executor_displacement_audit": r3_executor_displacement_audit,
+        "host_proof_obligations": host_proof_obligations,
         "money_microusd": None,
     }
 

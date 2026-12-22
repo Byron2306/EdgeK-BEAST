@@ -123,14 +123,12 @@ class Executor:
         )
         side_fx = bool(meta.get("has_external_side_effects") or meta.get("side_effect"))
         from app.kernel.crystallis import reference as cryst_ref
-        from app.kernel.crystallis.universal_bridge import (
-            canonical_execution_input_bytes,
-            get_universal_crystallis_bridge,
-        )
+        from app.kernel.crystallis.host_obligations import extract_canonical_with_witness
+        from app.kernel.crystallis.universal_bridge import get_universal_crystallis_bridge
         bridge = self.crystallis_bridge or get_universal_crystallis_bridge()
         self.crystallis_bridge = bridge
         exec_idem_key = f"exec:{getattr(ir, 'request_id', None) or id(ir)}"
-        canonical_in = canonical_execution_input_bytes(ir, provider_name)
+        canonical_in, transfer_witness, canonicalizable, _canon_reason = extract_canonical_with_witness(ir, provider_name)
         _ledger_obj = getattr(compute_interceptor, "ledger", None)
         _ledger_scope = (str(getattr(_ledger_obj, "db_path", "default")),)
 
@@ -184,7 +182,7 @@ class Executor:
 
         # EARLY COMPUTATIONAL DISPLACEMENT: check MEMORIA IMMORTALIS warm crystal BEFORE
         # compute_interceptor.begin() / Python schema validation so warm hits run 0 Python schema calls!
-        if not side_fx:
+        if not side_fx and canonicalizable:
             warm_bytes, warm_rcpt = bridge.try_warm_reuse(
                 plane="execute",
                 operation="deterministic_route",
@@ -198,6 +196,7 @@ class Executor:
                 ledger=getattr(compute_interceptor, "ledger", None),
                 precomputed_input_sha256=meta.get("precomputed_input_sha256"),
                 precomputed_identity_key=meta.get("precomputed_identity_key"),
+                transfer_witness=transfer_witness,
             )
             if warm_bytes is not None and warm_rcpt is not None:
                 response = json.loads(warm_bytes.decode("utf-8"))
@@ -243,10 +242,11 @@ class Executor:
                 denied=False,
                 approval_required=False,
                 has_external_side_effects=side_fx,
-                deterministic=not side_fx,
+                deterministic=(not side_fx and canonicalizable),
                 ledger=_ledger_obj,
                 precomputed_input_sha256=meta.get("precomputed_input_sha256"),
                 precomputed_identity_key=meta.get("precomputed_identity_key"),
+                transfer_witness=transfer_witness,
             )
             response = json.loads(raw_out.decode("utf-8")) if raw_out else compute_interceptor.deterministic_response(compute)
             response["crystallis_universal"] = cryst_rcpt.to_dict()

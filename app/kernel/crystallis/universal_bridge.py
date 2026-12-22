@@ -42,6 +42,16 @@ from app.kernel.crystallis.communio_perpetua import (
     MemoriaImmortalisStore,
     TemporalIdentityKey,
 )
+from app.kernel.crystallis.host_obligations import (
+    DOMAIN_EXACT_INT_OR_BYTES,
+    EmpiricalProvenanceLedger,
+    HostStateSeal,
+    TamperEvidentEventChain,
+    TransferWitness,
+    compute_plane_bitmask_6,
+    enforce_numeric_domain_guard,
+    extract_canonical_with_witness,
+)
 from app.kernel.crystallis.release_gate import file_sha256
 
 DEFAULT_UNIVERSAL_FLAG = "ON"
@@ -125,55 +135,11 @@ def _canonicalize_value(val: Any) -> Any:
 
 
 def canonical_execution_input_bytes(ir: Any, provider_name: str) -> bytes:
-    """Build exact canonical computational identity bytes from ALL computational fields of ir.
-
-    Prevents linguistic-prompt collisions when two requests share prompt text but differ
-    in deterministic_work, schema, params, inputs, payload, messages, tools, or metadata.
-    """
-    raw_meta = dict(getattr(ir, "metadata", None) or {})
-    semantic_meta = {
-        str(k): _canonicalize_value(v)
-        for k, v in sorted(raw_meta.items(), key=lambda kv: str(kv[0]))
-        if str(k) not in _EPHEMERAL_META_KEYS
-    }
-    fields = (
-        "model",
-        "prompt",
-        "system_prompt",
-        "action",
-        "operation",
-        "task_class",
-        "task_type",
-        "messages",
-        "inputs",
-        "params",
-        "parameters",
-        "payload",
-        "args",
-        "kwargs",
-        "data",
-        "context",
-        "schema",
-        "output_schema",
-        "tools",
-        "tool_calls",
-        "tool_args",
-        "dependencies",
-        "temperature",
-        "max_tokens",
-        "top_p",
-        "stop",
-        "seed",
-        "response_format",
-    )
-    doc: Dict[str, Any] = {"provider": str(provider_name), "metadata": semantic_meta}
-    for name in fields:
-        if hasattr(ir, name):
-            val = getattr(ir, name)
-            if val is not None:
-                doc[name] = _canonicalize_value(val)
-    return json.dumps(doc, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
-
+    """Build type-tagged canonical computational identity bytes via extract_canonical_with_witness."""
+    raw, _witness, ok, reason = extract_canonical_with_witness(ir, provider_name)
+    if not ok:
+        raise ValueError(reason)
+    return raw
 
 def is_universal_crystallis_enabled(
     *,
@@ -248,6 +214,9 @@ class UniversalReceipt:
     admitted: bool
     observed_at_iso: str
     identity_mode: str = "RAW_CANONICAL_HASH"
+    transfer_witness_sha256: str = ""
+    numeric_domain: str = DOMAIN_EXACT_INT_OR_BYTES
+    host_state_seal_sha256: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -298,6 +267,15 @@ class UniversalCrystallisBridge:
         self._circuit_open = False
         self._circuit_reason = ""
         self.native_evaluate_calls: int = 0
+        self._shared_wal_lock = threading.Lock()
+        self._shared_wal_conn = sqlite3.connect(str(self.db_path), timeout=10.0, check_same_thread=False)
+        self._shared_wal_conn.execute("PRAGMA journal_mode=WAL;")
+        self._shared_wal_conn.execute("PRAGMA synchronous=NORMAL;")
+        self.event_chain = TamperEvidentEventChain(self.db_path, shared_conn=self._shared_wal_conn, shared_lock=self._shared_wal_lock)
+        self.provenance = EmpiricalProvenanceLedger(self.db_path, shared_conn=self._shared_wal_conn, shared_lock=self._shared_wal_lock)
+        self._epsilon_bound_ppm: float = 0.0
+        self._lib_so_path: Optional[Path] = None
+        self._disk_sha_cache: Optional[Tuple[int, int, str]] = None
         self._adapter: Optional[CrystallisNativeAdapter] = adapter
         self._lib_sha256 = ""
         self._init_native()
@@ -318,9 +296,12 @@ class UniversalCrystallisBridge:
             self._lib_sha256 = "reference_fallback_no_native_so"
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.db_path), timeout=10.0)
+        if getattr(self, "_shared_wal_conn", None) is not None:
+            return self._shared_wal_conn
+        conn = sqlite3.connect(str(self.db_path), timeout=10.0, check_same_thread=False)
         conn.execute("PRAGMA journal_mode=WAL;")
         conn.execute("PRAGMA synchronous=NORMAL;")
+        self._shared_wal_conn = conn
         return conn
 
     def _init_receipt_table(self) -> None:
@@ -369,26 +350,102 @@ class UniversalCrystallisBridge:
     def bump_generation(self) -> int:
         with self._lock:
             self._generation += 1
-            return self._generation
+            gen = self._generation
+        self.event_chain.append_event(event_type="BUMP_GENERATION", entry_key_sha256=f"gen:{gen}")
+        return gen
 
     def bump_policy_epoch(self) -> int:
         with self._lock:
             self._policy_epoch += 1
-            return self._policy_epoch
+            ep = self._policy_epoch
+        self.event_chain.append_event(event_type="BUMP_POLICY_EPOCH", entry_key_sha256=f"epoch:{ep}")
+        return ep
 
     def set_revoked(self, revoked: bool) -> None:
         with self._lock:
             self._revoked = bool(revoked)
+        self.event_chain.append_event(event_type="SET_REVOKED", entry_key_sha256=f"revoked:{int(bool(revoked))}")
 
     def trip_circuit(self, reason: str) -> None:
         with self._lock:
             self._circuit_open = True
             self._circuit_reason = reason
+        self.event_chain.append_event(event_type="CIRCUIT_TRIP", entry_key_sha256=str(reason)[:128])
 
     def reset_circuit(self) -> None:
         with self._lock:
             self._circuit_open = False
             self._circuit_reason = ""
+
+    def _current_on_disk_lib_sha256(self) -> str:
+        if self._lib_so_path is None or not self._lib_so_path.exists():
+            return self._lib_sha256
+        st = self._lib_so_path.stat()
+        cached = self._disk_sha_cache
+        if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+            return cached[2]
+        digest = file_sha256(self._lib_so_path)
+        self._disk_sha_cache = (st.st_mtime_ns, st.st_size, digest)
+        return digest
+
+    def capture_host_state_seal(
+        self,
+        *,
+        env: Optional[Mapping[str, str]] = None,
+        verify_disk_binary: bool = True,
+    ) -> Tuple[HostStateSeal, bool, str]:
+        """Seal the 6-plane bitmask, epoch/generation, live on-disk libcrystallis.so SHA-256, and chain head."""
+        mask, g_on, flags = compute_plane_bitmask_6(env)
+        disk_sha = self._current_on_disk_lib_sha256() if verify_disk_binary else self._lib_sha256
+        head_sha = self.event_chain.head_sha256()
+        with self._lock:
+            ep = self._policy_epoch
+            gen = self._generation
+        seal_body = {
+            "plane_bitmask_6": mask,
+            "global_enabled": g_on,
+            "per_plane_flags": flags,
+            "policy_epoch": ep,
+            "generation": gen,
+            "lib_on_disk_sha256": disk_sha,
+            "loaded_lib_sha256": self._lib_sha256,
+            "loaded_abi_version": CRYSTALLIS_ABI_VERSION,
+            "ledger_chain_head": head_sha,
+        }
+        seal_sha = _sha256_hex(json.dumps(seal_body, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+        seal = HostStateSeal(seal_sha256=seal_sha, **seal_body)
+        if verify_disk_binary and disk_sha != self._lib_sha256:
+            self.trip_circuit("HOST_LIB_ON_DISK_SHA_DRIFT")
+            return seal, False, "HOST_LIB_ON_DISK_SHA_DRIFT"
+        return seal, True, "HOST_STATE_SEALED"
+
+    def _verify_host_obligations_for_reuse(
+        self,
+        *,
+        env: Optional[Mapping[str, str]] = None,
+        temporal_key: Optional[str] = None,
+        transfer_witness: Optional[TransferWitness] = None,
+    ) -> Tuple[bool, str, str]:
+        """Enforce Gaps 1, 2, and 3 before trusting any warm crystal reuse."""
+        seal, seal_ok, seal_reason = self.capture_host_state_seal(env=env, verify_disk_binary=True)
+        if not seal_ok:
+            return False, seal_reason, seal.seal_sha256
+        chain_ok, chain_reason, _ = self.event_chain.verify_fast_or_full()
+        if not chain_ok:
+            self.trip_circuit(chain_reason)
+            return False, chain_reason, seal.seal_sha256
+        eps_ok, eps_reason, _ = self.provenance.verify_empirical_epsilon_bound_fast(
+            epsilon_bound_ppm=self._epsilon_bound_ppm
+        )
+        if not eps_ok:
+            self.trip_circuit(eps_reason)
+            return False, eps_reason, seal.seal_sha256
+        if temporal_key and transfer_witness is not None:
+            admitted_wit = self.event_chain.latest_admit_witness_sha(temporal_key)
+            if admitted_wit and admitted_wit != transfer_witness.digest():
+                self.trip_circuit("TRANSFER_WITNESS_MISMATCH")
+                return False, "TRANSFER_WITNESS_MISMATCH", seal.seal_sha256
+        return True, "HOST_OBLIGATIONS_VERIFIED", seal.seal_sha256
 
     def _native_screen_and_quote(
         self,
@@ -470,7 +527,8 @@ class UniversalCrystallisBridge:
             return 0, "UNAVAILABLE", time.perf_counter_ns() - t0
 
     def _record_receipt_idempotent(self, receipt: UniversalReceipt, ledger: Any = None) -> None:
-        with self._connect() as conn:
+        with self._shared_wal_lock:
+            conn = self._connect()
             conn.execute(
                 """
                 INSERT OR IGNORE INTO universal_receipts (
@@ -605,6 +663,7 @@ class UniversalCrystallisBridge:
         precomputed_input_sha256: Optional[str] = None,
         precomputed_identity_key: Optional[TemporalIdentityKey] = None,
         input_length_hint: Optional[int] = None,
+        transfer_witness: Optional[TransferWitness] = None,
     ) -> Tuple[Optional[bytes], UniversalReceipt]:
         """Run the full 6-step Universal Crystallis lifecycle with strict fail-closed guarantees."""
         t_start = time.perf_counter_ns()
@@ -780,7 +839,22 @@ class UniversalCrystallisBridge:
         )
         if lk.reason == "CORRUPT_PAYLOAD_DIGEST":
             self.trip_circuit("CORRUPT_MEMORIA_PAYLOAD_DIGEST")
+        host_ok, host_reason, host_seal_sha = (True, "OK", "")
         if lk.hit and not self.circuit_open:
+            host_ok, host_reason, host_seal_sha = self._verify_host_obligations_for_reuse(
+                env=env, temporal_key=tkey, transfer_witness=transfer_witness
+            )
+        if lk.hit and host_ok and not self.circuit_open:
+            elapsed_ns = time.perf_counter_ns() - t_start
+            self.provenance.record_run(
+                lib_sha256=self._lib_sha256,
+                plane=plane,
+                operation=operation,
+                key_sha256=tkey,
+                output_sha256=_sha256_hex(lk.payload_bytes),
+                elapsed_ns=elapsed_ns,
+                residual_error_ppm=0.0,
+            )
             rcpt = UniversalReceipt(
                 idempotency_key=idempotency_key,
                 plane=plane,
@@ -827,14 +901,34 @@ class UniversalCrystallisBridge:
             if actual_in_sha != tkey_obj.input_a_sha256:
                 precomputed_ok = False
                 admit_reason = "PRECOMPUTED_DIGEST_MISMATCH"
-        if still_fresh and precomputed_ok and is_universal_crystallis_enabled(env=env, plane=plane):
+        seal_admit, seal_admit_ok, seal_admit_reason = self.capture_host_state_seal(env=env, verify_disk_binary=True)
+        wit_sha = transfer_witness.digest() if transfer_witness is not None else ""
+        if still_fresh and precomputed_ok and seal_admit_ok and is_universal_crystallis_enabled(env=env, plane=plane):
             self.store.admit_verified(
                 key=tkey_obj,
                 task_id=f"{plane}:{operation}",
                 sender_machine_id="local",
                 payload_bytes=out,
             )
+            self.event_chain.append_event(
+                event_type="ADMIT",
+                entry_key_sha256=tkey,
+                payload_sha256=_sha256_hex(out),
+                transfer_witness_sha256=wit_sha,
+                host_state_sha256=seal_admit.seal_sha256,
+            )
+            self.provenance.record_run(
+                lib_sha256=self._lib_sha256,
+                plane=plane,
+                operation=operation,
+                key_sha256=tkey,
+                output_sha256=_sha256_hex(out),
+                elapsed_ns=ex_ns,
+                residual_error_ppm=0.0,
+            )
             admitted = True
+        elif not seal_admit_ok:
+            admit_reason = seal_admit_reason
         elif precomputed_ok:
             admit_reason = "CAS_STALE_OR_REVOKED_NOT_PUBLISHED"
 
@@ -884,6 +978,7 @@ class UniversalCrystallisBridge:
         precomputed_input_sha256: Optional[str] = None,
         precomputed_identity_key: Optional[TemporalIdentityKey] = None,
         input_length_hint: Optional[int] = None,
+        transfer_witness: Optional[TransferWitness] = None,
     ) -> Tuple[Optional[bytes], Optional[UniversalReceipt]]:
         """Early warm crystal lookup BEFORE Python schema validation / heavy compute.
 
@@ -980,6 +1075,21 @@ class UniversalCrystallisBridge:
             self.trip_circuit("CORRUPT_MEMORIA_PAYLOAD_DIGEST")
             return None, None
         if lk.hit and not self.circuit_open:
+            host_ok, _host_reason, host_seal_sha = self._verify_host_obligations_for_reuse(
+                env=env, temporal_key=tkey, transfer_witness=transfer_witness
+            )
+            if not host_ok:
+                return None, None
+            elapsed_ns = time.perf_counter_ns() - t_start
+            self.provenance.record_run(
+                lib_sha256=self._lib_sha256,
+                plane=plane,
+                operation=operation,
+                key_sha256=tkey,
+                output_sha256=_sha256_hex(lk.payload_bytes),
+                elapsed_ns=elapsed_ns,
+                residual_error_ppm=0.0,
+            )
             rcpt = UniversalReceipt(
                 idempotency_key=idempotency_key,
                 plane=plane,
@@ -1030,6 +1140,9 @@ class UniversalCrystallisBridge:
         """Execute an allowlisted deterministic native C11 kernel via libcrystallis.so evaluate() with MEMORIA IMMORTALIS reuse."""
         if op_id not in (ref.OP_BYTE_LANE_PROJECT, ref.OP_INT64_DOT_BLOCK):
             raise ValueError(f"Unsupported native kernel op_id={op_id}")
+        dom_ok, dom_reason = enforce_numeric_domain_guard(rows, cols, lane, in_a, in_b)
+        if not dom_ok:
+            raise ValueError(dom_reason)
         op_name = "int64_dot_block" if op_id == ref.OP_INT64_DOT_BLOCK else "byte_lane_project"
         canonical_in = (
             f"native:{op_id}:{rows}:{cols}:{lane}:".encode("utf-8")
