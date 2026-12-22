@@ -1,8 +1,9 @@
-"""BEAST Crystallis R20-R22 native boundary, reference oracle, and BEAST state binder.
+"""BEAST Crystallis R20-R25 + COMMUNIO native boundary, reference oracle, and BEAST state binder.
 
-Production execution authority is ALWAYS 'NONE' (advisory-only). The reference
-executor remains in control; any native error, stale generation, revocation, or
-missing predicate fails closed and disables optimization.
+Production execution authority is ALWAYS 'NONE' (advisory-only) /
+'NONE_UNTIL_EXPLICIT_OWNER_RELEASE'. The reference executor remains in control;
+any native error, stale generation, revocation, or missing predicate fails closed
+and disables optimization.
 """
 
 from app.kernel.crystallis.adapter import (
@@ -17,6 +18,30 @@ from app.kernel.crystallis.beast_binding import (
     CrystallisRequestSnapshot,
     CrystallisSliceOutcome,
     CrystallisVerticalSlice,
+)
+from app.kernel.crystallis.communio import (
+    COMMUNIO_ALLOWLIST,
+    COMMUNIO_PRODUCTION_AUTHORITY,
+    COMMUNIO_PROTOCOL_VERSION,
+    DEFAULT_COMMUNIO_FLAG,
+    ROUTE_CACHED,
+    ROUTE_CHECKED,
+    ROUTE_FALLBACK,
+    CommunioLocalSubprocessTransport,
+    CommunioMeasurement,
+    CommunioPeerTransport,
+    CommunioReceiver,
+    CommunioReceiverState,
+    CommunioServeOutcome,
+    CommunioSshPeerTransport,
+    ExactIntBlock,
+    PartitionBlockSpec,
+    PeerBlockResponse,
+    ReceiverIsolationPolicy,
+    generate_communio_dossier,
+    is_communio_enabled,
+    run_communio_qualification,
+    verify_partition_cover,
 )
 from app.kernel.crystallis import reference
 from app.kernel.crystallis.isolated_selector import (
@@ -84,5 +109,27 @@ __all__ = [
     "generate_r25_release_dossier",
     "is_release_flag_enabled",
     "run_rollback_drill",
+    "COMMUNIO_ALLOWLIST",
+    "COMMUNIO_PRODUCTION_AUTHORITY",
+    "COMMUNIO_PROTOCOL_VERSION",
+    "DEFAULT_COMMUNIO_FLAG",
+    "ROUTE_CACHED",
+    "ROUTE_CHECKED",
+    "ROUTE_FALLBACK",
+    "CommunioLocalSubprocessTransport",
+    "CommunioMeasurement",
+    "CommunioPeerTransport",
+    "CommunioReceiver",
+    "CommunioReceiverState",
+    "CommunioServeOutcome",
+    "CommunioSshPeerTransport",
+    "ExactIntBlock",
+    "PartitionBlockSpec",
+    "PeerBlockResponse",
+    "ReceiverIsolationPolicy",
+    "generate_communio_dossier",
+    "is_communio_enabled",
+    "run_communio_qualification",
+    "verify_partition_cover",
     "reference",
 ]
