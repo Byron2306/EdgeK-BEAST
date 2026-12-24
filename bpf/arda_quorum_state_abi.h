@@ -21,6 +21,15 @@ struct arda_quorum_state_v1 {
 };
 _Static_assert(sizeof(struct arda_quorum_state_v1) == 56, "arda_quorum_state_v1 ABI drift");
 
+/* 16 bytes, little-endian. Host boot_id UUID bytes [0..8) = lo, [8..16) = hi (same <QQ order as
+ * arda_quorum_state_v1.boot_id_lo/hi). Populated by the GEN18 loader (IMPERIUM CONCORDIAE) and
+ * pinned at /sys/fs/bpf/arda/arda_boot_id_map. All-zero means "not bound" => fail closed. */
+struct arda_boot_id_v1 {
+    __u64 boot_id_lo;
+    __u64 boot_id_hi;
+};
+_Static_assert(sizeof(struct arda_boot_id_v1) == 16, "arda_boot_id_v1 ABI drift");
+
 /* 32 bytes, little-endian, no padding. Expected host boot_id and active_generation config for X6. */
 struct beast_x6_quorum_expect_v1 {
     __u64 expected_boot_id_lo;
