@@ -12,6 +12,7 @@
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_tracing.h>
 #include <bpf/bpf_endian.h>
+#include "arda_quorum_state_abi.h"
 
 #define ARDA_LOCKDOWN_DENY_ALL 1
 #define AF_INET 2
@@ -44,18 +45,7 @@ struct foedus_task_identity_v1 {
 };
 _Static_assert(sizeof(struct foedus_task_identity_v1) == 192, "foedus_task_identity_v1 ABI drift");
 
-struct arda_quorum_state_v1 {
-    __u64 updated_boottime_ns;
-    __u64 expires_boottime_ns;
-    __u64 active_generation;
-    __u64 boot_id_lo;
-    __u64 boot_id_hi;
-    __u32 abi_version;
-    __u32 quorum_ok;
-    __u32 approvals_count;
-    __u32 max_vote_age_s;
-};
-_Static_assert(sizeof(struct arda_quorum_state_v1) == 56, "arda_quorum_state_v1 ABI drift");
+/* struct arda_quorum_state_v1 (56B) and struct arda_boot_id_v1 (16B) come from arda_quorum_state_abi.h */
 
 // --- ARDA maps (read-only; byte-identical definitions for pinned map reuse) ---
 struct { __uint(type, BPF_MAP_TYPE_HASH); __uint(max_entries, 1024); __type(key, __u64); __type(value, __u64); } arda_active_generation_map SEC(".maps");
@@ -63,6 +53,8 @@ struct { __uint(type, BPF_MAP_TYPE_ARRAY); __uint(max_entries, 1); __type(key, _
 struct { __uint(type, BPF_MAP_TYPE_ARRAY); __uint(max_entries, 1); __type(key, __u32); __type(value, __u32); } arda_lockdown_map SEC(".maps");
 struct { __uint(type, BPF_MAP_TYPE_TASK_STORAGE); __uint(map_flags, BPF_F_NO_PREALLOC); __type(key, int); __type(value, struct foedus_task_identity_v1); } foedus_task_identity_map SEC(".maps");
 struct { __uint(type, BPF_MAP_TYPE_ARRAY); __uint(max_entries, 1); __type(key, __u32); __type(value, struct arda_quorum_state_v1); } arda_quorum_state_map SEC(".maps");
+/* IMPERIUM CONCORDIAE: loader-populated host boot_id (16B). Byte-identical definition for pinned map reuse. */
+struct { __uint(type, BPF_MAP_TYPE_ARRAY); __uint(max_entries, 1); __type(key, __u32); __type(value, struct arda_boot_id_v1); } arda_boot_id_map SEC(".maps");
 
 // --- BEAST X7 maps ---
 struct beast_dst {
@@ -141,14 +133,43 @@ int BPF_PROG(beast_x7_model_egress, struct socket *sock, struct sockaddr *addres
             return verdict(ST_FOEDUS_NO_BIT18);
     }
 
-    // Wave 3 quorum freshness check (Amendment #3): if quorum map populated, verify green + fresh + active_generation.
-    struct arda_quorum_state_v1 *qs = bpf_map_lookup_elem(&arda_quorum_state_map, &zero);
-    if (qs && qs->abi_version == ARDA_QUORUM_ABI_VERSION) {
+    // IMPERIUM CONCORDIAE: fail-closed quorum + boot_id binding (Amendment #3 hardened).
+    // Reached only for ARDA-measured cgroups connecting to a configured model-egress destination
+    // (scope unchanged). ARRAY slots always resolve, so an unpublished/zeroed slot is detected by
+    // content (abi_version == 0 / all-zero boot_id), never treated as "not populated => allow".
+    // The verdict still goes through verdict(): -EPERM only when beast_x7_mode[0] == 1 (enforce),
+    // counted as ST_QUORUM_FAIL + ST_AUDITED in the default audit mode (0).
+    {
+        struct arda_boot_id_v1 *bid = bpf_map_lookup_elem(&arda_boot_id_map, &zero);
+        struct arda_quorum_state_v1 *qs = bpf_map_lookup_elem(&arda_quorum_state_map, &zero);
         __u64 now_boot = bpf_ktime_get_boot_ns();
-        __u32 max_age_s = qs->max_vote_age_s ? qs->max_vote_age_s : 300U;
-        if (qs->quorum_ok != 1U || qs->approvals_count < 2U || qs->active_generation != *gen ||
-            now_boot >= qs->expires_boottime_ns || now_boot < qs->updated_boottime_ns ||
-            (now_boot - qs->updated_boottime_ns) > ((__u64)max_age_s * NS_PER_SEC))
+        int qfail = 0;
+
+        if (!bid || (bid->boot_id_lo == 0 && bid->boot_id_hi == 0))
+            qfail = 1;
+        if (!qs)
+            qfail = 1;
+        else {
+            __u32 max_age_s = qs->max_vote_age_s ? qs->max_vote_age_s : ARDA_QUORUM_DEFAULT_MAX_AGE_S;
+            if (qs->abi_version != ARDA_QUORUM_ABI_VERSION)
+                qfail = 1;
+            if (qs->quorum_ok != 1U)
+                qfail = 1;
+            if (qs->approvals_count < ARDA_QUORUM_DEFAULT_MIN_DOMAINS)
+                qfail = 1;
+            if (qs->active_generation == 0 || qs->active_generation != *gen)
+                qfail = 1;
+            if (bid && (qs->boot_id_lo != bid->boot_id_lo || qs->boot_id_hi != bid->boot_id_hi))
+                qfail = 1;
+            if (qs->updated_boottime_ns == 0 || qs->updated_boottime_ns > now_boot)
+                qfail = 1;
+            if (now_boot >= qs->expires_boottime_ns)
+                qfail = 1;
+            else if (now_boot >= qs->updated_boottime_ns &&
+                     (now_boot - qs->updated_boottime_ns) > ((__u64)max_age_s * NS_PER_SEC))
+                qfail = 1;
+        }
+        if (qfail)
             return verdict(ST_QUORUM_FAIL);
     }
 
