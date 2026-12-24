@@ -17,7 +17,8 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any, List
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request
+from app.kernel.proof_booster.passport import admission_decision
 from fastapi.responses import StreamingResponse
 from app.cli.api import ActionResult, BeastApiClient
 from app.kernel.compute.action_ir import ACTION_IR_KIND, ActionIR
@@ -75,10 +76,13 @@ def register_agent_sessions_routes(router: APIRouter, ctx: IdeRouteContext) -> d
         return AgentSessionStore(root).get(session_id)
 
     @router.post("/edgek/ide/agent-sessions/create")
-    async def edgek_ide_agent_session_create(payload: dict[str, Any] = None):
+    async def edgek_ide_agent_session_create(request: Request, payload: dict[str, Any] = None):
         payload = payload or {}
         root = _payload_root(payload)
-        return AgentSessionStore(root).create(
+        admission = admission_decision(request, root, "agent_session_create", binding=str(payload.get("agent_id") or payload.get("objective") or payload.get("task") or "BEAST agent session"))
+        if not admission["allowed"]:
+            raise HTTPException(status_code=401, detail={"code": "proof_passport_required", "admission": admission})
+        result = AgentSessionStore(root).create(
             objective=str(payload.get("objective") or payload.get("task") or "BEAST agent session"),
             mode=str(payload.get("mode") or "architect"),
             budget=payload.get("budget") if isinstance(payload.get("budget"), dict) else None,
@@ -90,6 +94,8 @@ def register_agent_sessions_routes(router: APIRouter, ctx: IdeRouteContext) -> d
             execution_target=str(payload.get("execution_target") or "local"),
             execution_target_payload=payload.get("execution_target_payload") if isinstance(payload.get("execution_target_payload"), dict) else {},
         )
+        result["proof_booster_admission"] = admission
+        return result
 
     @router.post("/edgek/ide/agent-sessions/update")
     async def edgek_ide_agent_session_update(payload: dict[str, Any] = None):

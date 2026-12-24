@@ -10,6 +10,7 @@ from typing import Literal
 
 from fastapi import HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
+from app.kernel.proof_booster.passport import admission_decision
 
 ROUTE = "/edgek/zero/reviews"
 BOARD = "/edgek/zero/review-board"
@@ -164,6 +165,9 @@ def register_zero_review(router, engine_factory, session_factory, launch, *, sup
         if not question:
             raise HTTPException(422, "Enter a review question")
         digest = hashlib.sha256(json.dumps([body.path, question], ensure_ascii=False).encode()).hexdigest()
+        admission = admission_decision(request, root, "agent_run_create", binding=body.run_id)
+        if not admission["allowed"]:
+            raise HTTPException(401, {"code": "proof_passport_required", "admission": admission})
         engine = engine_factory(root)
         prior = engine.store.get_run(body.run_id)
         if prior:

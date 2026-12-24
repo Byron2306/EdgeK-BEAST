@@ -174,6 +174,12 @@ class SkillTree:
         d6_promotion: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         from app.kernel.governance.governor_spine import enforcement_enabled
+        from app.kernel.proof_booster.ledger import enforcement_active, evaluate_promotion
+
+        if enforcement_active():
+            ledger_gate = evaluate_promotion()
+            if not ledger_gate["allowed"]:
+                raise ValueError("proof_booster_critical_assumptions_block_promotion:" + ",".join(str(item["rule_id"]) for item in ledger_gate["blockers"]))
 
         # Compute Governor spine: with enforcement on, L3 promotion requires a D6 crystal promotion proof
         # (use governor_spine.promote_skill_via_d6). Default-off keeps the legacy sandbox-validation path.

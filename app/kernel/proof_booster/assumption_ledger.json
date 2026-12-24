@@ -1,0 +1,15 @@
+{
+  "beast_object_type": "beast_proof_assumption_coverage_ledger",
+  "version": "1",
+  "updated_for": "proof-booster-v1",
+  "rules": [
+    {"id":"PB-HIST-001","critical":true,"confidence":"TESTED","scope":"history verifier checks contiguous sequence, predecessor hash and event digest on supplied histories","evidence":"tests/test_proof_booster.py::test_history_order_chain_and_idempotency"},
+    {"id":"PB-PASS-001","critical":true,"confidence":"TESTED","scope":"HMAC token binds audience and expiry; sqlite nonce admission is one-use in local process/database deployment","evidence":"tests/test_proof_booster.py::test_cookie_signature_binding_freshness_replay"},
+    {"id":"PB-TRACE-001","critical":false,"confidence":"TESTED","scope":"seeded synthetic JSON event trace mutations are found by verifier; not an exhaustive fuzzer proof","evidence":"tests/test_proof_booster.py::test_trace_mutations_detected"},
+    {"id":"PB-OPS-001","critical":true,"confidence":"ASSUMED","scope":"production deployments set a stable secret, secure cookie transport, shared replay DB and enforce mode deliberately","evidence":"deployment configuration review required"},
+    {"id":"PB-EVENT-001","critical":true,"confidence":"UNPROVED","scope":"complete event sourcing, durable append idempotency and concurrent ordering across every BEAST producer","evidence":"broader repository audit required"},
+    {"id":"PB-EVID-001","critical":true,"confidence":"UNPROVED","scope":"Evidence Bus artifact authenticity, external mutation resistance and cross-process atomic updates","evidence":"requires signed artifact design and concurrency audit"},
+    {"id":"PB-VERIFY-001","critical":true,"confidence":"TESTED","scope":"Persisted canonical trace checker independently validates schema, ordering, counts, event chains, global IDs and envelope digest","evidence":"tests/test_proof_booster.py::test_independent_bundle_verifier_rejects_unhashed_event_extensions; standalone persisted valid/tamper receipts"},
+    {"id":"PB-LEDGER-001","critical":true,"confidence":"TESTED","scope":"Promotion ledger rejects empty, malformed, duplicate-ID, non-boolean and unknown-confidence inputs","evidence":"tests/test_proof_booster.py::test_ledger_fails_closed_on_unknown_confidence_and_malformed_rules"}
+  ]
+}
