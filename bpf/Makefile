@@ -31,8 +31,8 @@ $(BPF_OBJECT): beast_x1_observer.bpf.c $(VMLINUX)
 $(X3_BPF_OBJECT): beast_x3_redirect.bpf.c $(VMLINUX)
 	$(CLANG) -g -O2 -target bpf -D__TARGET_ARCH_$(BPF_ARCH) -I$(BUILD_DIR) -c $< -o $@
 
-$(X6_BPF_OBJECT): beast_x6_admitted_fastpath.bpf.c $(VMLINUX)
-	$(CLANG) -g -O2 -target bpf -D__TARGET_ARCH_$(BPF_ARCH) -I$(BUILD_DIR) -c $< -o $@
+$(X6_BPF_OBJECT): beast_x6_admitted_fastpath.bpf.c arda_quorum_state_abi.h $(VMLINUX)
+	$(CLANG) -g -O2 -target bpf -D__TARGET_ARCH_$(BPF_ARCH) -Wall -Werror -I$(BUILD_DIR) -I. -c $< -o $@
 
 $(LOADER): libbeast_x2_loader.c | $(BUILD_DIR)
 	$(CC) -shared -fPIC -O2 -Wall -Wextra -Werror $< -o $@ $$(pkg-config --cflags --libs libbpf)
