@@ -224,7 +224,14 @@
     }, null, 2);
     scope.style.cssText = 'max-height:155px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere';
     host.append(heading, detail, scope);
-    for (const [action, title] of [['approve','Approve this tool'],['reject','Reject']]) {
+    if (Array.isArray(request.capabilities)) {
+      const review = document.createElement('button');
+      review.type = 'button';
+      review.className = 'beast-button hot';
+      review.dataset.aiAction = 'review-approval';
+      review.textContent = 'Review permission request';
+      host.append(review);
+    } else for (const [action, title] of [['approve','Approve this tool'],['reject','Reject']]) {
       const button = document.createElement('button');
       button.type = 'button';
       button.className = `beast-button ${action === 'approve' ? 'hot' : 'secondary'}`;
@@ -450,6 +457,7 @@
         }
         else if (action === 'worktree-agent') await api.runInWorktree(BeastStore.get().aiCoding.prompt);
         else if (action === 'sourceplan') await api.openSourcePlan(target.dataset.planId);
+        else if (action === 'review-approval') await api.reviewPendingApproval();
         else if (action === 'r320-approval') {
           const record = panel.__r320PendingApproval;
           if (!record?.approval || !record.runId || !record.root) throw new Error('No live authorization request is available.');

@@ -729,7 +729,9 @@ class Executor:
             provider_label = str(config.get("provider_id") or "openai_compatible")
             env_names = config.get("env") or []
             api_key_env = str(env_names[0] if env_names else f"{provider_label.upper()}_API_KEY")
-            api_key = os.environ.get(api_key_env, "")
+            from app.kernel.compute.workstation_nim import coding_connection
+            bridge = coding_connection(provider_label, ir.model)
+            api_key = bridge.get("api_key") or os.environ.get(api_key_env, "")
             if not api_key:
                 # Preserve the selected provider in the refusal/simulation
                 # response; never silently claim that an OpenAI key is needed
@@ -741,7 +743,7 @@ class Executor:
                 return
             provider = OpenAIProvider(
                 api_key=api_key,
-                base_url=str(config.get("base_url") or "").rstrip("/"),
+                base_url=str(bridge.get("base_url") or config.get("base_url") or "").rstrip("/"),
             )
             try:
                 async for item in provider.complete_stream(ir):
@@ -1325,7 +1327,10 @@ class Executor:
         missing_key_response=None,
     ) -> Dict[str, Any]:
         """Execute against an OpenAI-compatible chat/completions endpoint."""
-        api_key = os.environ.get(api_key_env, "")
+        from app.kernel.compute.workstation_nim import coding_connection
+        bridge = coding_connection(provider_label, ir.model)
+        api_key = bridge.get("api_key") or os.environ.get(api_key_env, "")
+        base_url = bridge.get("base_url") or base_url
         if not api_key and not allow_missing_key:
             logger.warning("%s not set, returning simulated %s response", api_key_env, provider_label)
             return missing_key_response(ir) if missing_key_response else self._simulate_openai_response(ir)

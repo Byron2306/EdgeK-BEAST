@@ -129,6 +129,9 @@ test('verified hosted picker selection starts an NVIDIA agent coding run', async
   assert.equal(run.provider,'nvidia_nim');
   assert.equal(run.model,model);
   assert.equal(run.mode,'agent');
+  assert.equal(run.request.launch_strategy,'sourceplan');
+  assert.equal(run.launch,true);
+  assert.equal(requests.some(r=>r.url.endsWith('/planner/execute')),false);
   assert.equal(run.request.implementation_target,'dummy.py');
   assert.deepEqual(JSON.parse(JSON.stringify(run.request.required_test_files)),['test_dummy.py']);
 });
@@ -147,6 +150,7 @@ test('hosted review creates an exact NVIDIA read-only run without the IDE-wide i
   assert.equal(run.provider,'nvidia_nim');
   assert.equal(run.mode,'analysis');
   assert.equal(run.request.read_only_file_review,true);
+  assert.equal(run.request.launch_strategy,'typed_planner');
   assert.equal(run.request.semantic_context,null);
   assert.deepEqual(JSON.parse(JSON.stringify(run.request.context_files)),['dummy.py']);
   assert.equal(run.request.nim_base_url,undefined);

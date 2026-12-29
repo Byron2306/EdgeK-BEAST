@@ -223,6 +223,9 @@
       if (currentGateway() !== gateway) throw new Error('Gateway changed during hosted model verification.');
       if (receipt?.ok !== true || receipt.provider !== 'nvidia_nim' ||
           receipt.model !== model || receipt.status !== 'verified') {
+        if (receipt?.status === 'model_mismatch') {
+          throw new Error(`model_mismatch — requested ${model}, NVIDIA reported ${receipt.reported_model || 'no usable model ID'}.`);
+        }
         throw new Error(`Hosted model verification failed: ${receipt?.status || 'invalid_receipt'}`);
       }
       verifiedModels.set(model, gateway);

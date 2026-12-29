@@ -546,6 +546,8 @@ def register_agent_run_stream_routes(router: APIRouter, ctx: IdeRouteContext) ->
                         yield _event("agent_run_permission_request", {
                             "session_id": session_id,
                             "request_id": request_id,
+                            "execution_target": execution_target,
+                            "execution_target_payload": execution_target_payload,
                             "message": "The agent can expand its investigation before provider dispatch. Source writes still require SourcePlan approval; any verifier command is allowlisted and isolated.",
                             "capabilities": requested_capabilities,
                             "applies": "this agent turn when approved before dispatch",
@@ -957,6 +959,7 @@ def register_agent_run_stream_routes(router: APIRouter, ctx: IdeRouteContext) ->
                         # handoff packet into the user prompt: doing both
                         # doubled context, inflated latency, and encouraged
                         # the model to emit sprawling multi-operation plans.
+                        example_path = json.dumps(context_file_list[0] if context_file_list else "")
                         anchor_hints = _action_ir_anchor_hints(root, context_file_list)
                         observation_text = provider_diagnostics[:6000]
                         integration_text = json.dumps(integration_advisory_context, separators=(",", ":"), default=str)[:6000]
@@ -964,7 +967,8 @@ def register_agent_run_stream_routes(router: APIRouter, ctx: IdeRouteContext) ->
                             "You are BEAST's implementation planner. Use the supplied read-only Code Cortex observations "
                             "and the exact selected source context to produce one reviewable source edit plan. "
                             "Return ONE JSON object only, with this contract:\n"
-                            f'{{"kind":"{ACTION_IR_KIND}","objective":"...","actions":[{{"id":"a1","type":"replace_exact","target":{{"path":"selected/file.py","anchor_ref":"A1","anchor_line":12}},"old":"only the exact lines being changed","new":"the replacement for those lines","intent":"..."}},{{"id":"v1","type":"run_verifier","intent":"run focused checks","parameters":{{"command":"python -m pytest path/to/test.py -q"}}}}],"verify":["python -m pytest path/to/test.py -q"]}}\n'
+                            f'{{"kind":"{ACTION_IR_KIND}","objective":"...","actions":[{{"id":"a1","type":"replace_exact","target":{{"path":{example_path}}},"old":"only the exact lines being changed","new":"the replacement for those lines","intent":"..."}},{{"id":"v1","type":"run_verifier","intent":"run focused checks","parameters":{{"command":"python -m pytest path/to/test.py -q"}}}}],"verify":["python -m pytest path/to/test.py -q"]}}\n'
+                            "Only propose edits supported by actual source. Omitted or summarized text is not a missing implementation. "
                             "Prefer line-anchored, minimal-span edits: `old`/`new` must be the smallest unique snippet, "
                             "and `target.anchor_line` (1-based) or a supplied `anchor_ref` should disambiguate repeats. "
                             "Do not emit a whole-file `new` unless the change is essentially a rewrite. "
@@ -980,6 +984,25 @@ def register_agent_run_stream_routes(router: APIRouter, ctx: IdeRouteContext) ->
                             + (f"Resolvable anchors for selected files (use these exact IDs when useful):\n{anchor_hints}\n\n" if anchor_hints else "")
                             + "Selected source context follows in the system attachment."
                         )
+                        if compact_local_coder:
+                            selected = selection_payload if selection_payload.get("path") in context_file_list else {}
+                            edit_template = {
+                                "kind": ACTION_IR_KIND,
+                                "objective": "implement the task",
+                                "actions": [{
+                                    "type": "replace_exact",
+                                    "target": {"path": selected.get("path") or (context_file_list[0] if context_file_list else "")},
+                                    "old": selected.get("text") or "exact existing substring",
+                                    "new": "replacement substring",
+                                    "intent": "reason for this edit",
+                                }],
+                            }
+                            provider_prompt = (
+                                "Return exactly this JSON structure with the requested edit. No prose or Markdown.\n"
+                                + json.dumps(edit_template, ensure_ascii=False)
+                                + "\nCopy old verbatim from the selected source. Preserve whitespace. Use its exact relative path."
+                                + f"\nTask: {run_prompt}\nSelected files: {', '.join(context_file_list)}"
+                            )
                         yield _event("agent_run_tool", _tool_call_event(
                             session_id,
                             tool="Provider Handoff",

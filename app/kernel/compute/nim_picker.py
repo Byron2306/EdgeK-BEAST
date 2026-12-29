@@ -2,6 +2,7 @@
 
 from app.kernel.compute import governed_egress as _egress  # closure-2026-11-16: governed egress shim
 import httpx
+import re
 from app.kernel.compute import workstation_nim
 
 HOSTED_NEMOTRON_MODEL = "nvidia/nemotron-3.5-lightning-30b-a3b"
@@ -73,7 +74,9 @@ async def verify_hosted_nemotron(client: httpx.AsyncClient, api_key: str, model:
         if not isinstance(result, dict):
             return receipt("invalid_response")
         if result.get("model") != model:
-            return receipt("model_mismatch")
+            returned = result.get("model")
+            visible = returned if isinstance(returned, str) and re.fullmatch(r"[a-zA-Z0-9._:/-]{1,220}", returned) else None
+            return {**receipt("model_mismatch"), "reported_model": visible}
         content = result["choices"][0]["message"]["content"]
         if not isinstance(content, str) or not content.strip():
             return receipt("empty_completion")

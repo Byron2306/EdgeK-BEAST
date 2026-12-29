@@ -29,7 +29,7 @@ async def forward(socket, client, client_writer):
 
 
 async def main():
-    endpoints = {11434: SOCKET}
+    endpoints = {11434: SOCKET, 8101: "/socket/gateway.sock"}
     if Path("/socket/nvidia-chat.sock").is_socket():
         endpoints[11435] = "/socket/nvidia-chat.sock"
     for port in (8111, 8112, 8113):

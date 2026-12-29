@@ -117,10 +117,13 @@ async def _execute_legacy_agent_run(app: Any, root: Path, run_id: str) -> None:
     })
     path = f"/edgek/ide/agent-sessions/{quote(session_id, safe='')}/run-events"
     transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+    pin = None
+    if run.get("provider") == "nvidia_nim" and workstation_nim.connected() and run.get("model") in workstation_nim.listed():
+        pin = workstation_nim.coding_request.set((app, run["model"]))
     try:
         async with httpx.AsyncClient(
             transport=transport,
-            base_url="http://beast.internal",
+            base_url="http://localhost" if os.getenv("BEAST_IDE_WORKSPACE_TRUST") == "1" else "http://beast.internal",
             timeout=httpx.Timeout(None),
         ) as client:
             async with client.stream("GET", path, params=_legacy_execution_params(run), headers={"Accept": "text/event-stream"}) as response:
@@ -142,9 +145,8 @@ async def _execute_legacy_agent_run(app: Any, root: Path, run_id: str) -> None:
         if normalize_state(str(final.get("state") or "created")) not in TERMINAL_STATES:
             engine.fail(run_id, str(exc))
     finally:
-        # Provider lifecycle belongs to the stream/planner adapter. The
-        # detached worker owns only durable observation of that stream.
-        pass
+        if pin is not None:
+            workstation_nim.coding_request.reset(pin)
 
 
 def _launch(app: Any, root: Path, run_id: str) -> dict[str, Any]:
@@ -541,6 +543,10 @@ def _launch_for_run(
 ) -> dict[str, Any]:
     run_id = str(run.get("run_id") or "")
     request_payload = run.get("request") if isinstance(run.get("request"), dict) else {}
+    if request_payload.get("launch_strategy") == "sourceplan":
+        if request_payload.get("execution_target", "local") != "local":
+            raise ValueError("SourcePlan compilation requires a local workspace")
+        return _launch(app, root, run_id)
     if str(request_payload.get("launch_strategy") or "").strip().lower() == "direct_coder":
         # The coding model owns governed tool calls. No AgentPlannerRuntime,
         # heuristic fallback, or implicit planning subagent is instantiated.

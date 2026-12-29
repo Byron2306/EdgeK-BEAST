@@ -10,7 +10,7 @@ trap 'rm -r "$ctx"' EXIT
 mkdir -p "$ctx"/{evidence,desktop-ide/renderer,desktop-ide/node_modules/monaco-editor}
 cp desktop-ide/native/{Dockerfile,opus-ide.patch,model_socket.py} "$ctx/"
 cp -a --parents app/routes/{native_ide.py,ide_faculty_surfaces.py,phase_evidence.py,phase-receipts.json,kernel-experiment-readings.json,r7-pinned-placement.jsonl,ide_support/integration_catalog.py,ide_support/integration_receipts} "$ctx/"
-cp -a --parents app/kernel/compute/{ide_model_inventory,nim_picker,workstation_nim}.py app/routes/ide_context.py app/routes/ide_routes/{agent_runs,agent_sessions}.py "$ctx/"
+cp -a --parents app/cli/api.py app/kernel/compute/{ide_model_inventory,nim_picker,workstation_nim}.py app/routes/ide_context.py app/routes/ide_routes/{agent_runs,agent_sessions,agent_run_stream}.py "$ctx/"
 cp -a evidence/{forge_kv,grand_closure,high_velocity_fabric} "$ctx/evidence/"
 cp -a desktop-ide/renderer/{index.html,js,css,assets} "$ctx/desktop-ide/renderer/"
 # Use the locked npm distribution and verify it before extracting browser assets.

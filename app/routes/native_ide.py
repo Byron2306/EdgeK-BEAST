@@ -170,7 +170,7 @@ def install_native_ide(app):
                         query = QueryParams(scope["query_string"])
                         recovery = query.get("auto_recover", "").lower() in {"true", "1", "yes", "on", "t", "y"}
                         mutation = scope["method"] not in {"GET", "HEAD", "OPTIONS"} and not path.endswith("/cancel")
-                        if mutation or recovery:
+                        if mutation or recovery or path.endswith("/run-events"):
                             try:
                                 receipt = await native_trust()
                             except HTTPException as error:

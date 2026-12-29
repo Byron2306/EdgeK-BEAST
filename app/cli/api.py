@@ -7519,7 +7519,12 @@ class BeastApiClient:
                 write=20.0,
                 pool=10.0,
             )
-            async with httpx.AsyncClient(timeout=timeout) as client:
+            from app.kernel.compute.workstation_nim import coding_request
+            pin = coding_request.get()
+            if pin and (normalized_provider != "nvidia_nim" or resolved_model != pin[1]):
+                raise ValueError("Hosted editor request changed provider or model")
+            transport = httpx.ASGITransport(app=pin[0]) if pin else None
+            async with httpx.AsyncClient(timeout=timeout, transport=transport) as client:
                 for attempt in range(max_continuations + 1):
                     payload = {
                         "model": resolved_model,

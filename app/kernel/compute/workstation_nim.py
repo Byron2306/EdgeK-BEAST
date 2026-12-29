@@ -1,4 +1,5 @@
 """Explicit workstation NIM routes. Discovery never issues an inference request."""
+from contextvars import ContextVar
 import json
 from pathlib import Path
 
@@ -37,3 +38,20 @@ def connection(model):
     if connected() and model in listed():
         return {"base_url": BASE, "api_key": TOKEN.read_text().strip()}
     return {}
+
+
+# Set only by an explicitly pinned, governed IDE worker. Internal ASGI calls
+# preserve this scope without sending a credential in HTTP metadata.
+coding_request = ContextVar("workstation_nim_coding_request", default=None)
+
+
+def coding_connection(provider, model):
+    pin = coding_request.get()
+    if pin is None:
+        return {}
+    if provider != "nvidia_nim" or model != pin[1]:
+        raise PermissionError("Hosted editor request changed provider or model")
+    bridge = connection(model)
+    if not bridge:
+        raise ConnectionError("Selected workstation NVIDIA transport is unavailable")
+    return bridge

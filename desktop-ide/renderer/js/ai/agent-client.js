@@ -491,7 +491,7 @@
     };
   }
 
-  async function createSession(prompt, files, model, provider, uiMode) {
+  async function createSession(prompt, files, model, provider, uiMode, target = codingRunTarget()) {
     // Agent is the full implementation lane.  It retains SourcePlan approval
     // for mutations, but no longer degrades into a conversational planning
     // session that cannot produce or verify a patch.
@@ -499,7 +499,7 @@
     const payload = await BeastRuntime.request('/edgek/ide/agent-sessions/create', {
       method:'POST', timeoutMs:45000,
       body:{
-        root_path:root(), objective:prompt, mode, provider, model, files,
+        root_path:root(), objective:prompt, mode, provider, model, files, execution_target:target.kind, execution_target_payload:target,
         tools:['Code Cortex Search','Workspace File Read','Verified Skill Recipes','Isolated Test Verifier','Crystal Reuse','SourcePlan','Evidence'],
         budget:{ tokens:120000, seconds:3600, cost_usd:0 }
       }
@@ -566,7 +566,7 @@
         ...(requiredTestFiles.length ? {required_test_files:requiredTestFiles} : {}),
         ...((mode === 'review' || mode === 'ask') && files.length ? { read_only_file_review:true, file_answer_style:mode === 'ask' ? 'explain' : 'review' } : {}),
         semantic_context:semanticContext, semantic_risk:semanticRisk,
-        launch_strategy:'typed_planner',
+        launch_strategy: target.kind === 'local' && (mutatingRun || !routeUsesDetachedPlannerLaunch(route)) ? 'sourceplan' : 'typed_planner',
         ...(localOllama && route.baseUrl ? { ollama_base_url:route.baseUrl, provider_base_url:route.baseUrl } : {}),
         selection: selection ? { path:selection.path, text:String(selection.text||'').slice(0,12000), range:selection.range||{} } : null,
         max_tokens:maxOutputTokens, context_max_chars_each:maxContextChars, max_repair_rounds:Number(options.maxRepairRounds || 3),
@@ -662,7 +662,11 @@
       appendTrace('routing', `Planner-backed context bounded to ${RELIABLE_PLANNER_PROFILE.maxFiles} files to keep workspace ingestion responsive.`);
     }
     const retryDirective=mode === 'ask' || analysisRun ? '' : options.focused?'\n\nRecovery mode: make one exact, reviewable edit in the single attached file. Do not inspect or propose changes outside it; return valid Action IR JSON before output ends.':(options.actionIrRecovery?'\n\nRecovery mode: your previous response looked like an edit packet but failed BEAST SourcePlan compilation. Return one valid BEAST Action IR JSON object only. Include complete exact replacements, at most one source-edit action per file, and no markdown or prose. If you cannot make a safe exact edit, emit ask_for_context instead of advisory prose.':'');
-    const runPrompt = `${instructionFor(mode, clean, files, selection, localCoder)}${retryDirective}`;
+    const scopedEdit = !analysisRun && (mode === 'agent' || mode === 'edit');
+    const taskText = scopedEdit
+      ? clean + (selection?.text ? `\nSelected in ${selection.path}:\n${selection.text}` : selection?.referenced ? `\nSelected range in ${selection.path}: ${JSON.stringify(selection.range)}` : '')
+      : instructionFor(mode, clean, files, selection, localCoder);
+    const runPrompt = taskText + retryDirective;
     const selectedCodingTarget = codingRunTarget();
     if (route.hostedCoding && selectedCodingTarget.kind !== 'local') {
       throw new Error('Hosted NVIDIA coding currently requires a local workspace target.');
@@ -681,7 +685,8 @@
         : initialAgentProgress(agentProfile, files)
     });
     patch({ streaming:true, status:'creating', activeRunId:'', activeRunSequence:0, error:'', prompt:'', sourcePlanReady:false, sourcePlanId:'', contextFiles:files });
-    let sessionId = analysisRun ? '' : BeastStore.get().aiCoding.sessionId;
+    const sessionScope = JSON.stringify([root(), analysisRun ? 'analysis' : mode, route.provider, route.model, selectedCodingTarget]);
+    let sessionId = BeastStore.get().aiCoding.sessionScope === sessionScope ? BeastStore.get().aiCoding.sessionId : '';
     let proposalReady = false;
     let needsOperator = false;
     let advisoryReceived = false;
@@ -689,12 +694,15 @@
     let rawAssistant = '';
     let lastDraftProgressAt = 0;
     try {
-      if (!sessionId) sessionId = await createSession(clean, files, route.model, route.provider, analysisRun ? 'analysis' : mode);
+      if (!sessionId) {
+        sessionId = await createSession(clean, files, route.model, route.provider, analysisRun ? 'analysis' : mode, selectedCodingTarget);
+        patch({sessionScope});
+      }
       const maxOutputTokens = Number(options.maxTokens || (localCoder ? (mode === 'ask' ? RELIABLE_LOCAL_PROFILE.askTokens : RELIABLE_LOCAL_PROFILE.editTokens) : detachedPlanner ? (mode === 'ask' ? RELIABLE_PLANNER_PROFILE.askTokens : RELIABLE_PLANNER_PROFILE.editTokens) : (mode === 'ask' ? 6000 : 16000)));
       const maxContextChars = Number(options.contextMaxCharsEach || (localCoder ? RELIABLE_LOCAL_PROFILE.contextChars : detachedPlanner ? RELIABLE_PLANNER_PROFILE.contextChars : 50000));
       const created = await createDurableAgentRun(agentRunCreatePayload({ sessionId, runPrompt, mode, analysisRun, route, files, semanticContext, semanticRisk, selection, options, maxOutputTokens, maxContextChars, launch:true, target:selectedCodingTarget }), {
         localCoder,
-        detachedPlannerLaunch: detachedPlanner,
+        detachedPlannerLaunch: detachedPlanner && (analysisRun || mode === 'ask' || selectedCodingTarget.kind !== 'local'),
         maxTurns:Number(options.maxTurns || (localCoder ? 5 : 8))
       });
       const durableRunId = String(created?.run?.run_id || '');

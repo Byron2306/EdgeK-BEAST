@@ -10,16 +10,16 @@
     try { return JSON.stringify(value, null, 2); } catch { return String(value); }
   }
 
-  function requestOperatorDecision({ payload, capabilities, durableCard }) {
+  let activeDialog = null;
+
+  function requestOperatorDecision({ payload, capabilities, runId, scope, isCurrent, save }) {
     return new Promise(resolve => {
-      const prior = document.querySelector('[data-beast-approval-dialog]');
-      if (prior) prior.remove();
-      const esc = window.BeastOperationsConsole?.esc || (value => String(value ?? ''));
-      const card = durableCard?.cards?.[0] || durableCard?.items?.[0] || durableCard || {};
-      const safeArgs = card.safe_arguments || card.argument_view || payload.safe_arguments || {};
-      const destination = card.execution_target_payload || payload.execution_target_payload || {};
-      const kind = card.execution_target || payload.execution_target ||
-        (['local','ssh','container'].includes(card.target) ? card.target : 'unknown');
+      if (activeDialog) activeDialog.close(null);
+      const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+      const card = payload;
+      const safeArgs = payload.safe_arguments || capabilities;
+      const destination = payload.execution_target_payload || {};
+      const kind = payload.execution_target;
       const destinationKnown = kind === 'local' ||
         (kind === 'ssh' && Boolean(destination.host && destination.remoteRoot)) ||
         (kind === 'container' && Boolean(destination.containerId && destination.workspaceFolder));
@@ -27,17 +27,17 @@
         ? `SSH ${destination.host || 'UNKNOWN'}:${destination.remoteRoot || 'UNKNOWN'}`
         : kind === 'container'
           ? `Container ${destination.containerId || 'UNKNOWN'}:${destination.workspaceFolder || 'UNKNOWN'}`
-          : kind === 'local' ? 'Local workspace' : 'Unverified destination';
+          : kind === 'local' ? `Local workspace · ${scope}` : 'Unverified destination';
       const files = card.affected_files || payload.paths || capabilities.flatMap(item => item.paths || []);
-      const dialog = document.createElement('section');
+      const dialog = document.createElement('dialog');
       dialog.className = 'phase5-approval-dialog';
       dialog.dataset.beastApprovalDialog = 'true';
       dialog.setAttribute('role','alertdialog');
-      dialog.setAttribute('aria-modal','true');
+      dialog.setAttribute('aria-label','Governed tool approval');
       dialog.innerHTML = `<form>
-        <header><div><b>${esc(card.summary || 'Governed tool approval')}</b><small>${esc(card.tool_id || capabilities.map(item => item.label || item.id).join(', ') || 'capability request')}</small></div><span class="beast-pill ${String(card.risk_class || '').toLowerCase()}">${esc(card.risk_class || 'UNCLASSIFIED')}</span></header>
+        <header><div><b>${esc(card.summary || 'Governed tool approval')}</b><small>${esc(card.tool_id || capabilities.map(item => item.label || item.id).join(', ') || 'capability request')}</small></div><span class="beast-pill">${esc(card.risk_class || 'UNCLASSIFIED')}</span></header>
         <section class="phase5-approval-grid">
-          <div><span>Run / step</span><b>${esc(card.run_id || runtime.streamState.runId || 'current')} · ${esc(card.step_id || 'unspecified')}</b></div>
+          <div><span>Run / step</span><b>${esc(card.run_id || runId || 'current')} · ${esc(card.step_id || 'unspecified')}</b></div>
           <div><span>Permission mode</span><b>${esc(card.permission_mode || BeastStore.get().aiCoding.mode || 'guided')}</b></div>
           <div><span>Target</span><b>${esc(destinationLabel)}</b></div>
           <div><span>Expiry</span><b>${esc(card.approval?.expires_at || card.expires_at || 'one use')}</b></div>
@@ -45,72 +45,103 @@
         <details open><summary>Safe arguments</summary><pre>${esc(renderSafeValue(safeArgs) || 'No safe argument view supplied.')}</pre></details>
         <details><summary>Affected resources</summary><pre>${esc((files || []).join('\n') || card.command || card.url || 'No affected resources declared.')}</pre></details>
         <p>${esc((card.expected_side_effects || []).join(' · ') || 'Source writes remain behind the SourcePlan promotion boundary.')}</p>
-        <footer><button type="button" data-approval-action="reject">Reject</button><button type="button" data-approval-action="replan">Request replan</button><button type="submit" ${destinationKnown ? '' : 'disabled title="Destination identity is missing"'}>Approve once</button></footer>
+        <p role="status" data-approval-status></p><footer><button type="button" data-approval-action="reject">Reject</button><button type="button" data-approval-action="later">Decide later</button><button type="submit" ${destinationKnown ? '' : 'disabled title="Destination identity is missing"'}>Approve once</button></footer>
       </form>`;
       document.body.append(dialog);
-      const close = decision => { dialog.remove(); resolve(decision); };
-      dialog.querySelector('[data-approval-action="reject"]').addEventListener('click', () => close('reject'));
-      dialog.querySelector('[data-approval-action="replan"]').addEventListener('click', () => close('replan'));
-      dialog.querySelector('form').addEventListener('submit', event => { event.preventDefault(); close('approve'); });
-      requestAnimationFrame(() => dialog.querySelector('[data-approval-action="reject"]')?.focus());
+      const close = decision => {
+        unsubscribe();
+        dialog.close();
+        dialog.remove();
+        activeDialog = null;
+        resolve(decision);
+      };
+      const unsubscribe = BeastStore.subscribe(() => {
+        if (!isCurrent()) close(null);
+      }, {immediate:false});
+      activeDialog = {runId, id:payload.request_id, scope, close, isCurrent};
+      dialog.showModal();
+      let saving = false;
+      const decide = async approved => {
+        if (saving) return;
+        if (!isCurrent()) { close(null); return; }
+        if (approved && !destinationKnown) return;
+        saving = true;
+        const buttons = [...dialog.querySelectorAll('button')];
+        buttons.forEach(button => { button.disabled = true; });
+        try {
+          await save(approved);
+          if (dialog.isConnected) close(approved);
+        } catch (error) {
+          if (!dialog.isConnected) return;
+          dialog.querySelector('[data-approval-status]').textContent = String(error.message || error);
+          buttons.forEach(button => { button.disabled = false; });
+          dialog.querySelector('[type="submit"]').disabled = !destinationKnown;
+        } finally { saving = false; }
+      };
+      dialog.querySelector('[data-approval-action="reject"]').addEventListener('click', () => decide(false));
+      dialog.querySelector('[data-approval-action="later"]').addEventListener('click', () => close(null));
+      dialog.addEventListener('cancel', event => { event.preventDefault(); if (!saving) close(null); });
+      dialog.querySelector('form').addEventListener('submit', event => { event.preventDefault(); decide(true); });
     });
   }
 
-  async function persistResolution({ payload, capabilities, paths, approved }) {
-    const runId = String(runtime.streamState.runId || BeastStore.get().aiCoding.activeRunId || '');
-    if (runId && payload.request_id) {
-      return BeastRuntime.request(`/edgek/agent-runs/${encodeURIComponent(runId)}/approvals/${encodeURIComponent(payload.request_id)}`, {
-        method:'POST', timeoutMs:10000,
-        body:{
-          root_path:runtime.root(), approved:Boolean(approved), scope:'once',
-          capabilities:capabilities.map(item => item.id), paths
-        }
-      });
-    }
-    if (!approved) return { ok:true, legacy:true, approved:false };
-    return BeastRuntime.request('/edgek/ide/agent-sessions/capabilities/grant', {
-      method:'POST', timeoutMs:10000,
-      body:{
-        root_path:runtime.root(), session_id:payload.session_id, request_id:payload.request_id,
-        capabilities:capabilities.map(item => item.id), paths
-      }
-    });
-  }
-
-  async function handlePermissionRequest({ event, assistantId, eventSource }) {
-    if (runtime.streamState.stream !== eventSource) return false;
-    api.armWatchdog(assistantId, eventSource);
-    const payload = api.eventPayload(event);
-    const capabilities = Array.isArray(payload.capabilities) ? payload.capabilities : [];
-    let durableCard = null;
-    const runId = String(runtime.streamState.runId || BeastStore.get().aiCoding.activeRunId || '');
-    if (runId && window.BeastOperationsConsole) {
-      durableCard = await BeastOperationsConsole.loadSurface('tool-approvals', runId, { limit:50 }).catch(() => null);
-    }
-    const decision = await requestOperatorDecision({ payload, capabilities, durableCard });
-    const approved = decision === 'approve';
-    const paths = capabilities.flatMap(item => Array.isArray(item.paths) ? item.paths : []);
-    if (decision === 'replan') {
-      api.appendTrace('permission', 'Operator requested replanning instead of granting authority.');
-      api.appendTurn(assistantId, { type:'permission_request', kind:'permission', text:'Replan requested by operator', state:'failed', authority:'no authority granted' });
-      return false;
-    }
+  async function reviewPendingApproval({payload = null, run = null, assistantId, eventSource} = {}) {
+    eventSource ??= runtime.streamState.stream;
+    const runId = runtime.streamState.runId;
+    const scope = runtime.root();
+    const gateway = runtime.gatewayUrl();
+    const isCurrent = () => runtime.gatewayUrl() === gateway && runtime.streamState.stream === eventSource &&
+      runtime.streamState.runId === runId && runtime.root() === scope;
+    if (!eventSource || (payload?.run_id && payload.run_id !== runId)) return;
+    if (activeDialog && !activeDialog.isCurrent()) activeDialog.close(null);
+    if (activeDialog && activeDialog.runId === runId && activeDialog.scope === scope &&
+        (!payload || activeDialog.id === payload.request_id)) return;
+    const path = '/edgek/agent-runs/' + encodeURIComponent(runId);
+    const query = '?root_path=' + encodeURIComponent(scope);
     try {
-      await persistResolution({ payload, capabilities, paths, approved });
-      if (!approved) {
-        api.appendTrace('permission', 'Agent capability request declined and recorded against the durable run');
-        api.appendTurn(assistantId, { type:'permission_request', kind:'permission', text:'Capability request declined', state:'failed', authority:'operator declined' });
-        return false;
+      if (runId) {
+        const list = await BeastRuntime.request(path + '/approvals' + query, {cacheTtl:0});
+        const row = list.approvals?.find(item => item.run_id === runId && item.status === 'pending' &&
+          (payload ? item.approval_id === payload.request_id : Array.isArray(item.request?.capabilities)));
+        if (!isCurrent() || !row) return;
+        payload = {...payload, ...row.request, request_id:row.approval_id, run_id:runId};
+        if (!payload.execution_target) {
+          run ??= (await BeastRuntime.request(path + query, {cacheTtl:0})).run;
+          if (!isCurrent() || run?.run_id !== runId) return;
+          payload.execution_target = run.request?.execution_target;
+          payload.execution_target_payload = run.request?.execution_target_payload;
+        }
       }
-      api.appendTrace('permission', `Approved ${capabilities.length} governed capability request(s); the resolution is bound to this durable run.`);
-      api.appendTurn(assistantId, { type:'permission_request', kind:'permission', text:`Approved ${capabilities.length} governed capability request(s)`, state:'done', authority:'operator approved once' });
-      return true;
+      if (!payload || !isCurrent() || (activeDialog?.id === payload.request_id && activeDialog.runId === runId && activeDialog.scope === scope)) return;
+      const capabilities = Array.isArray(payload.capabilities) ? payload.capabilities : [];
+      api.holdApprovalWatchdog();
+      api.patch({status:'waiting-for-approval', error:''});
+      const approved = await requestOperatorDecision({payload, capabilities, runId, scope, isCurrent,
+        save:async approved => {
+          const body = {root_path:scope, approved, scope:'once', capabilities:capabilities.map(item => item.id),
+            paths:capabilities.flatMap(item => item.paths || [])};
+          if (!runId && !approved) return;
+          const url = runId ? path + '/approvals/' + encodeURIComponent(payload.request_id) : '/edgek/ide/agent-sessions/capabilities/grant';
+          const result = await BeastRuntime.request(url, {method:'POST', timeoutMs:10000,
+            body:{...body, session_id:payload.session_id, request_id:payload.request_id}});
+          if (result?.ok !== true) throw new Error(result?.error || 'The gateway did not confirm this decision.');
+        }});
+      if (approved === null || !isCurrent()) return;
+      api.resumeApprovalWatchdog();
+      if (BeastStore.get().aiCoding.status === 'waiting-for-approval') api.patch({status:'streaming',error:''});
+      api.appendTrace('permission', approved ? 'Capability approval recorded for this run.' : 'Capability request declined.');
+      if (assistantId) api.appendTurn(assistantId, {type:'permission_request', kind:'permission',
+        text:approved ? 'Approved requested capabilities' : 'Declined requested capabilities', state:'done'});
     } catch (error) {
-      api.appendTrace('permission', `Capability decision could not be saved: ${String(error.message || error)}`);
-      return false;
+      if (isCurrent()) api.patch({status:'waiting-for-approval',error:String(error.message || error)});
     }
   }
 
-    return { handlePermissionRequest };
+  function handlePermissionRequest({event, assistantId, eventSource}) {
+    if (runtime.streamState.stream !== eventSource) return;
+    api.armWatchdog(assistantId, eventSource);
+    return reviewPendingApproval({payload:api.eventPayload(event), assistantId, eventSource});
+  }
+    return { handlePermissionRequest, reviewPendingApproval };
   };
 })();
