@@ -17,6 +17,11 @@ jobs:
       run:
         working-directory: desktop-ide
     steps:
+      - name: Enable Windows long paths before checkout
+        # Tracked benchmark evidence and vendored Jupyter assets exceed MAX_PATH on Windows.
+        shell: bash
+        working-directory: .
+        run: git config --global core.longpaths true
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
