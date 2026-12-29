@@ -358,6 +358,7 @@
         return;
       }
       mountFrame = 0;
+      if (!BeastStore.get().models.lastRefreshAt) void refreshCodingPicker(false);
       void BeastEditorCortex.mount({ host: editorHost, fallback, splitHost, splitFallback });
     }
     mountFrame = requestAnimationFrame(mountWhenConnected);
