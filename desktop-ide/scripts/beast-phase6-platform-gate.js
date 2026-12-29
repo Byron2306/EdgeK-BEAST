@@ -17,7 +17,7 @@ function run(command, args, options = {}) {
     cwd: options.cwd,
     encoding: 'utf8',
     timeout: options.timeout || 180000,
-    shell: false,
+    shell: Boolean(options.shell),
     env: { ...process.env, ...(options.env || {}) },
   });
   return {
@@ -141,8 +141,16 @@ if (runLive) {
 }
 
 if (runPackage) {
-  const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  const packaged = run(npm, ['run', 'package:dir'], { cwd: desktop, timeout: 900000 });
+  // Node refuses to spawn npm.cmd without a shell on Windows (EINVAL, CVE-2024-27980).
+  // Run npm's CLI through this Node executable instead, on every platform.
+  const npmCli = [
+    process.env.npm_execpath,
+    path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+    path.join(path.dirname(process.execPath), '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+  ].find(candidate => candidate && candidate.endsWith('.js') && fs.existsSync(candidate));
+  const packaged = npmCli
+    ? run(process.execPath, [npmCli, 'run', 'package:dir'], { cwd: desktop, timeout: 900000 })
+    : run(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['run', 'package:dir'], { cwd: desktop, timeout: 900000, shell: process.platform === 'win32' });
   checks.push(check('platform_package_directory', packaged.ok, { detail: packaged }));
 } else {
   checks.push({ name: 'platform_package_directory', passed: null, status: 'environment_gated', reason: 'rerun with --package on the native platform' });
