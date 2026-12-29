@@ -12,7 +12,8 @@
     document.querySelectorAll('[data-beast-route]').forEach(el => el.classList.toggle('active', el.dataset.beastRoute === page));
     document.dispatchEvent(new CustomEvent('beast:route-start', {detail:{page}}));
     try {
-      await window.BeastRenderScheduler.request(page, routes.get(page), options);
+      const mounted = await window.BeastRenderScheduler.request(page, routes.get(page), options);
+      if (mounted === false) return;
     } catch (error) {
       if (active === page) {
         active = previous;

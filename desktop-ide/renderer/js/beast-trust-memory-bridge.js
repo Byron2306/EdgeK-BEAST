@@ -109,7 +109,7 @@
     const failed = Number(hull.failed_sidecars ?? hull.failed ?? hull.errors ?? 0);
     const exists = Boolean(seal.key_exists ?? seal.exists ?? seal.key_mode);
     const policies = Number(lint.policy_count ?? passport.policy_count ?? passport.policies ?? 0);
-    const valid = Boolean(lint.valid ?? passport.valid ?? policies > 0);
+    const valid = Boolean(lint.valid ?? passport.valid ?? false);
     return {
       hull:{verified,failed,status:failed ? 'Degraded' : verified ? 'Verified' : 'Checking'},
       seal:{exists,mode:String(seal.key_mode || seal.mode || (exists ? 'available':'unavailable')),status:exists ? 'Armed':'Missing'},
@@ -121,14 +121,14 @@
     const current = BeastStore.get().trust || {};
     const integrity = system.workspace_integrity || system.integrity || snapshot.workspace_integrity || {};
     const policy = snapshot.policy || system.policy || {};
-    const security = Object.keys(securityPayload || {}).length ? normalizeSecurity(securityPayload) : (current.security || demoTrust.security);
+    const security = Object.keys(securityPayload || {}).length ? normalizeSecurity(securityPayload) : normalizeSecurity({});
     const failed = Number(integrity.failed ?? integrity.failures ?? security.hull.failed ?? 0);
     const warnings = Number(integrity.warnings ?? system.warnings ?? (security.seal.exists ? 0 : 1));
     const decisions = Number(policy.architecture_decisions?.decision_count ?? policy.decisions ?? approvals.total ?? 0);
     const healthRaw = integrity.health ?? integrity.score ?? policy.reintegration_health?.score ?? snapshot.health?.score;
-    const score = clamp(healthRaw == null ? (failed ? 78 : warnings ? 91 : 96) : healthRaw);
-    const total = Math.max(1, Number(integrity.total ?? integrity.checks ?? decisions ?? 31) || 31);
-    const healthy = Math.max(0, Number(integrity.passed ?? integrity.healthy ?? (total - failed)) || 0);
+    const score = healthRaw == null ? null : clamp(healthRaw);
+    const total = integrity.total ?? integrity.checks ?? null;
+    const healthy = integrity.passed ?? integrity.healthy ?? null;
     const agentRows = firstArray(snapshot.agent_sessions?.sessions,snapshot.agent_sessions,system.agents);
     const modelRows = firstArray(system.models,system.model_registry,snapshot.models);
     const evidenceRows = firstArray(snapshot.evidence_bus?.receipts,snapshot.evidence_bus?.items,system.evidence);
@@ -137,29 +137,29 @@
     const chronicleRows = firstArray(chronicle.entries,chronicle.records,chronicle.items);
     const provenanceSource = chronicleRows.find(row => row.hash || row.root_id || row.fingerprint) || snapshot.provenance || {};
     const rootId = provenanceSource.root_id || provenanceSource.hash || provenanceSource.fingerprint || current.provenance?.rootId || 'unresolved';
-    const controls = demoTrust.controls.map(control => {
-      const override = firstArray(policy.controls,system.controls).find(item => String(item.id || item.key || item.name).toLowerCase().includes(control.id));
-      return override ? {...control,status:String(override.status || override.state || control.status),detail:String(override.detail || override.description || control.detail)} : control;
-    });
+    const controls = firstArray(policy.controls,system.controls).map((item,i) => ({
+      id:String(item.id ?? item.key ?? i),label:label(item,'Control'),status:item.status ?? item.state ?? 'Unreported',
+      detail:item.detail ?? item.description ?? ''
+    }));
     const canariesRaw = firstArray(system.canaries,snapshot.canaries,integrity.canaries);
-    const canaries = (canariesRaw.length ? canariesRaw : demoTrust.canaries).slice(0,8).map((item,index)=>({
+    const canaries = canariesRaw.slice(0,8).map((item,index)=>({
       id:String(item.id || item.key || `canary-${index}`),
-      label:label(item,demoTrust.canaries[index]?.label || `Canary ${index+1}`),
-      status:String(item.status || item.health || item.state || 'Healthy'),
+      label:label(item, `Canary ${index+1}`),
+      status:String(item.status || item.health || item.state || 'Unreported'),
       detail:String(item.detail || item.description || item.scope || 'Monitoring governed subsystem')
     }));
     const permissionsRaw = firstArray(system.permissions,policy.permissions,snapshot.permissions);
-    const permissions = (permissionsRaw.length ? permissionsRaw : demoTrust.permissions).slice(0,10).map((item,index)=>({
+    const permissions = permissionsRaw.slice(0,10).map((item,index)=>({
       role:String(item.role || item.subject || item.agent || item.name || `Principal ${index+1}`),
       access:String(item.access || item.permission || item.level || 'Read'),
       scope:String(item.scope || item.resource || item.boundary || 'Mission'),
-      status:String(item.status || item.verification || 'Verified')
+      status:String(item.status || item.verification || 'Unreported')
     }));
     const attestationsRaw = firstArray(system.attestations,snapshot.attestations,securityPayload.attestations);
-    const attestations = (attestationsRaw.length ? attestationsRaw : demoTrust.attestations).slice(0,8).map((item,index)=>({
+    const attestations = attestationsRaw.slice(0,8).map((item,index)=>({
       id:String(item.id || item.attestation_id || `att-${index+1}`),
       label:label(item,`Attestation ${index+1}`),
-      status:String(item.status || item.validity || (item.valid === false ? 'Invalid':'Valid')),
+      status:String(item.status || item.validity || (item.valid === false ? 'Invalid':item.valid === true ? 'Valid':'Unreported')),
       expires:String(item.expires || item.valid_until || item.expiry || 'session')
     }));
     return {
@@ -167,20 +167,20 @@
       loading:false,
       error:'',
       score,
-      status: failed ? 'Degraded' : warnings ? 'Guarded' : 'Secure',
+      status: integrity.status || (failed ? 'Degraded' : 'Unreported'),
       policy:String(policy.mode || policy.name || current.policy || 'Local First'),
       systemsTotal:total,
-      systemsHealthy:Math.min(total,healthy || total-failed),
+      systemsHealthy:healthy,
       warnings,
       failedChecks:failed,
       boundary:{
         mode:String(policy.data_boundary || policy.local_first || current.boundary?.mode || 'Local-First'),
         network:String(system.network_policy || policy.network || current.boundary?.network || 'Governed'),
         telemetry:String(policy.telemetry || current.boundary?.telemetry || 'Disabled'),
-        airGap:Boolean(policy.air_gap_capable ?? current.boundary?.airGap ?? true)
+        airGap:Boolean(policy.air_gap_capable ?? current.boundary?.airGap ?? false)
       },
       integrity:{
-        status:failed ? 'Failed' : warnings ? 'Verified with warnings':'Verified',
+        status:integrity.status || (failed ? 'Failed' : 'Unreported'),
         agents:agentRows.length || Number(integrity.agents || current.integrity?.agents || 0),
         models:modelRows.length || Number(integrity.models || current.integrity?.models || 0),
         evidence:evidenceRows.length || Number(integrity.evidence || current.integrity?.evidence || 0),
@@ -188,18 +188,18 @@
         lastChecked:String(integrity.checked_at || integrity.updated_at || 'live')
       },
       guardrails:{
-        status:failed ? 'Review' : 'Enforced',
+        status:policy.enforcement_status || 'Unreported',
         decisions,
         approvals:approvalsRows.length,
         violations:Number(policy.violations ?? integrity.violations ?? 0),
-        leastPrivilege:Boolean(policy.least_privilege ?? true)
+        leastPrivilege:Boolean(policy.least_privilege ?? false)
       },
       provenance:{
         rootId:String(rootId).slice(0,22),
         algorithm:String(provenanceSource.algorithm || provenanceSource.hash_algorithm || 'SHA-256'),
-        signedBy:String(provenanceSource.signed_by || provenanceSource.actor || 'BEAST Operator'),
-        signedAt:String(provenanceSource.signed_at || provenanceSource.timestamp || 'live'),
-        valid:Boolean(provenanceSource.valid ?? provenanceSource.verified ?? !failed)
+        signedBy:String(provenanceSource.signed_by || provenanceSource.actor || 'unreported'),
+        signedAt:String(provenanceSource.signed_at || provenanceSource.timestamp || 'unreported'),
+        valid:Boolean(provenanceSource.valid ?? provenanceSource.verified ?? false)
       },
       canaries,controls,permissions,attestations,security,
       selectedControlId:current.selectedControlId || controls[0]?.id || '',
@@ -209,7 +209,7 @@
 
   function normalizeMemory(memoryPayload={}, securityPayload={}, evidence={}, chronicle={}, query='') {
     const current = BeastStore.get().memory || {};
-    const security = Object.keys(securityPayload || {}).length ? normalizeSecurity(securityPayload) : (current.security || demoMemory.security);
+    const security = Object.keys(securityPayload || {}).length ? normalizeSecurity(securityPayload) : normalizeSecurity({});
     const layersObject = memoryPayload.layers && !Array.isArray(memoryPayload.layers) ? memoryPayload.layers : null;
     const layersRaw = layersObject ? Object.entries(layersObject).map(([id,item])=>({id,...item})) : firstArray(memoryPayload.layers,memoryPayload.stack,memoryPayload.memory_layers);
     const recordsRaw = firstArray(memoryPayload.records,memoryPayload.items,memoryPayload.memories,memoryPayload.results);
@@ -222,8 +222,8 @@
       name:label(item,`Memory Layer ${index}`),
       scope:String(item.scope || item.description || item.purpose || 'Governed memory layer'),
       records:Number(item.records ?? item.count ?? item.items?.length ?? 0),
-      freshness:clamp(item.freshness ?? item.health ?? demoMemory.layers[index]?.freshness ?? 85),
-      status:String(item.status || item.temperature || demoMemory.layers[index]?.status || 'Stable')
+      freshness:item.freshness ?? item.health ?? null,
+      status:String(item.status || item.temperature || 'Unreported')
     }));
     const truthStores = truthRaw.filter(item=>item != null).slice(0,8).map((item,index)=>({
       id:String(typeof item === 'string' ? item : item.id || item.key || `truth-${index}`),
@@ -234,11 +234,11 @@
     const retrievalViews = viewsRaw.map(item=>label(item)).slice(0,10);
     const records = Number(memoryPayload.total ?? memoryPayload.count ?? recordsRaw.length ?? layers.reduce((sum,item)=>sum+item.records,0)) || layers.reduce((sum,item)=>sum+item.records,0);
     const evidenceItems = Number(evidence.total ?? evidence.count ?? evidenceRows.length ?? current.evidenceItems ?? 0);
-    const recallHealth = clamp(memoryPayload.health ?? memoryPayload.recall_health ?? memoryPayload.score ?? (security.hull?.failed ? 78:94));
-    const freshness = clamp(memoryPayload.freshness ?? memoryPayload.freshness_score ?? (layers.length ? Math.round(layers.reduce((s,item)=>s+item.freshness,0)/layers.length):91));
+    const recallHealth = memoryPayload.recall_health ?? memoryPayload.health ?? memoryPayload.score ?? null;
+    const freshness = memoryPayload.freshness ?? memoryPayload.freshness_score ?? null;
     const compactionQueue = Number(memoryPayload.compaction_queue ?? memoryPayload.queue ?? memoryPayload.pending_compaction ?? 0);
     const skillCandidates = Number(memoryPayload.skill_candidates ?? memoryPayload.skills?.length ?? memoryPayload.candidates?.length ?? 0);
-    const residueQuality = clamp(memoryPayload.residue_quality ?? evidence.validity ?? evidence.validity_score ?? 96);
+    const residueQuality = memoryPayload.residue_quality ?? null;
     const events = eventsRaw.filter(item=>item != null).slice(0,10).map(item=>({time:timeLabel(item.time || item.timestamp || item.created_at),label:label(item,'Memory event')}));
     const queryText = String(query || current.query || '').trim();
     let recallRaw = firstArray(memoryPayload.recall_results,memoryPayload.matches,memoryPayload.results);
@@ -250,7 +250,7 @@
       id:String(item.id || item.memory_id || item.key || `mem-${index}`),
       label:label(item,`Recall Result ${index+1}`),
       layer:String(item.layer || item.layer_id || layers[index % Math.max(1,layers.length)]?.id || 'L1'),
-      score:clamp(item.score ?? item.confidence ?? item.similarity ?? 88),
+      score:item.score ?? item.confidence ?? item.similarity ?? null,
       source:String(item.source || item.path || item.origin || 'memory stack'),
       age:String(item.age || item.updated_at || item.created_at || 'live')
     }));
@@ -283,7 +283,7 @@
       ]);
       const trust=normalizeTrust(settled(results[0])||{},settled(results[1])||{},settled(results[2])||{},settled(results[3])||{},settled(results[4])||{});
       BeastStore.patch('trust',trust);
-      BeastStore.addLedger(`Trust Posture refreshed: ${trust.score}% secure`);
+      BeastStore.addLedger(Number.isFinite(trust.score) ? `Trust posture refreshed · ${trust.score}%` : `Trust posture refreshed · ${trust.status || "score unreported"}`);
       return trust;
     } catch(error) {
       BeastStore.patch('trust',{loading:false,error:String(error.message||error),updatedAt:Date.now()});

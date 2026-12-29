@@ -1,5 +1,6 @@
 (() => {
   const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[char]);
+  const percentLabel = value => value == null ? 'Unreported' : pct(value) + '%';
   const pct = value => Math.max(0,Math.min(100,Number(value)||0));
   const tone = value => /error|fail|invalid|critical/i.test(value) ? 'danger' : /warn|review|partial/i.test(value) ? 'amber' : /valid|pass|verified|indexed/i.test(value) ? 'live' : '';
 
@@ -66,7 +67,7 @@
       const packScore=Math.min(100,Math.round((Math.min(3,selectedSet.size)/3)*45 + (selectedSet.size? (pack.validationPassed/selectedSet.size)*40:0) + (pack.generatedAt?15:0)));
 
       root.querySelector('[data-evidence-total]').textContent=files.length;
-      root.querySelector('[data-evidence-validity]').textContent=`${pct(evidence.validity)}%`;
+      root.querySelector('[data-evidence-validity]').textContent=`${percentLabel(evidence.validity)}`;
       root.querySelector('[data-evidence-selected]').textContent=selectedSet.size;
       root.querySelector('[data-evidence-ready]').textContent=pack.ready?'audit pack ready':'select at least 3 artifacts';
       root.querySelector('[data-evidence-traces]').textContent=traces;
@@ -77,13 +78,13 @@
       const listKey=JSON.stringify([visible,evidence.selectedId,evidence.selectedIds]);
       if(listKey!==lastListKey){lastListKey=listKey;root.querySelector('[data-evidence-list]').innerHTML=visible.length?visible.map(row=>`
         <button class="evidence-file-row ${row.id===selected?.id?'active':''} ${selectedSet.has(row.id)?'selected':''}" data-evidence-id="${esc(row.id)}">
-          <span class="evidence-check" data-evidence-check="${esc(row.id)}">${selectedSet.has(row.id)?'✓':'○'}</span><img src="${BeastAssets.icon(row.type==='PY'?'project':row.type==='JSON'?'context':row.type==='LOG'?'terminal':'files')}" alt=""><div><b>${esc(row.name)}</b><small>${esc(row.path)} · ${esc(row.source)}</small></div><em class="${tone(row.status)}">${esc(row.status)}</em><i>${pct(row.validity)}%</i>
+          <span class="evidence-check" data-evidence-check="${esc(row.id)}">${selectedSet.has(row.id)?'✓':'○'}</span><img src="${BeastAssets.icon(row.type==='PY'?'project':row.type==='JSON'?'context':row.type==='LOG'?'terminal':'files')}" alt=""><div><b>${esc(row.name)}</b><small>${esc(row.path)} · ${esc(row.source)}</small></div><em class="${tone(row.status)}">${esc(row.status)}</em><i>${percentLabel(row.validity)}</i>
         </button>`).join(''):'<div class="cortex-empty-list">No evidence matches this filter.</div>';}
 
       root.querySelector('[data-evidence-path]').textContent=selected?.path||'none';
       root.querySelector('[data-evidence-hero]').innerHTML=selected?`<img src="${BeastAssets.icon(selected.type==='PY'?'project':selected.type==='LOG'?'terminal':'evidence')}" alt=""><div><span>ARTIFACT ${esc(selected.id)}</span><h4>${esc(selected.name)}</h4><p>${esc(selected.summary)}</p><small>${esc(selected.type)} · ${esc(selected.size)} · ${esc(selected.source)} · ${esc(selected.added)}</small></div><b class="${tone(selected.status)}">${esc(selected.status)}</b>`:'<p>No artifact selected.</p>';
       root.querySelector('[data-evidence-metrics]').innerHTML=selected?`
-        <div><span>Extraction Confidence</span><b>${pct(selected.validity)}%</b><i style="--metric:${pct(selected.validity)}%"></i></div><div><span>Schema Validation</span><b class="${tone(selected.schema)}">${esc(selected.schema)}</b><small>${/valid/i.test(selected.schema)?'No schema violations':'Review required'}</small></div><div><span>Trace Links</span><b>${selected.traces||0}</b><small>linked artifacts</small></div><div><span>Fingerprint</span><b>${esc(selected.hash?selected.hash.slice(0,12):'pending')}</b><small>SHA-256 / local</small></div>`:'';
+        <div><span>Extraction Confidence</span><b>${percentLabel(selected.validity)}</b><i style="--metric:${pct(selected.validity)}%"></i></div><div><span>Schema Validation</span><b class="${tone(selected.schema)}">${esc(selected.schema)}</b><small>${/valid/i.test(selected.schema)?'No schema violations':'Review required'}</small></div><div><span>Trace Links</span><b>${selected.traces||0}</b><small>linked artifacts</small></div><div><span>Fingerprint</span><b>${esc(selected.hash?selected.hash.slice(0,12):'pending')}</b><small>SHA-256 / local</small></div>`:'';
       root.querySelector('[data-evidence-preview]').textContent=evidence.previewPath===selected?.path&&evidence.preview?evidence.preview:'Select “Load Preview” to inspect the current artifact without rebuilding the page.';
       root.querySelector('[data-evidence-trace-strip]').innerHTML=(evidence.traceLinks||[]).slice(0,8).map(link=>`<button data-trace-id="${esc(link.id)}"><img src="${BeastAssets.icon('network')}" alt=""><span>${esc(link.label)}</span><em>${esc(link.status)}</em></button>`).join('')||'<span class="muted">No trace links reported.</span>';
 

@@ -8,6 +8,7 @@ installed.
 
 from __future__ import annotations
 
+import hashlib
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -51,7 +52,7 @@ _CAPABILITIES = (
     _Capability("compression_tiers", "Compression tiers", "tooling", "tooling", ("tooling", "agents", "atlas"), "docs/superpowers/plans/2026-11-16-physical-crystal-fabric-experimental-tiers.md", "RTK, SQZ, longcodezip, and reporelay are bounded context transforms with receipts.", flags=("BEAST_COMPRESSION_TIERS",), evidence=(".beast/compression",), mode="opt-in"),
     _Capability("adapter_compiler", "Adapter compiler", "tooling", "tooling", ("tooling", "compute-fabric", "atlas"), "docs/superpowers/plans/2026-11-16-physical-crystal-fabric-experimental-tiers.md", "Builds governed adapter proposals; compiled output is not automatically activated.", flags=("BEAST_ADAPTER_COMPILER",), evidence=(".beast/adapters",), mode="opt-in"),
     _Capability("defrag_daemon", "Defrag daemon", "infrastructure", "compute-fabric", ("compute-fabric", "system", "atlas"), "docs/superpowers/plans/2026-11-16-physical-crystal-fabric-experimental-tiers.md", "Observation is separate from apply; mutations require the explicit apply flag.", flags=("BEAST_DEFRAG_DAEMON", "BEAST_DEFRAG_APPLY"), evidence=(".beast/defrag",), mode="observe-first"),
-    _Capability("zero_copy_kv", "Zero-copy KV handoff", "infrastructure", "compute-fabric", ("compute-fabric", "system", "atlas"), "docs/superpowers/plans/2026-11-16-physical-crystal-fabric-experimental-tiers.md", "Uses the tested host-local memfd handoff; no nonexistent kv_transport.py or engine KV API is claimed.", flags=("BEAST_ZERO_COPY_KV",), evidence=(".beast/kv_handoff",), mode="synthetic-host-local"),
+    _Capability("zero_copy_kv", "Zero-copy KV handoff", "infrastructure", "compute-fabric", ("compute-fabric", "system", "atlas"), "docs/superpowers/plans/2026-11-16-physical-crystal-fabric-experimental-tiers.md", "Uses the tested host-local memfd handoff; no nonexistent kv_transport.py or engine KV API is claimed.", flags=("BEAST_ZERO_COPY_KV", "BEAST_KV_MEMFD_HANDOFF", "BEAST_CRYSTAL_CAPSULE"), evidence=(".beast/kv_handoff",), mode="opt-in"),
     _Capability("xdp_fastpath", "XDP fast-path", "infrastructure", "system", ("system", "compute-fabric", "atlas"), "docs/superpowers/plans/2026-11-16-physical-crystal-fabric-experimental-tiers.md", "The IDE maps simulation evidence only; loading XDP/eBPF and X7 LSM/ARDA is an operator action.", flags=("BEAST_XDP_FASTPATH_SIM",), evidence=(".beast/xdp",), mode="simulation"),
 )
 
@@ -243,6 +244,31 @@ def _evidence(root: Path, candidates: tuple[str, ...]) -> dict[str, Any]:
     return {"present": bool(present), "count": len(present), "updated_at": updated_at}
 
 
+_HISTORICAL_RECEIPTS = {
+    'socket_guardian': ('guardian-image.jsonl',
+        'b672ba47839c29472353a52b4b0142fb64b0bb89a0f13728952c7c98f9ab0798',
+        'R8 · signed Guardian response for sealed capsule handoff'),
+    'crystal_lattice': ('unified.jsonl',
+        '829b8a1cdbc024977958518f3ac492c558a5deff9d5ef84b729bfe79edec6ba9',
+        'R8 · committed graph revision and restart verification'),
+    'adapter_compiler': ('batches-THIRD-TEN-counts.jsonl',
+        'e0a49e24c01c9daffe6c1491f3bcd13207f5944c6323dd2261c0d53ea92b3c4e',
+        'R8 · 1 verified ordinary request; a subsequent pipeline verification failure was recorded'),
+    'defrag_daemon': ('batches-TEN-counts.jsonl',
+        '1bb5130daf41be8741f4583d9978c1536ec237e1aa9347cd80f1c2c096724741',
+        'R8 · 2 verified ordinary requests'),
+    'crystal_bus': ('trace-image.jsonl',
+        'e83cdf2aa167c76a678a783498ef0e151f482224ef676b867f6c641b9b4ec01a',
+        'R8 · send_capsule and receive_capsule in the cold and warm gateway traces'),
+    'zero_copy_kv': ('trace-image.jsonl',
+        'e83cdf2aa167c76a678a783498ef0e151f482224ef676b867f6c641b9b4ec01a',
+        'R8 · host-local memfd send, receive and custody verification'),
+    'xdp_fastpath': ('x3_af_xdp_echo_20260720T113948Z.json',
+        'c3a17bc985578bfa2855c6b6bac3053f9d4e50b29640442289006d6b42c3d238',
+        'X3 · AF_XDP copy-mode echo, 10,000 packets and zero drops'),
+}
+
+
 def build_integration_catalog(root: Path, environ: Mapping[str, str] | None = None) -> dict[str, Any]:
     """Build the safe server-owned integration projection for one workspace."""
     workspace = Path(root).expanduser().resolve()
@@ -250,6 +276,16 @@ def build_integration_catalog(root: Path, environ: Mapping[str, str] | None = No
     rows: list[dict[str, Any]] = []
     for capability in _CAPABILITIES:
         evidence = _evidence(workspace, capability.evidence)
+        historical = _HISTORICAL_RECEIPTS.get(capability.id)
+        if historical:
+            filename, digest, scope = historical
+            try:
+                matched = hashlib.sha256((Path(__file__).with_name("integration_receipts") / filename).read_bytes()).hexdigest() == digest
+            except OSError:
+                matched = False
+            if matched:
+                evidence = {**evidence, "present": True, "count": evidence["count"] + 1,
+                            "historical": {"source": filename, "sha256": digest, "scope": scope}}
         enabled = _enabled(capability, runtime_env)
         mode = capability.mode
         if capability.id == "compute_governor":

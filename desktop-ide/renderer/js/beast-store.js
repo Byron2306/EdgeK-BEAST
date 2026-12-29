@@ -4,7 +4,8 @@
     route: 'mission',
     connection: {
       status: 'checking',
-      gatewayUrl: 'http://127.0.0.1:8101',
+      gatewayUrl: /^https?:$/.test(location.protocol) && location.pathname.startsWith('/ide/')
+        ? location.origin : 'http://127.0.0.1:8101',
       localMode: false,
       demoMode: new URLSearchParams(location.search).get('demo') === '1',
       build: 'BEAST Phase 6',

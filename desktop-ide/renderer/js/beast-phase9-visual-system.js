@@ -20,8 +20,8 @@
     nodes.forEach((n,i)=>{const x=n[0]*w,y=n[1]*h,r=4+Math.sin(t*2+i)*1.4;ctx.fillStyle='rgba(164,255,117,.95)';ctx.shadowColor='#77ff3d';ctx.shadowBlur=12;ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);ctx.fill();ctx.shadowBlur=0;ctx.strokeStyle='rgba(119,255,61,.34)';ctx.beginPath();ctx.arc(x,y,12+(t*8+i*4)%18,0,Math.PI*2);ctx.stroke();});
     const sweep=(t*.10)%1;const gx=sweep*w;const grd=ctx.createLinearGradient(gx-80,0,gx+80,0);grd.addColorStop(0,'transparent');grd.addColorStop(.5,'rgba(119,255,61,.14)');grd.addColorStop(1,'transparent');ctx.fillStyle=grd;ctx.fillRect(gx-80,0,160,h);
   }
-  function worldLoop(canvas){if(!document.contains(canvas))return;if(!document.hidden)world(canvas);schedule(()=>worldLoop(canvas));}
-  function addHeartbeat(card,index=0){if(card.dataset.phase9Heartbeat)return;card.dataset.phase9Heartbeat='1';const c=document.createElement('canvas');c.className='beast-viz-canvas beast-viz-heartbeat';c.setAttribute('aria-hidden','true');card.appendChild(c);canvases.add(c);const loop=()=>{if(!document.contains(c))return;if(!document.hidden)heartbeat(c,index*.9);schedule(loop);};schedule(loop);}
+  function worldLoop(canvas){if(!canvas.isConnected){canvases.delete(canvas);return;}if(!document.hidden)world(canvas);schedule(()=>worldLoop(canvas));}
+  function addHeartbeat(card,index=0){if(card.dataset.phase9Heartbeat)return;card.dataset.phase9Heartbeat='1';const c=document.createElement('canvas');c.className='beast-viz-canvas beast-viz-heartbeat';c.setAttribute('aria-hidden','true');card.appendChild(c);canvases.add(c);const loop=()=>{if(!c.isConnected){canvases.delete(c);return;}if(!document.hidden)heartbeat(c,index*.9);schedule(loop);};schedule(loop);}
   function addWorld(card){if(card.dataset.phase9World)return;card.dataset.phase9World='1';const host=document.createElement('div');host.className='beast-viz-world';const c=document.createElement('canvas');c.className='beast-viz-canvas';host.appendChild(c);card.appendChild(host);canvases.add(c);worldLoop(c);}
   function enhance(root=document){
     const page=document.body.dataset.beastPage||'';
@@ -31,7 +31,8 @@
       if(/system topology|global node|network intelligence|mission map/.test(title) && !card.closest('.beast-map-page')) addWorld(card);
     });
     const studioTopology=root.querySelector?.('[data-studio-systems]')?.closest('.beast-card');if(studioTopology)addWorld(studioTopology);
-    document.querySelectorAll('.beast-page-head').forEach(h=>h.dataset.phase9Header='1');
+    if(root.matches?.('.beast-page-head'))root.dataset.phase9Header='1';
+    root.querySelectorAll?.('.beast-page-head').forEach(h=>h.dataset.phase9Header='1');
   }
   function init(){
     document.body.dataset.beastPhase='9';

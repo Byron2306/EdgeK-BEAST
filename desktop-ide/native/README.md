@@ -1,0 +1,18 @@
+# Native gateway IDE
+
+Open `/ide/` on the gateway. The browser uses that origin for BEAST requests. Electron retains its configured gateway. Mission Journey is available from the navigation. The Trust page reads the GEN21 host capture and compares its boot identity to the host boot. The capture timestamp and measured candidate identify what the host recorded. This observation grants no execution authority.
+
+## Run on Valinor
+
+The native image uses OPUS commit `c669e50a83cd351ef28d67003755ac7c04fde05a` and its installed image ID `sha256:717342f5e343e6e5fe1d8db913fd6f136804904d7e9274d8e3f04d76c002a092`. The build checks the image ID and both patched source files. It carries forward the IDE from `13a6860e8fc14d8c950f9f152b7175b688a69e2f`. The source branch also installs the renderer and read models in the repository gateway. Native crystal operations require the OPUS runtime.
+
+From the repository root, with Docker, Node, Python, curl, OpenSSL and socat installed, run
+
+```sh
+desktop-ide/native/build.sh
+desktop-ide/native/run.sh
+```
+
+The build retrieves the Monaco archive specified in the npm lock file. For an offline build, set `BEAST_MONACO_TARBALL` to the locked archive. The launcher starts a disposable, network-isolated native gateway. A loopback socket relay serves the browser at port 8196 by default. Set `BEAST_IDE_PORT` to choose another port. The launcher prints the reader token file and the exact stop command. Enter the token in the page's evidence form. The launch account's PATH and PYTHONPATH determine which installed workstation tools are discovered.
+
+To enable the native BRACHIUM projection set `BEAST_PROJECTION_ARCHIVE` to the qualified R12G archive directory before launching. Optional workloads report missing inputs and credentials through the native gateway. Supply `BEAST_GEN21_RECORD_DIR` when the host stores its Gate 3 state outside the default directory. The launcher reads the host record through a read-only mount. BPF/XDP experiment readings carry their receipt identities separately from gateway-visible measurements. Each launch has its own disposable stores and evidence reader. Stop the instance after review to release these stores.

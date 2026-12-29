@@ -1,6 +1,6 @@
 (() => {
   'use strict';
-  const DEFAULT_GATEWAY = 'http://127.0.0.1:8101';
+  const DEFAULT_GATEWAY = BeastStore.get().connection.gatewayUrl;
   const EXPECTED_DESKTOP = [
     'status','chooseWorkspace','listFiles','readFile','fileOperation','toolingSnapshot','systemSnapshot',
     'releaseReadiness','restartGateway','resetRuntimeStack','openWorkspaceWindow','openGateway','gatewayRequest',
@@ -40,8 +40,9 @@
   const joinSignal = (external, timeoutMs) => {
     const controller=new AbortController(); state.controllers.add(controller);
     const timer=setTimeout(()=>controller.abort(new DOMException('Request timeout','TimeoutError')),timeoutMs);
-    if(external){ if(external.aborted) controller.abort(external.reason); else external.addEventListener('abort',()=>controller.abort(external.reason),{once:true}); }
-    return {controller, signal:controller.signal, done(){clearTimeout(timer);state.controllers.delete(controller)}};
+    const abort = () => controller.abort(external.reason);
+    if(external){ if(external.aborted) abort(); else external.addEventListener('abort',abort,{once:true}); }
+    return {controller, signal:controller.signal, done(){clearTimeout(timer);external?.removeEventListener('abort',abort);state.controllers.delete(controller)}};
   };
   const markHealth = (path, ok, detail={}) => {
     const current=state.endpointHealth.get(path)||{successes:0,failures:0};
@@ -79,11 +80,13 @@
   }
   async function request(path, options={}) {
     const method=(options.method||'GET').toUpperCase();
-    const key=options.key||requestKey(path,options);
-    const cacheTtl=Number(options.cacheTtl ?? (method==='GET'?250:0));
+    const key=JSON.stringify([state.gatewayUrl, state.workspaceIdentityDigest, options.key || requestKey(path,options)]);
+    // A request with its own cancellation or credentials must have its own lifetime.
+    const share = options.dedupe !== false && !options.signal && !options.headers;
+    const cacheTtl=options.headers ? 0 : Number(options.cacheTtl ?? (method==='GET'?250:0));
     const cached=state.cache.get(key);
     if(cacheTtl>0 && cached && Date.now()-cached.at<cacheTtl) return structuredClone(cached.value);
-    if(options.dedupe!==false && state.inFlight.has(key)) return state.inFlight.get(key);
+    if(share && state.inFlight.has(key)) return state.inFlight.get(key);
     const promise=(async()=>{
       await acquireSlot();
       try {
@@ -106,7 +109,7 @@
       throw lastError;
       } finally { releaseSlot(); }
     })();
-    state.inFlight.set(key,promise);
+    if(share) state.inFlight.set(key,promise);
     try { return await promise; } finally { if(state.inFlight.get(key)===promise) state.inFlight.delete(key); }
   }
   async function runExclusive(key, task) {

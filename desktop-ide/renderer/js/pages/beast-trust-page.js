@@ -1,5 +1,6 @@
 (() => {
   const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[char]);
+  const percentLabel = value => value == null ? 'Unreported' : pct(value) + '%';
   const pct = value => Math.max(0,Math.min(100,Number(value)||0));
   const tone = value => /fail|invalid|missing|degrad|violation|critical/i.test(value) ? 'danger' : /warn|review|guarded|scheduled|required/i.test(value) ? 'amber' : /secure|verified|valid|healthy|enforced|armed/i.test(value) ? 'live' : '';
 
@@ -12,6 +13,10 @@
         <div class="beast-page-actions"><button class="beast-button secondary" data-trust-action="policies"><img src="${BeastAssets.icon('policies')}" alt="">Policy Matrix</button><button class="beast-button amber" data-trust-action="verify"><img src="${BeastAssets.icon('trust')}" alt="">Verify Integrity</button><button class="beast-button hot" data-trust-action="refresh"><img src="${BeastAssets.icon('diagnostics')}" alt="">Refresh Trust</button></div>
       </header>
 
+      <section class="beast-card">
+        <h3>GEN21 host observation</h3>
+        <p data-gen21-observation>Reading the host record…</p>
+      </section>
       <section class="trust-summary-grid">
         <article class="beast-card trust-score-card"><div class="trust-score-orbit" data-trust-orbit style="--value:0"><span data-trust-score>0%</span><small>trust score</small></div><div><h3 data-trust-status>Checking</h3><p data-trust-policy>Policy loading</p><strong data-trust-systems>0/0 systems</strong></div></article>
         <article class="beast-card trust-summary-card"><img src="${BeastAssets.icon('workspace')}" alt=""><div><h3>Data Boundary</h3><strong data-boundary-mode>Local-First</strong><span data-boundary-network>checking network posture</span></div></article>
@@ -73,10 +78,10 @@
       const key=JSON.stringify([trust,state.ledger.slice(0,10)]); if(key===lastKey) return; lastKey=key;
       const score=pct(trust.score);
       root.querySelector('[data-trust-orbit]').style.setProperty('--value',score);
-      root.querySelector('[data-trust-score]').textContent=`${score}%`;
+      root.querySelector('[data-trust-score]').textContent=percentLabel(trust.score);
       root.querySelector('[data-trust-status]').textContent=trust.status||'Checking';
       root.querySelector('[data-trust-policy]').textContent=`Policy: ${trust.policy||'Local First'}`;
-      root.querySelector('[data-trust-systems]').textContent=`${trust.systemsHealthy||0}/${trust.systemsTotal||0} systems healthy`;
+      root.querySelector('[data-trust-systems]').textContent=`${trust.systemsHealthy??'—'}/${trust.systemsTotal??'—'} systems healthy`;
       root.querySelector('[data-boundary-mode]').textContent=trust.boundary?.mode||'Local-First';
       root.querySelector('[data-boundary-network]').textContent=`Network ${trust.boundary?.network||'checking'} · Telemetry ${trust.boundary?.telemetry||'checking'}${trust.boundary?.airGap?' · Air-gap capable':''}`;
       root.querySelector('[data-integrity-status]').textContent=trust.integrity?.status||'Checking';
@@ -110,12 +115,26 @@
       root.querySelector('[data-trust-attestations]').innerHTML=attestations.length?attestations.map(item=>`<article class="trust-attestation ${tone(item.status)}"><img src="${BeastAssets.icon('trust')}" alt=""><div><b>${esc(item.label)}</b><small>${esc(item.id)} · valid until ${esc(item.expires)}</small></div><em>${esc(item.status)}</em></article>`).join(''):'<div class="cortex-empty-list">No attestations.</div>';
       root.querySelector('[data-trust-activity]').innerHTML=state.ledger.slice(0,10).map(item=>`<div><time>${esc(item.time)}</time><span>${esc(item.label)}</span></div>`).join('');
     }
+    async function refreshHostObservation() {
+      const out = root.querySelector('[data-gen21-observation]');
+      try {
+        const host = await BeastRuntime.request('/edgek/ide/gen21-observation', {signal, cacheTtl:0});
+        if (!disposed) out.textContent = [
+          host.gen21_manifest_id, 'Gate 3 ' + host['05_verdict'], host['05_gate3_stamp'],
+          host.same_boot ? 'Captured on the current host boot' : 'Captured on a previous host boot',
+          'Measured candidate ' + host.candidate_digest
+        ].join(' · ');
+      } catch (error) {
+        if (!disposed) out.textContent = 'GEN21 host observation unavailable. ' + String(error.message || error);
+      }
+    }
+    refreshHostObservation();
     const unsubscribe=BeastStore.subscribe(patch);
     root.addEventListener('click',async event=>{
       const control=event.target.closest('[data-control-id]'); if(control){BeastTrustMemoryBridge.selectControl(control.dataset.controlId);return;}
       const action=event.target.closest('[data-trust-action]')?.dataset.trustAction; if(!action)return;
       try{
-        if(action==='refresh') await BeastTrustMemoryBridge.refreshTrust({signal});
+        if(action==='refresh') await Promise.all([refreshHostObservation(), BeastTrustMemoryBridge.refreshTrust({signal})]);
         if(action==='verify'){BeastMascot.setState('working');await BeastTrustMemoryBridge.verifyIntegrity({signal});BeastFX.trigger('success',event.target,{size:320});BeastMascot.setState('finished');setTimeout(()=>BeastMascot.setState('idle'),1900);}
         if(action==='policies') document.dispatchEvent(new CustomEvent('beast:command',{detail:{command:'/policy matrix'}}));
         if(action==='access') document.dispatchEvent(new CustomEvent('beast:command',{detail:{command:'/trust access'}}));

@@ -1,0 +1,193 @@
+--- a/app/main.py
++++ b/app/main.py
+@@ -2943,144 +2943,4 @@
+-def _latest_json_receipt(directory: Path, pattern: str) -> tuple[Dict[str, Any], Path | None]:
+-    """Read the newest local evidence receipt without following external paths."""
+-    candidates = [path for path in directory.glob(pattern) if path.is_file()]
+-    if not candidates:
+-        return {}, None
+-    path = max(candidates, key=lambda candidate: candidate.stat().st_mtime_ns)
+-    try:
+-        payload = json.loads(path.read_text(encoding="utf-8"))
+-    except (OSError, json.JSONDecodeError):
+-        return {}, None
+-    return payload if isinstance(payload, dict) else {}, path
+-
+-
+-@app.get("/edgek/ide/phase-evidence")
+-async def edgek_ide_phase_evidence():
+-    """Project the repository's Phase A-D proof files into compact IDE state.
+-
+-    This is intentionally historical evidence, not a claim that a kernel probe
+-    or a closure gate is live right now.  The renderer combines it with the
+-    separate live Sensorium and host-capability read models.
+-    """
+-    workspace_root = Path(__file__).resolve().parents[1]
+-    evidence_root = workspace_root / "evidence"
+-    closure_root = evidence_root / "grand_closure"
+-    fabric_root = evidence_root / "high_velocity_fabric"
+-    kv_root = evidence_root / "forge_kv"
+-
+-    g9_candidates = []
+-    for path in closure_root.glob("grand-closure-g9-*.json"):
+-        try:
+-            payload = json.loads(path.read_text(encoding="utf-8"))
+-        except (OSError, json.JSONDecodeError):
+-            continue
+-        if isinstance(payload, dict) and payload.get("validation", {}).get("valid") is True:
+-            g9_candidates.append((path, payload))
+-    g9_path, g9 = max(g9_candidates, key=lambda item: item[0].stat().st_mtime_ns) if g9_candidates else (None, {})
+-    gate_items = {str(item.get("gate")): item for item in g9.get("items", []) if isinstance(item, dict)}
+-    gates: Dict[str, Dict[str, Any]] = {}
+-    for number in range(1, 9):
+-        gate_id = f"G{number}"
+-        item = gate_items.get(gate_id, {})
+-        relative_path = str(item.get("relative_path") or "")
+-        receipt_path = closure_root / relative_path if relative_path and "/" not in relative_path else None
+-        receipt = {}
+-        if receipt_path and receipt_path.is_file():
+-            try:
+-                loaded = json.loads(receipt_path.read_text(encoding="utf-8"))
+-                receipt = loaded if isinstance(loaded, dict) else {}
+-            except (OSError, json.JSONDecodeError):
+-                receipt = {}
+-        validated = bool(g9.get("validation", {}).get("valid") and item)
+-        gates[gate_id] = {
+-            "status": "PASS" if validated else "UNVERIFIED",
+-            "validated": validated,
+-            "receipt": relative_path or "receipt not found",
+-            "receipt_digest": receipt.get("receipt_digest") or receipt.get("evidence_digest") or item.get("item_digest"),
+-            "authority": receipt.get("authority") or item.get("authority") or "evidence_only",
+-            "host": "repository evidence",
+-        }
+-    gates["G9"] = {
+-        "status": "PASS" if g9.get("validation", {}).get("valid") is True else "UNVERIFIED",
+-        "validated": g9.get("validation", {}).get("valid") is True,
+-        "receipt": g9_path.name if g9_path else "signed bundle not found",
+-        "receipt_digest": g9.get("signed_root_digest") or g9.get("bundle_digest"),
+-        "merkle_root": g9.get("merkle_root"),
+-        "authority": g9.get("authority") or "evidence_only",
+-        "host": "repository evidence",
+-    }
+-
+-    x1, x1_path = _latest_json_receipt(fabric_root, "x1_loopback_preflight_*.json")
+-    x3, x3_path = _latest_json_receipt(fabric_root, "x3_af_xdp_echo_*.json")
+-    x4, x4_path = _latest_json_receipt(fabric_root, "x4_local_transport_*.json")
+-    x5, x5_path = _latest_json_receipt(fabric_root, "x5_governed_transport_*.json")
+-    x8, x8_path = _latest_json_receipt(fabric_root, "x8-prism-remote-residual.json")
+-    kv, kv_path = _latest_json_receipt(kv_root, "llamacpp_prompt_cache_*.json")
+-    g7, _ = _latest_json_receipt(closure_root, "grand-closure-g7-*.json")
+-    x3_result = x3.get("result") if isinstance(x3.get("result"), dict) else {}
+-    sensorium_programs = x1.get("x2", {}).get("programs_attached") if isinstance(x1.get("x2"), dict) else []
+-    sensorium_events = []
+-    if isinstance(sensorium_programs, list):
+-        for index, row in enumerate(sensorium_programs[:8]):
+-            if not isinstance(row, dict):
+-                continue
+-            sensorium_events.append({
+-                "id": f"sensorium-receipt-{index + 1}",
+-                "type": row.get("kind") or "tracepoint",
+-                "kind": "runtime",
+-                "program": row.get("program") or f"program_{index + 1}",
+-                "target": row.get("target") or "unreported",
+-                "message": f"{row.get('program') or 'program'} attached to {row.get('target') or 'unreported target'}",
+-                "summary": f"{row.get('kind') or 'tracepoint'} {row.get('program') or 'observer'} projected from historical proof",
+-                "status": "observed" if row.get("required") is False else "verified",
+-                "sequence": index + 1,
+-                "timestamp": "historical receipt",
+-            })
+-    latest_lifecycle = (g7.get("lifecycle_receipts") or [])[-1] if isinstance(g7.get("lifecycle_receipts"), list) else {}
+-    profitable = next((item for item in g7.get("capsules", []) if isinstance(item, dict) and item.get("role") == "profitable"), {})
+-
+-    routes = {str(item.get("route")): {"eligible": item.get("eligible") is True, "cost": item.get("cost_us"), "digest": x8.get("receipt_digest")} for item in x8.get("alternatives", []) if isinstance(item, dict) and item.get("route")}
+-    routes.setdefault("prefix_replay", {"eligible": kv.get("validated") is True, "cost": "local", "digest": kv.get("prefix_digest")})
+-    return {
+-        "source": "repository_evidence",
+-        "generated_at": datetime.now(timezone.utc).isoformat(),
+-        "grandClosure": {"gates": gates},
+-        "computeFabric": {
+-            "selectedRoute": x8.get("selected_route") or "prefix_replay",
+-            "routes": routes,
+-            "decisionTrace": [
+-                {"message": "Signed X8 residual-route receipt selected the eligible route", "status": "verified"},
+-                {"message": "llama.cpp prompt-cache proof retained engine-local authority", "status": "verified"},
+-            ],
+-        },
+-        "liveFabric": {
+-            "events": sensorium_events,
+-            "bpf": {"live_bpf_loaded": None, "ready": x1.get("load_ready"), "receipt": x1_path.name if x1_path else ""},
+-            "xdp": {"live": None, "verified": x3.get("validated"), "rx_packets": x3_result.get("packets_rx"), "tx_packets": x3_result.get("packets_tx"), "completions": x3_result.get("tx_completions"), "drops": x3_result.get("echo_drops"), "p50_us": x3_result.get("p50_latency_us"), "p99_us": x3_result.get("p99_latency_us"), "receipt": x3_path.name if x3_path else ""},
+-            "transport": {"chunk_live": None, "manifest_live": x4.get("reconstruction_verified"), "cross_node_live": None, "prism_remote_live": x8.get("remote_selected") is True},
+-        },
+-        "sensorium": {
+-            "authority": x1.get("authority") or "historical_receipt",
+-            "recent_events": sensorium_events,
+-            "sequencer": {
+-                "published": int((x1.get("x2") or {}).get("events_consumed") or 0),
+-                "retained": len(sensorium_events),
+-            },
+-            "episodes": {
+-                "open_missions": {},
+-                "closed_count": 0,
+-            },
+-            "actuator_available": False,
+-        },
+-        "providers": {"kv": {"llamacpp": {"status": "VERIFIED" if kv.get("validated") else "UNREPORTED", "cache_n": ((kv.get("trials") or [{}])[0].get("cached", {}) if isinstance((kv.get("trials") or [{}])[0], dict) else {}).get("cache_n"), "authority": kv.get("authority"), "receipt": kv_path.name if kv_path else ""}}},
+-        "economy": {"netSavings": x8.get("net_savings_us"), "savedTokens": x5.get("bytes_avoided"), "preparationDebt": profitable.get("preparation_debt_ms"), "breakEven": "YES" if x5.get("break_even") else "NO", "credits": "ELIGIBLE" if profitable.get("credit_eligible") else "UNREPORTED"},
+-        "system": {"pressure": {"status": str(latest_lifecycle.get("pressure_level") or "unreported").upper(), "memory": "historical receipt", "pins": len(latest_lifecycle.get("protected_capsules") or []), "evictions": len(latest_lifecycle.get("evicted_capsules") or [])}},
+-        "reality": {
+-            "grandClosure": {"installed": bool(gates), "ready": bool(gates), "live": None, "verified": gates["G9"]["validated"], "receipt": gates["G9"]["receipt"]},
+-            "bpf": {"installed": True if x1_path else None, "ready": x1.get("load_ready"), "live": None, "verified": x1.get("load_ready"), "receipt": x1_path.name if x1_path else ""},
+-            "x3": {"installed": True if x3_path else None, "ready": x3.get("validated"), "live": None, "verified": x3.get("validated"), "receipt": x3_path.name if x3_path else ""},
+-            "x4": {"installed": True if x4_path else None, "ready": x4.get("reconstruction_verified"), "live": None, "verified": x4.get("reconstruction_verified"), "receipt": x4_path.name if x4_path else ""},
+-            "x5": {"installed": True if x5_path else None, "ready": x5.get("reconstruction_verified"), "live": None, "verified": x5.get("reconstruction_verified"), "receipt": x5_path.name if x5_path else ""},
+-            "x8": {"installed": True if x8_path else None, "ready": x8.get("remote_eligible"), "live": None, "verified": x8.get("reconstruction_verified"), "receipt": x8_path.name if x8_path else ""},
+-            "llamacpp": {"installed": True if kv_path else None, "ready": kv.get("validated"), "live": None, "verified": kv.get("validated"), "receipt": kv_path.name if kv_path else ""},
+-        },
+-    }
++from app.routes.native_ide import install_native_ide
++
++install_native_ide(app)
++
+diff --git a/app/routes/crystalline_evidence.py b/app/routes/crystalline_evidence.py
+index 241f1f86..27b90f53 100644
+--- a/app/routes/crystalline_evidence.py
++++ b/app/routes/crystalline_evidence.py
+@@ -175,0 +176,16 @@ def faculty_correspondence():
++    return faculty_rows()
++
++
++@router.get("/ide-surfaces/{surface}")
++def surface_correspondence(surface: str):
++    from .ide_faculty_surfaces import SURFACES
++    if surface not in SURFACES:
++        raise HTTPException(404, "Unknown IDE surface")
++    ids = set(SURFACES[surface].split())
++    rows = faculty_rows(ids)
++    if {row["id"] for row in rows} != ids:
++        raise HTTPException(503, "Surface references an unknown faculty")
++    return {"surface": surface, "register_sha256": FACULTY_REGISTER_SHA256, "faculties": rows}
++
++
++def faculty_rows(ids=None):
+@@ -186,0 +203,3 @@ def faculty_correspondence():
++    if ids is not None:
++        rows = [row for row in rows if row["id"] in ids]
++    source_pins = {}
+@@ -194,2 +213,4 @@ def faculty_correspondence():
+-                    with path.open("rb") as stream:
+-                        row["current_sources"][name] = hashlib.file_digest(stream, "sha256").hexdigest()
++                    if name not in source_pins:
++                        with path.open("rb") as stream:
++                            source_pins[name] = hashlib.file_digest(stream, "sha256").hexdigest()
++                    row["current_sources"][name] = source_pins[name]
+@@ -329,0 +351,9 @@ def request_trace(request_id: str):
++    if len(request_id) == 32 and all(c in "0123456789abcdef" for c in request_id):
++        try:
++            item = get_verified_receipt(request_id)
++        except HTTPException as exc:
++            if exc.status_code != 404:
++                raise
++        else:
++            events.append(dict(source="projections", stage=item["receipt"]["status"],
++                               receipt=item["sha256"], detail=item["receipt"]))

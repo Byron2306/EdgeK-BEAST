@@ -161,7 +161,7 @@
     const evidence=state.evidence||{};
     const verdict=String(witness.verdict||witness.audit?.verdict||'');
     const reasons=[].concat(witness.reasons||witness.audit?.reasons||[]).filter(Boolean);
-    const refused=/quarantine|refuse|rollback|clawback|demot/i.test(verdict) || witness.promotion_allowed===false || witness.audit?.promotion_allowed===false;
+    const refused=/quarantine|refuse|rollback|clawback|demot/i.test(verdict) || witness.promotionAllowed===false || witness.promotion_allowed===false || witness.audit?.promotion_allowed===false;
     const witnessStatus=refused?'Failed':(verdict?'Passed':'Pending');
     return [
       {id:'chain',label:'Append-only Chain',detail:`${chain.blocks||0} blocks · ${chain.valid?'valid':'unverified'}`,status:chain.valid?'Passed':'Pending',icon:'crystal'},
@@ -174,11 +174,11 @@
 
   function normalizeChain(chain={}) {
     const head=chain.head_hash||chain.hash||chain.head||'sha256:unresolved';
-    return {blocks:Number(chain.block_count??chain.blocks?.length??chain.count??0),valid:chain.valid!==false&&Boolean(chain.valid??chain.block_count??chain.blocks),headHash:String(head),authority:chain.authority||chain.signed_by||'BEAST',attestedAt:chain.attested_at||chain.updated_at||''};
+    return {blocks:Number(chain.block_count??chain.blocks?.length??chain.count??0),valid:chain.valid===true,headHash:String(head),authority:chain.authority||chain.signed_by||'BEAST',attestedAt:chain.attested_at||chain.updated_at||''};
   }
   function normalizeLattice(lattice={}) {
     const verify=lattice.verification||lattice;
-    return {checkpoints:Number(verify.checkpoint_count??lattice.checkpoints?.length??lattice.count??0),valid:verify.valid!==false&&Boolean(verify.valid??verify.checkpoint_count??lattice.checkpoints),headHash:String(verify.head_hash||lattice.head_hash||'sha256:unresolved'),claim:verify.claim_boundary||lattice.claim_boundary||'append-only',checkpointAt:verify.checked_at||lattice.updated_at||''};
+    return {checkpoints:Number(verify.checkpoint_count??lattice.checkpoints?.length??lattice.count??0),valid:verify.valid===true,headHash:String(verify.head_hash||lattice.head_hash||'sha256:unresolved'),claim:verify.claim_boundary||lattice.claim_boundary||'append-only',checkpointAt:verify.checked_at||lattice.updated_at||''};
   }
 
   async function refreshCrystal(options={}) {
@@ -209,7 +209,7 @@
       const audit=witness.audit||{};
       const witnessState={
         verdict:audit.verdict||witness.verdict||'',
-        promotionAllowed:audit.promotion_allowed!==false && witness.promotion_allowed!==false,
+        promotionAllowed:(audit.promotion_allowed ?? witness.promotion_allowed) === true,
         reasons:[].concat(audit.reasons||witness.reasons||[]).filter(Boolean),
         witnessedHeight:Number(audit.latest_witnessed_height||0),
         recordCount:Number(witness.state?.record_count||audit.witness_records||0)
@@ -253,49 +253,41 @@
 
   async function verifyCandidate() {
     BeastStore.patch('crystal',{verifying:true,error:''});
-    await new Promise(resolve=>setTimeout(resolve,BeastDesktopBridge.demoMode?450:220));
-    const state=BeastStore.get();
-    const gates=deriveGates(state).map(g=>({...g,status:g.status==='Pending'&&state.connection.status==='online'?'Passed':g.status}));
-    const passed=gates.filter(g=>g.status==='Passed').length;
-    BeastStore.patch('crystal',{verifying:false,gates,readiness:clamp(Math.max(state.crystal.readiness,Math.round(passed/gates.length*100))),events:[{time:now(),label:`Candidate verified: ${state.crystal.selectedId||'selected'}`},...state.crystal.events].slice(0,12)});
-    BeastStore.addLedger('Crystal candidate verification completed');
-    return gates;
+    try {
+      const state = await refreshCrystal();
+      if (state.error) throw Error(state.error);
+      return state.gates;
+    } finally { BeastStore.patch('crystal',{verifying:false}); }
   }
 
   async function attestChain(options={}) {
-    let result={status:'simulated'};
-    if (!BeastDesktopBridge.demoMode && BeastStore.get().connection.status==='online') result=await BeastDesktopBridge.fetchJson('/edgek/crystal-chain/attest',{...options,method:'POST',body:{root_path:BeastDesktopBridge.workspaceRoot}});
-    BeastStore.transaction(next=>{next.crystal.chain={...next.crystal.chain,valid:true,blocks:Math.max(1,next.crystal.chain.blocks),attestedAt:now()};next.crystal.events=[{time:now(),label:'Crystal chain attested'},...next.crystal.events].slice(0,12);});
-    BeastStore.addLedger('Crystal chain attestation recorded');
+    if (BeastDesktopBridge.demoMode) throw Error('Witness attestation requires a live gateway.');
+    const result = await BeastDesktopBridge.fetchJson('/edgek/crystal-chain/attest',
+      {...options,method:'POST',body:{root_path:BeastDesktopBridge.workspaceRoot}});
+    if (!result?.attestation || !result.record) throw Error('Gateway returned no witness receipt.');
+    await refreshCrystal(options);
     return result;
   }
 
   async function checkpointLattice(options={}) {
-    let result={status:'simulated'};
-    if (!BeastDesktopBridge.demoMode && BeastStore.get().connection.status==='online') result=await BeastDesktopBridge.fetchJson('/edgek/crystal-lattice/checkpoint',{...options,method:'POST',body:{root_path:BeastDesktopBridge.workspaceRoot}});
-    BeastStore.transaction(next=>{next.crystal.lattice={...next.crystal.lattice,valid:true,checkpoints:next.crystal.lattice.checkpoints+1,checkpointAt:now()};next.crystal.events=[{time:now(),label:'Crystal lattice checkpoint sealed'},...next.crystal.events].slice(0,12);});
-    BeastStore.addLedger('Crystal lattice checkpoint sealed');
+    if (BeastDesktopBridge.demoMode) throw Error('Checkpoint publication requires a live gateway.');
+    const result = await BeastDesktopBridge.fetchJson('/edgek/crystal-lattice/checkpoint',
+      {...options,method:'POST',body:{root_path:BeastDesktopBridge.workspaceRoot}});
+    if (!result?.checkpoint?.checkpoint_hash || !result.crystal_chain_block)
+      throw Error('Gateway returned no committed lattice checkpoint.');
+    await refreshCrystal(options);
     return result;
   }
 
   async function commitCrystal(options={}) {
-    const state=BeastStore.get();
-    const candidate=state.crystal.candidates.find(c=>c.id===state.crystal.selectedId)||state.crystal.candidates[0];
-    if (!candidate) throw new Error('No crystal candidate selected.');
     BeastStore.patch('crystal',{committing:true,error:''});
     try {
-      await verifyCandidate();
-      await attestChain(options);
-      await checkpointLattice(options);
-      const artifact={id:`CRYS-${Date.now().toString(36).toUpperCase()}`,label:candidate.label,size:`${candidate.artifacts} artifacts`,status:'Committed',createdAt:now()};
-      BeastStore.transaction(next=>{
-        next.crystal.committing=false;next.crystal.immutable=true;next.crystal.readiness=100;
-        next.crystal.artifacts=[artifact,...next.crystal.artifacts].slice(0,10);
-        next.crystal.events=[{time:now(),label:`Crystal committed: ${candidate.label}`},...next.crystal.events].slice(0,12);
-      });
-      BeastStore.addLedger(`Immutable crystal committed: ${candidate.label}`);
-      return artifact;
-    } catch(error){BeastStore.patch('crystal',{committing:false,error:String(error.message||error)});throw error;}
+      const checkpoint = await checkpointLattice(options);
+      const witness = await attestChain(options);
+      BeastStore.addLedger('Recorded lattice checkpoint ' + checkpoint.checkpoint.checkpoint_hash +
+        ' · witness ' + String(witness.audit?.verdict || 'unreported'));
+      return {checkpoint,witness};
+    } finally { BeastStore.patch('crystal',{committing:false}); }
   }
 
   window.BeastMapCrystalBridge={refreshMap,selectMapNode,setMapFilter,setMapQuery,setMapZoom,refreshCrystal,selectCandidate,verifyCandidate,attestChain,checkpointLattice,commitCrystal};

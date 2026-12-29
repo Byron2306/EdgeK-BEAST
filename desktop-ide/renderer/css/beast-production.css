@@ -11695,3 +11695,5 @@ img.beast-icon-fallback { opacity:.92; filter:drop-shadow(0 0 6px rgba(119,255,6
 #beastPageOutlet .beast-workspace-page .cortex-layout.has-agent-panel .cortex-ai-cockpit {
   max-height:94px!important;overflow-y:auto!important;
 }
+
+.beast-mission-journey .beast-onboarding-shell{position:relative;inset:auto;transform:none;width:100%;max-width:100%;max-height:none;margin:0 auto;overflow:visible}

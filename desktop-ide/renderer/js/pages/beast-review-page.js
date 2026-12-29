@@ -1,5 +1,6 @@
 (() => {
   const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[char]);
+  const percentLabel = value => value == null ? 'Unreported' : pct(value) + '%';
   const pct = value => Math.max(0,Math.min(100,Number(value)||0));
   const tone = value => /fail|block|critical|high|unresolved|error/i.test(value) ? 'danger' : /warn|medium|review|pending|changes/i.test(value) ? 'amber' : /pass|approve|ready|resolved|low/i.test(value) ? 'live' : '';
 
@@ -92,9 +93,9 @@
       const selectedGate = gates.find(item=>item.id===review.selectedGateId) || gates[0];
       const selectedContradiction = contradictions.find(item=>item.id===review.selectedContradictionId) || contradictions[0];
 
-      root.querySelector('[data-review-confidence]').textContent = `${pct(review.confidence)}%`;
+      root.querySelector('[data-review-confidence]').textContent = `${percentLabel(review.confidence)}`;
       root.querySelector('[data-review-recommendation]').textContent = review.recommendation || 'Review in progress';
-      root.querySelector('[data-review-evidence]').textContent = `${pct(review.evidenceSufficiency)}%`;
+      root.querySelector('[data-review-evidence]').textContent = `${percentLabel(review.evidenceSufficiency)}`;
       root.querySelector('[data-review-risks]').textContent = risks.length;
       root.querySelector('[data-review-blockers]').textContent = `${blockers} blockers`;
       root.querySelector('[data-review-contradictions]').textContent = contradictions.length;
@@ -108,10 +109,10 @@
         <button class="review-gate ${gate.id===selectedGate?.id?'selected':''} ${tone(gate.status)}" data-review-gate="${esc(gate.id)}">
           <span class="gate-index">${String(index+1).padStart(2,'0')}</span><div><b>${esc(gate.label)}</b><small>${esc(gate.detail)}</small></div><em>${esc(gate.status)}</em><i style="--score:${pct(gate.score)}%"></i>
         </button>`).join('') : '<div class="cortex-empty-list">No quality gates reported.</div>';
-      root.querySelector('[data-review-gate-detail]').innerHTML = selectedGate ? `<img src="${BeastAssets.icon(selectedGate.status==='Passed'?'trust':'alerts')}" alt=""><div><span>SELECTED GATE</span><h4>${esc(selectedGate.label)}</h4><p>${esc(selectedGate.detail)}</p><small>Owner: ${esc(selectedGate.owner)} · Score ${pct(selectedGate.score)}%</small></div>` : '<p>Select a quality gate.</p>';
+      root.querySelector('[data-review-gate-detail]').innerHTML = selectedGate ? `<img src="${BeastAssets.icon(selectedGate.status==='Passed'?'trust':'alerts')}" alt=""><div><span>SELECTED GATE</span><h4>${esc(selectedGate.label)}</h4><p>${esc(selectedGate.detail)}</p><small>Owner: ${esc(selectedGate.owner)} · Score ${percentLabel(selectedGate.score)}</small></div>` : '<p>Select a quality gate.</p>';
 
       root.querySelector('[data-review-orbit]').style.setProperty('--value',pct(review.confidence));
-      root.querySelector('[data-review-orbit-value]').textContent = `${pct(review.confidence)}%`;
+      root.querySelector('[data-review-orbit-value]').textContent = `${percentLabel(review.confidence)}`;
       root.querySelector('[data-approval-state]').textContent = review.approval?.status || 'REVIEW';
       root.querySelector('[data-approval-state]').className = `beast-pill ${tone(review.approval?.status)}`;
       root.querySelector('[data-review-decision-copy]').textContent = review.recommendation === 'Approve' ? 'All critical conditions are satisfied. The candidate can advance to evidence closure and crystallization.' : review.recommendation === 'Changes Requested' ? 'The candidate is promising, but unresolved contradictions or failed tests require correction before approval.' : 'Re-run the governed test surface before making a final decision.';

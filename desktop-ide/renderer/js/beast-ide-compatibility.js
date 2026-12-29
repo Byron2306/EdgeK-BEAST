@@ -20,13 +20,12 @@
   const semanticLegend={tokenTypes:['namespace','type','class','enum','interface','struct','typeParameter','parameter','variable','property','enumMember','event','function','method','macro','keyword','modifier','comment','string','number','regexp','operator','decorator'],tokenModifiers:['declaration','definition','readonly','static','deprecated','abstract','async','modification','documentation','defaultLibrary']};
 
   async function refresh() {
-    if (!desktop()?.ideCompatibility) {
-      BeastStore.patch('compatibility',{loading:false,error:'Desktop compatibility IPC is unavailable.',updatedAt:Date.now()});
-      return BeastStore.get().compatibility;
-    }
     BeastStore.patch('compatibility',{loading:true,error:''});
     try {
-      const result = await desktop().ideCompatibility(root());
+      const result = desktop()?.ideCompatibility
+        ? await desktop().ideCompatibility(root())
+        : await BeastRuntime.request('/edgek/ide/workstation-capabilities', {cacheTtl:0});
+      if (!result.ok || !result.summary?.total) throw new Error('No capability probe available');
       BeastStore.patch('compatibility',{...result,loading:false,error:'',updatedAt:Date.now()});
       return result;
     } catch (error) {

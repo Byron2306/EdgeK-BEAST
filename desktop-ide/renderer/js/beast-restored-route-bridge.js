@@ -33,6 +33,25 @@
     if (gateway) BeastRuntime.setGatewayUrl(gateway);
   }
 
+  let readGeneration = 0;
+  async function refreshFabricReadings() {
+    const generation = ++readGeneration;
+    const origin = BeastRuntime.gatewayUrl;
+    const paths = {kernel:'/edgek/compute/bpf-runtime/status', kv:'/edgek/kv-cache/state',
+      bindings:'/edgek/compute/grand-closure/reachability', pressure:'/edgek/ide/pressure',
+      sensorium:'/edgek/sensorium/state', engines:'/edgek/inference-engines'};
+    const entries = await Promise.all(Object.entries(paths).map(async ([key,path]) => {
+      try {
+        const data = await BeastRuntime.request(path,{attempts:1,cacheTtl:0});
+        return [key,{path,data,observed:new Date().toISOString()}];
+      } catch (error) {
+        return [key,{path,error:String(error.message || error)}];
+      }
+    }));
+    if (generation === readGeneration && origin === BeastRuntime.gatewayUrl)
+      BeastStore.patch('fabricReadings',Object.fromEntries(entries));
+  }
+
   async function refreshPlatform() {
     ensureFabricState();
     useActiveGateway();
@@ -85,6 +104,12 @@
       if (system && typeof system === 'object') BeastStore.patch('system', system);
       return snapshot;
     } catch (error) {
+      for (const [key,empty] of Object.entries({
+        computeFabric:{placements:[],placementSha256:null,selectedRoute:null,routes:{},decisionTrace:[],receipt:null},
+        liveFabric:{bpf:{},x2:{},xdp:{},events:[],transport:{},archivedKV:{},experiments:[],experiments_sha256:null},
+        grandClosure:{gates:{}}
+      })) BeastStore.patch(key,empty);
+      BeastStore.transaction(next => { next.reality = {}; });
       BeastStore.patch('platform', {
         loading: false,
         error: String(error.message || error),
@@ -133,6 +158,7 @@
 
   ensureFabricState();
   bridge.ensureFabricState = ensureFabricState;
+  bridge.refreshFabricReadings = refreshFabricReadings;
   bridge.refreshPlatform = refreshPlatform;
   bridge.refreshControl = refreshControl;
 })();

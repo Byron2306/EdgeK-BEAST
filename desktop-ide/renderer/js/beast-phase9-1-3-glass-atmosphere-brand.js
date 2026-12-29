@@ -36,7 +36,7 @@
   function repair() {
     scheduled = 0;
     enforceAtmosphere();
-    refreshVersion();
+
     markGlassPanels();
   }
 
@@ -46,10 +46,14 @@
   }
 
   function init() {
+    if (!window.BeastPhase914) refreshVersion();
     repair();
     observer?.disconnect();
-    observer = new MutationObserver(schedule);
-    observer.observe(document.body, { childList:true, subtree:true });
+    const outlet = document.getElementById('beastPageOutlet');
+    observer = new MutationObserver(records => {
+      if (records.some(record => Array.from(record.addedNodes).some(node => node.nodeType === 1))) schedule();
+    });
+    if (outlet) observer.observe(outlet, { childList:true, subtree:true });
     document.addEventListener('beast:route-complete', schedule);
     document.addEventListener('beast:settings-applied', schedule);
   }

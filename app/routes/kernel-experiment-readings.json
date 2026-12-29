@@ -1,0 +1,355 @@
+[
+  {
+    "label": "X1 / X2 \u00b7 tracepoint and kprobe run",
+    "scope": "controlled host",
+    "source": "evidence/high_velocity_fabric/x1_x2_live_proof_20260721T183747Z.json",
+    "source_sha256": "f4fe5cc3ae9ce4f7aaa621b4bf295298162279573d1f4e041ae02570bdab9db0",
+    "measurements": {
+      "events_consumed": 435,
+      "links_detached_cleanly": true,
+      "loss_counters_reconciled": true,
+      "loss_total": 0,
+      "process_lease_correlation_performed": true,
+      "programs_attached": 7,
+      "live_bpf_loaded": true
+    }
+  },
+  {
+    "label": "X3 \u00b7 10,000-packet echo",
+    "scope": "AF_XDP echo laboratory",
+    "source": "evidence/high_velocity_fabric/x3_af_xdp_echo_20260720T113948Z.json",
+    "source_sha256": "c3a17bc985578bfa2855c6b6bac3053f9d4e50b29640442289006d6b42c3d238",
+    "measurements": {
+      "bytes_rx": 5540000,
+      "bytes_sent": 5120000,
+      "bytes_tx": 5540000,
+      "echo_drops": 0,
+      "elapsed_ms": 11025.243,
+      "fill_starvation": 0,
+      "interface": "eth0",
+      "latency_measurement": "af_xdp_native_echo",
+      "mode": "af_xdp_copy_echo",
+      "p50_latency_us": 117.065,
+      "p95_latency_us": 268.057,
+      "p99_latency_us": 314.496,
+      "packets_echoed": 10000,
+      "packets_rx": 10000,
+      "packets_sent": 10000,
+      "packets_tx": 10000,
+      "queue_id": 0,
+      "tx_completions": 10000,
+      "tx_ring_full": 0,
+      "xdp_packets_seen": 10000,
+      "xdp_socket_misses": 0
+    }
+  },
+  {
+    "label": "ACTIVATIO R2 \u00b7 BPF attachments",
+    "scope": "netns / veth; X7 audit only",
+    "source": "/data/byron/BEAST-ACTIVATIO-R2-20261229/bpf_ceremony/run_20261229T021019Z/ceremony_receipt.json",
+    "source_sha256": "47931f7c3636a5ee8ead27c05fb8c99b455281d8ef81f55aee76e2752ce66385",
+    "measurements": {
+      "beast_x1_observer": "LOADED_PARTIAL_ATTACH(on_pwrite: no vfs_pwrite kprobe on this kernel)",
+      "beast_x3_redirect": "LOADED_AND_ATTACHED_NETNS_VETH",
+      "beast_x6_admitted_fastpath": "LOADED_AND_ATTACHED_NETNS_VETH",
+      "beast_x7_model_egress_lsm": "LOADED_AUDIT_MODE_ONLY",
+      "progs_identical": true,
+      "maps_identical": true,
+      "bpffs_identical": true,
+      "arda_prog_count_before": 2,
+      "arda_prog_count_after": 2,
+      "arda_map_count_before": 17,
+      "arda_map_count_after": 17
+    }
+  },
+  {
+    "label": "X3 \u00b7 100-packet redirect",
+    "scope": "veth receive-only ceremony",
+    "source": "/data/byron/BEAST-KERNEL-FACULTIES-20261229/xdp_ceremony/run_20261229T023735Z/ceremony_receipt.json",
+    "source_sha256": "c18d7d3084df7cfa3a67bb637a2ba0994889cd45fd2d010505258dd2769b695d",
+    "measurements": {
+      "mode": "af_xdp_copy",
+      "interface": "veth-beast-a",
+      "queue_id": 0,
+      "packets_rx": 100,
+      "bytes_rx": 5900,
+      "fill_starvation": 0,
+      "packets_tx": 0,
+      "bytes_tx": 0,
+      "tx_completions": 0,
+      "tx_ring_full": 0,
+      "xdp_packets_seen": 100,
+      "xdp_socket_misses": 0,
+      "elapsed_ms": 6077.796,
+      "redirect_hits": 100,
+      "worker_packets_rx": 100,
+      "redirect_proven": true
+    }
+  },
+  {
+    "label": "X1 \u00b7 cold \u00b7 present",
+    "scope": "diskless private guest",
+    "source": "/data/byron/MACHINA-R7-FINAL-SIX.jHBZib86/evidence/normal/cold.jsonl",
+    "source_sha256": "e64b5c0b7bee96c05badc1992b4ead17337b2cc21eeaf3115a7a60db3728be5f",
+    "measurements": {
+      "matched_bind_events": 5,
+      "attempts": 5
+    },
+    "receipt_id": "95b7262776984100809dcd999202ad2d",
+    "receipt_sha256": "887768533aed0e1f16cef64b4228329528bf66556d25d2a728ecc416d4760062",
+    "observed": "2026-12-29T08:49:27.718645+00:00",
+    "disposition": "verified_archive_lab-guest-x1",
+    "log_sha256": "fef0e9ca812c5c57172217f732c0db864e9fb4501177c74528a18a3f3ee91886"
+  },
+  {
+    "label": "X1 \u00b7 cold \u00b7 ablation",
+    "scope": "diskless private guest",
+    "source": "/data/byron/MACHINA-R7-FINAL-SIX.jHBZib86/evidence/normal/cold.jsonl",
+    "source_sha256": "e64b5c0b7bee96c05badc1992b4ead17337b2cc21eeaf3115a7a60db3728be5f",
+    "measurements": {
+      "matched_bind_events": 0,
+      "attempts": 5
+    },
+    "receipt_id": "099111d63a164edda4142559f4722b9a",
+    "receipt_sha256": "43eca9e418a81226b96212f730f73d3fe16fdcc74ae6d796ee156a532e6db458",
+    "observed": "2026-12-29T08:49:29.557173+00:00",
+    "disposition": "verified_lab_ablation",
+    "log_sha256": "1429b4dd89a3cc92230c4ec68aff8ccac4fae10c8049cc6e740a0f67b7d6d786"
+  },
+  {
+    "label": "X3 \u00b7 cold \u00b7 present",
+    "scope": "diskless private guest",
+    "source": "/data/byron/MACHINA-R7-FINAL-SIX.jHBZib86/evidence/normal/cold.jsonl",
+    "source_sha256": "e64b5c0b7bee96c05badc1992b4ead17337b2cc21eeaf3115a7a60db3728be5f",
+    "measurements": {
+      "mode": "af_xdp_copy",
+      "interface": "beast0",
+      "queue_id": 0,
+      "packets_rx": 5,
+      "bytes_rx": 225,
+      "fill_starvation": 0,
+      "packets_tx": 0,
+      "bytes_tx": 0,
+      "tx_completions": 0,
+      "tx_ring_full": 0,
+      "xdp_packets_seen": 5,
+      "xdp_socket_misses": 0,
+      "elapsed_ms": 2030.187
+    },
+    "receipt_id": "01c3e8a6432c413ea835cac5e68a4171",
+    "receipt_sha256": "1e9ea031dec0f6958194dfb2f14400ad621baed1ead8fbed7112eaa44bc9b2cf",
+    "observed": "2026-12-29T08:49:33.583451+00:00",
+    "disposition": "verified_archive_lab-guest-x3",
+    "log_sha256": "4bfcb3814a108e45a907b9de25307088def3d8d4fced4395c2085b7dc444964a"
+  },
+  {
+    "label": "X3 \u00b7 cold \u00b7 ablation",
+    "scope": "diskless private guest",
+    "source": "/data/byron/MACHINA-R7-FINAL-SIX.jHBZib86/evidence/normal/cold.jsonl",
+    "source_sha256": "e64b5c0b7bee96c05badc1992b4ead17337b2cc21eeaf3115a7a60db3728be5f",
+    "measurements": {
+      "normal_stack_rx": 5
+    },
+    "receipt_id": "5e37fe8d404f4f38a6b0e34efaa70245",
+    "receipt_sha256": "2ffcd4b8fce94431e66dfa0555bf19effe8ce0d6d67323823c6c751f5a4a41f4",
+    "observed": "2026-12-29T08:49:35.260724+00:00",
+    "disposition": "verified_lab_ablation",
+    "log_sha256": "ee7e2921bfce385f6780da9fc4be850914169119f59bfc6343df95187f1aa1f9"
+  },
+  {
+    "label": "X6 \u00b7 cold \u00b7 present",
+    "scope": "diskless private guest",
+    "source": "/data/byron/MACHINA-R7-FINAL-SIX.jHBZib86/evidence/normal/cold.jsonl",
+    "source_sha256": "e64b5c0b7bee96c05badc1992b4ead17337b2cc21eeaf3115a7a60db3728be5f",
+    "measurements": {
+      "redirect": 5,
+      "lockdown_pass": 5,
+      "unlisted_pass": 5,
+      "quorum_admitted": 5,
+      "mode": "af_xdp_copy",
+      "interface": "beast0",
+      "queue_id": 0,
+      "packets_rx": 5,
+      "bytes_rx": 225,
+      "fill_starvation": 0,
+      "packets_tx": 0,
+      "bytes_tx": 0,
+      "tx_completions": 0,
+      "tx_ring_full": 0,
+      "xdp_packets_seen": 15,
+      "elapsed_ms": 2031.695,
+      "x6_redirect_counter": 5
+    },
+    "receipt_id": "ec19c4f8db85472a9994e79db5b8b61d",
+    "receipt_sha256": "e3c1d0391f6f8bad1a392afb32205f300567a9b40fdc6f1605aac81378a9caf0",
+    "observed": "2026-12-29T08:49:39.098015+00:00",
+    "disposition": "verified_archive_lab-guest-x6",
+    "log_sha256": "0036de51d6a4433e7ffcc325094ff98d42182b17f9a6bdc6b722afed4ba4b6eb"
+  },
+  {
+    "label": "X6 \u00b7 cold \u00b7 ablation",
+    "scope": "diskless private guest",
+    "source": "/data/byron/MACHINA-R7-FINAL-SIX.jHBZib86/evidence/normal/cold.jsonl",
+    "source_sha256": "e64b5c0b7bee96c05badc1992b4ead17337b2cc21eeaf3115a7a60db3728be5f",
+    "measurements": {
+      "redirect": 0,
+      "lockdown_pass": 0,
+      "unlisted_pass": 0,
+      "quorum_admitted": 0,
+      "normal_stack_rx": 5
+    },
+    "receipt_id": "17f762e3f3c442e7af857c6ec6e3f189",
+    "receipt_sha256": "d490afeb6484386de5d89f69556f786cb8310718c42edaf422cab26c3b679ac1",
+    "observed": "2026-12-29T08:49:40.721167+00:00",
+    "disposition": "verified_lab_ablation",
+    "log_sha256": "233eb6847e2f48fbaf83e4f292b31920ce7ef5ad57b651f38bb491ea4bec4c16"
+  },
+  {
+    "label": "X7 \u00b7 cold \u00b7 present",
+    "scope": "diskless private guest",
+    "source": "/data/byron/MACHINA-R7-FINAL-SIX.jHBZib86/evidence/normal/cold.jsonl",
+    "source_sha256": "e64b5c0b7bee96c05badc1992b4ead17337b2cc21eeaf3115a7a60db3728be5f",
+    "measurements": {
+      "audit_connects": 5,
+      "audit_events": 5,
+      "lockdown_denied": 5,
+      "deny_events": 7,
+      "unlisted_allowed": 5,
+      "admit_events": 1,
+      "missing_token_denied": 1,
+      "expired_token_denied": 1
+    },
+    "receipt_id": "8c4d6ac0d9cf4b3687341d05bd70f8fe",
+    "receipt_sha256": "25243445902969ff052762d8445c610c8d75ad60ca0b735a4309e52ac843bd29",
+    "observed": "2026-12-29T08:49:42.901510+00:00",
+    "disposition": "verified_archive_lab-guest-x7",
+    "log_sha256": "fa3f7684a92ca2c5027fb86173b66509bdd3535e678f81e5b8957522a55e6e3f"
+  },
+  {
+    "label": "X7 \u00b7 cold \u00b7 ablation",
+    "scope": "diskless private guest",
+    "source": "/data/byron/MACHINA-R7-FINAL-SIX.jHBZib86/evidence/normal/cold.jsonl",
+    "source_sha256": "e64b5c0b7bee96c05badc1992b4ead17337b2cc21eeaf3115a7a60db3728be5f",
+    "measurements": {
+      "audit_connects": 5,
+      "audit_events": 0,
+      "lockdown_denied": 0,
+      "deny_events": 0,
+      "unlisted_allowed": 5,
+      "admit_events": 0,
+      "missing_token_denied": 0,
+      "expired_token_denied": 0
+    },
+    "receipt_id": "38cbae8d784a49f69da8b1dc88b49970",
+    "receipt_sha256": "48150d4d9d0fe54b2d2658c5a685762e558375e44fbbdc419b075fef44e1586f",
+    "observed": "2026-12-29T08:49:44.656220+00:00",
+    "disposition": "verified_lab_ablation",
+    "log_sha256": "7e69180e48592756e425c346716f569fd7dd466f03bddadc48ec2f2b1fed76c8"
+  },
+  {
+    "label": "X1 \u00b7 restart \u00b7 present",
+    "scope": "diskless private guest",
+    "source": "/data/byron/MACHINA-R7-FINAL-SIX.jHBZib86/evidence/normal/restart.jsonl",
+    "source_sha256": "f3c44438720b94173a56837d4232d012964175a3a445a984cf5a686e0fe7df4d",
+    "measurements": {
+      "matched_bind_events": 1,
+      "attempts": 1
+    },
+    "receipt_id": "35482d48bf544bb183b5c06f382a7060",
+    "receipt_sha256": "f9b0bdba4fc3cc65fccc62f0139cba8e61663cf23d6ca9091b221bf05e81e8e6",
+    "observed": "2026-12-29T08:49:54.029558+00:00",
+    "disposition": "verified_archive_lab-guest-x1",
+    "log_sha256": "f80e6bde53d8934f91dc3fe53f86b061ec5327aeb8e7446ade525d6c217a7491"
+  },
+  {
+    "label": "X3 \u00b7 restart \u00b7 present",
+    "scope": "diskless private guest",
+    "source": "/data/byron/MACHINA-R7-FINAL-SIX.jHBZib86/evidence/normal/restart.jsonl",
+    "source_sha256": "f3c44438720b94173a56837d4232d012964175a3a445a984cf5a686e0fe7df4d",
+    "measurements": {
+      "mode": "af_xdp_copy",
+      "interface": "beast0",
+      "queue_id": 0,
+      "packets_rx": 1,
+      "bytes_rx": 45,
+      "fill_starvation": 0,
+      "packets_tx": 0,
+      "bytes_tx": 0,
+      "tx_completions": 0,
+      "tx_ring_full": 0,
+      "xdp_packets_seen": 1,
+      "xdp_socket_misses": 0,
+      "elapsed_ms": 2014.978
+    },
+    "receipt_id": "32cf1b5f6f314c589b6409b23d2c83ac",
+    "receipt_sha256": "40360e6d3bafff659e865dfbc2040349d3107b465791f6975d2ef78641b54ea7",
+    "observed": "2026-12-29T08:49:57.813758+00:00",
+    "disposition": "verified_archive_lab-guest-x3",
+    "log_sha256": "85e09b2d33c398317aa2235343f5dcfa0347e2b3625c1d6032371c841939ef77"
+  },
+  {
+    "label": "X6 \u00b7 restart \u00b7 present",
+    "scope": "diskless private guest",
+    "source": "/data/byron/MACHINA-R7-FINAL-SIX.jHBZib86/evidence/normal/restart.jsonl",
+    "source_sha256": "f3c44438720b94173a56837d4232d012964175a3a445a984cf5a686e0fe7df4d",
+    "measurements": {
+      "redirect": 1,
+      "lockdown_pass": 1,
+      "unlisted_pass": 1,
+      "quorum_admitted": 1,
+      "mode": "af_xdp_copy",
+      "interface": "beast0",
+      "queue_id": 0,
+      "packets_rx": 1,
+      "bytes_rx": 45,
+      "fill_starvation": 0,
+      "packets_tx": 0,
+      "bytes_tx": 0,
+      "tx_completions": 0,
+      "tx_ring_full": 0,
+      "xdp_packets_seen": 3,
+      "elapsed_ms": 2016.563,
+      "x6_redirect_counter": 1
+    },
+    "receipt_id": "29cd7c51dd2643558759758dd5378b97",
+    "receipt_sha256": "7ea35242837d37554c7f256ce61ed5cd052cdd6266e3e47fb05d8474e466ad78",
+    "observed": "2026-12-29T08:50:01.541031+00:00",
+    "disposition": "verified_archive_lab-guest-x6",
+    "log_sha256": "e591bd7ac0907f0be9073bbce3875e569d88a54b8452cd904395bec0b0960188"
+  },
+  {
+    "label": "X7 \u00b7 restart \u00b7 present",
+    "scope": "diskless private guest",
+    "source": "/data/byron/MACHINA-R7-FINAL-SIX.jHBZib86/evidence/normal/restart.jsonl",
+    "source_sha256": "f3c44438720b94173a56837d4232d012964175a3a445a984cf5a686e0fe7df4d",
+    "measurements": {
+      "audit_connects": 1,
+      "audit_events": 1,
+      "lockdown_denied": 1,
+      "deny_events": 3,
+      "unlisted_allowed": 1,
+      "admit_events": 1,
+      "missing_token_denied": 1,
+      "expired_token_denied": 1
+    },
+    "receipt_id": "cc6050f5e93944b5b0773426b2eb47e6",
+    "receipt_sha256": "3558bbe3c892104414fde3dfa5abaed7bd596ba9467383ec68a5978dd00c49c7",
+    "observed": "2026-12-29T08:50:03.224422+00:00",
+    "disposition": "verified_archive_lab-guest-x7",
+    "log_sha256": "ed3d8597ecb373cb3218ee295fc008318eb7bcdb1ae052283f94c0cc1817fe35"
+  },
+  {
+    "label": "X1 \u00b7 no-broker \u00b7 broker unavailable",
+    "scope": "diskless private guest",
+    "source": "/data/byron/MACHINA-R7-FINAL-SIX.jHBZib86/evidence/normal/no-broker.jsonl",
+    "source_sha256": "3052f4e65ebc8b917b78e8b31fe1957b6a22b22d623729436d0259e20e6b1afd",
+    "measurements": {
+      "operation": "lab-guest-x1",
+      "error": "worker failed: FileNotFoundError: [Errno 2] No such file or directory"
+    },
+    "receipt_id": "a79b8d51ed8044e99bbb28010de9232a",
+    "receipt_sha256": "d56ea2c26dffceb42071e7c986d180613c524abf6130eeead589bee0c14efe8b",
+    "observed": "2026-12-29T08:50:06.479690+00:00",
+    "disposition": "archive_unavailable"
+  }
+]

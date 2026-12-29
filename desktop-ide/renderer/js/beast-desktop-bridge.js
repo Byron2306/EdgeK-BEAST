@@ -1,5 +1,5 @@
 (() => {
-  const DEFAULT_GATEWAY = 'http://127.0.0.1:8101';
+  const DEFAULT_GATEWAY = BeastStore.get().connection.gatewayUrl;
   const listeners = { workspace: new Set(), refresh: new Set(), log: new Set() };
   const demoMode = new URLSearchParams(location.search).get('demo') === '1';
   const DEMO_FILES = {
@@ -88,7 +88,13 @@
         localMode: Boolean(result?.health?.local_mode), build: result?.desktopVersion || result?.version || 'BEAST Phase 6',
         checkedAt: Date.now(), error: ''
       });
-      if (!workspaceRoot() && result?.repoRoot) setRoot(result.repoRoot);
+      if (!workspaceRoot()) {
+        if (result?.repoRoot) setRoot(result.repoRoot);
+        else if (!api?.status) {
+          const info = await fetchJson('/edgek/ide/snapshot', options);
+          if (!workspaceRoot() && info?.workspace_root) setRoot(info.workspace_root);
+        }
+      }
       window.gatewayUrl = gateway;
       return result;
     } catch (error) {
@@ -119,7 +125,11 @@
   async function chooseWorkspace() {
     if (demoMode) return setRoot('/demo/BEAST');
     const api = desktop();
-    if (!api?.chooseWorkspace) throw new Error('Workspace chooser is available only inside the BEAST desktop shell.');
+    if (!api?.chooseWorkspace) {
+      const info = await fetchJson('/edgek/ide/snapshot');
+      if (!info?.workspace_root) throw new Error('Gateway has no selected workspace.');
+      return setRoot(info.workspace_root);
+    }
     const selected = await api.chooseWorkspace();
     if (selected) {
       setRoot(selected);
@@ -197,8 +207,12 @@
     const agents = snapshot.agent_sessions?.sessions || (Array.isArray(snapshot.agent_sessions) ? snapshot.agent_sessions : []);
     const graphNodes = snapshot.code_cortex?.nodes || snapshot.code_cortex?.files || [];
     const steps = route.steps || route.route || route.faces || [];
-    const ids = ['mission','workspace','source','models','agents','review','crystallization'];
-    const path = steps.length ? steps.slice(0, ids.length).map((step, index) => ({ id: ids[index], title: step.title || step.face || step.name || current.path[index]?.title || ids[index], status: step.status || current.path[index]?.status || (index < 1 ? 'Complete' : index < 3 ? 'In Progress' : 'Pending') })) : current.path;
+    const pages = { Mission: 'mission', Models: 'models', Agents: 'agents', Tools: 'source', Review: 'review', Evidence: 'evidence', Crystalization: 'crystallization' };
+    const path = steps.map(step => ({
+      id: pages[step.face] || '',
+      title: step.face || step.title || step.name || 'Unreported',
+      status: step.status || 'Unreported'
+    }));
     const health = snapshot.mission_cockpit?.health || snapshot.policy?.reintegration_health || {};
     return {
       id: snapshot.mission_cockpit?.mission_id || snapshot.mission_id || current.id,
@@ -232,7 +246,7 @@
       params.set('objective', selected ? `Work on ${selected}` : 'BEAST desktop mission');
       const snap = await fetchJson(`/edgek/ide/snapshot?${params}`, options);
       let route = {};
-      try { route = await fetchJson(`/edgek/mission/route?${params}`, { ...options, timeoutMs: 3000 }); } catch (_) {}
+      try { route = await fetchJson(`/edgek/ide/mission-route?${params}`, { ...options, timeoutMs: 3000 }); } catch (_) {}
       const normalized = normalizeMission(snap, route || {});
       BeastStore.transaction(next => { next.mission = { ...next.mission, ...normalized, loading: false, error: '', lastRefreshAt: Date.now() }; });
       BeastStore.addLedger('Mission snapshot refreshed');

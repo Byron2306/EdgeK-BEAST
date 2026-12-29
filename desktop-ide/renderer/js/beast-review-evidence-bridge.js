@@ -25,13 +25,13 @@
 
   function normalizeGate(item, index) {
     const statusRaw = String(item?.status || item?.result || item?.state || '').toLowerCase();
-    const status = /pass|complete|ready|approved|ok/.test(statusRaw) ? 'Passed' : /fail|block|critical/.test(statusRaw) ? 'Failed' : /warn|pending|review/.test(statusRaw) ? 'Needs Review' : index < 4 ? 'Passed' : 'Needs Approval';
+    const status = /pass|complete|ready|approved|ok/.test(statusRaw) ? 'Passed' : /fail|block|critical/.test(statusRaw) ? 'Failed' : /warn|pending|review/.test(statusRaw) ? 'Needs Review' : 'Unreported';
     return {
       id: String(item?.id || item?.key || `gate-${index + 1}`),
       label: label(item, ['Plan Validity','Evidence Sufficiency','Parser Robustness','Risk Assessment','Operational Readiness'][index] || `Quality Gate ${index + 1}`),
       status,
       detail: String(item?.detail || item?.description || item?.reason || (status === 'Passed' ? 'Required conditions are satisfied.' : 'Operator review is required.')),
-      score: clamp(item?.score ?? item?.confidence ?? (status === 'Passed' ? 94 - index : 72)),
+      score: item?.score ?? item?.confidence ?? null,
       owner: String(item?.owner || item?.agent || 'Review Orchestrator')
     };
   }
@@ -39,29 +39,18 @@
   function normalizeReview(snapshot={}, lifecycle={}, approvals={}, tooling={}, evidence={}) {
     const existing = BeastStore.get().review || {};
     const rawGates = firstArray(snapshot.review?.gates, snapshot.quality_gates, lifecycle.checks, lifecycle.gates, approvals.gates);
-    const gates = (rawGates.length ? rawGates : [
-      {label:'Plan Validity',status:'pass'}, {label:'Evidence Sufficiency',status:'pass'}, {label:'Parser Robustness',status:'pass'}, {label:'Risk Assessment',status:'pass'}, {label:'Operational Readiness',status:'pending'}
-    ]).slice(0,8).map(normalizeGate);
+    const gates = rawGates.slice(0,8).map(normalizeGate);
 
     const receipts = firstArray(evidence.receipts, evidence.items, snapshot.evidence_bus?.receipts, snapshot.evidence_bus?.items);
     const testsRaw = firstArray(tooling.tests, tooling.test_results, snapshot.tests, snapshot.verification?.tests);
-    const tests = testsRaw.length ? testsRaw : [
-      {label:'Parser unit suite',status:'passed',duration:'1.8s'},
-      {label:'Schema validation',status:'passed',duration:'0.9s'},
-      {label:'Large file benchmark',status:'failed',duration:'8.2s'},
-      {label:'Rollback simulation',status:'passed',duration:'2.6s'}
-    ];
+    const tests = testsRaw;
     const testPassed = tests.filter(test => /pass|ok|success/i.test(test.status || test.result || '')).length;
     const testFailed = tests.filter(test => /fail|error|block/i.test(test.status || test.result || '')).length;
     const testSkipped = Math.max(0, tests.length - testPassed - testFailed);
 
     const operations = firstArray(lifecycle.operations, lifecycle.preview?.operations, BeastStore.get().sourcePlan.plan?.operations);
     const contradictionsRaw = firstArray(snapshot.review?.contradictions, snapshot.contradictions, lifecycle.contradictions, lifecycle.stale_operations);
-    const contradictions = (contradictionsRaw.length ? contradictionsRaw : [
-      {id:'C-001',title:'Timestamp normalization mismatch',severity:'High',status:'Unresolved',detail:'Design contract continues on malformed timestamp; implementation fails fast.'},
-      {id:'C-002',title:'Edge-case evidence gap P-17',severity:'High',status:'Under Review',detail:'No evidence receipt covers the largest malformed input case.'},
-      {id:'C-003',title:'Rule threshold drift',severity:'Medium',status:'Resolved',detail:'Validation threshold differs between YAML contract and parser default.'}
-    ]).slice(0,10).map((item,index) => ({
+    const contradictions = contradictionsRaw.slice(0,10).map((item,index) => ({
       id:String(item.id || item.key || `C-${String(index+1).padStart(3,'0')}`),
       title:label(item,`Contradiction ${index+1}`),
       severity:String(item.severity || item.risk || (index < 2 ? 'High':'Medium')),
@@ -71,11 +60,7 @@
     }));
 
     const risksRaw = firstArray(snapshot.review?.risks, snapshot.risks, lifecycle.risks, lifecycle.blockers);
-    const risks = (risksRaw.length ? risksRaw : [
-      {id:'R-007',title:'Missing benchmark for >100 MB files',severity:'Blocker',owner:'Profiler Agent'},
-      {id:'R-013',title:'Rollback plan incomplete for schema migration',severity:'High',owner:'Agent Squad'},
-      {id:'R-021',title:'One stale evidence receipt',severity:'Medium',owner:'Evidence Forge'}
-    ]).slice(0,10).map((item,index) => ({
+    const risks = risksRaw.slice(0,10).map((item,index) => ({
       id:String(item.id || item.key || `R-${String(index+1).padStart(3,'0')}`),
       title:label(item,`Risk ${index+1}`),
       severity:String(item.severity || item.level || item.risk || 'Medium'),
@@ -84,28 +69,30 @@
     }));
 
     const passedGates = gates.filter(gate => gate.status === 'Passed').length;
-    const evidenceValidity = receipts.length ? Math.round(receipts.reduce((sum,item) => sum + clamp(item.validity ?? item.score ?? item.confidence ?? 88),0)/receipts.length) : (snapshot.review?.evidence_sufficiency || 86);
-    const robustness = clamp(snapshot.review?.parser_robustness ?? lifecycle.score ?? (testFailed ? 82 : 91));
-    const quality = clamp(snapshot.review?.quality ?? snapshot.quality_score ?? Math.round((passedGates / Math.max(1,gates.length))*100));
-    const confidence = clamp(snapshot.review?.confidence ?? snapshot.confidence ?? Math.round((evidenceValidity + robustness + quality)/3));
+    const evidenceValidity = snapshot.review?.evidence_sufficiency ?? null;
+    const robustness = snapshot.review?.parser_robustness ?? null;
+    const quality = snapshot.review?.quality ?? snapshot.quality_score ?? null;
+    const confidence = snapshot.review?.confidence ?? snapshot.confidence ?? null;
 
     return {
       ...existing,
       loading:false,
       error:'',
       confidence,
-      evidenceSufficiency:clamp(evidenceValidity),
+      evidenceSufficiency:evidenceValidity,
       parserRobustness:robustness,
       qualityScore:quality,
       gates,
       contradictions,
       risks,
       tests:{ total:tests.length, passed:testPassed, failed:testFailed, skipped:testSkipped, rows:tests.slice(0,10).map((item,index)=>({id:String(item.id || `T-${index+1}`),label:label(item,`Test ${index+1}`),status:String(item.status || item.result || 'unknown'),duration:String(item.duration || item.elapsed || 'n/a')})) },
-      diff:{ files:Math.max(1,new Set(operations.map(op=>op.path || op.file).filter(Boolean)).size || 4), additions:Number(lifecycle.additions || lifecycle.preview?.additions || operations.filter(op=>/add|create|insert/i.test(op.op || op.type || '')).length * 24 || 148), deletions:Number(lifecycle.deletions || lifecycle.preview?.deletions || operations.filter(op=>/delete|remove/i.test(op.op || op.type || '')).length * 9 || 32), operations:operations.length || 6 },
-      approval:{ status:passedGates === gates.length && !testFailed ? 'Ready for Approval' : 'Review in Progress', approvers:firstArray(approvals.approvals, approvals.items).slice(0,8).map((item,index)=>({id:String(item.id || item.request_id || index),label:label(item,`Approver ${index+1}`),status:String(item.status || 'Pending')})), pending:Math.max(0,gates.length-passedGates) },
+      diff:{files:new Set(operations.map(op=>op.path || op.file).filter(Boolean)).size,
+        additions:lifecycle.additions ?? lifecycle.preview?.additions ?? '—',
+        deletions:lifecycle.deletions ?? lifecycle.preview?.deletions ?? '—',operations:operations.length},
+      approval:{ status:gates.length > 0 && passedGates === gates.length && !testFailed ? 'Ready for Approval' : 'Review in Progress', approvers:firstArray(approvals.approvals, approvals.items).slice(0,8).map((item,index)=>({id:String(item.id || item.request_id || index),label:label(item,`Approver ${index+1}`),status:String(item.status || 'Pending')})), pending:Math.max(0,gates.length-passedGates) },
       selectedGateId: existing.selectedGateId || gates[0]?.id || '',
       selectedContradictionId: existing.selectedContradictionId || contradictions[0]?.id || '',
-      recommendation: testFailed || contradictions.some(item=>/unresolved/i.test(item.status)) ? 'Changes Requested' : 'Approve',
+      recommendation: testFailed || contradictions.some(item=>/unresolved/i.test(item.status)) ? 'Changes Requested' : String(snapshot.review?.recommendation || 'Awaiting review'),
       updatedAt:Date.now()
     };
   }
@@ -113,16 +100,16 @@
   function normalizeReceipt(item, index) {
     const path = String(item.path || item.file || item.source_path || item.artifact_path || item.name || item.receipt_id || `evidence-${index+1}.json`);
     const ext = path.includes('.') ? path.split('.').pop().toUpperCase() : String(item.artifact_type || item.type || 'DATA').toUpperCase();
-    const validity = clamp(item.validity ?? item.confidence ?? item.score ?? (/valid|verified|pass/i.test(item.status || '') ? 96 : 86));
+    const validity = item.validity ?? item.confidence ?? item.score ?? null;
     return {
       id:String(item.id || item.receipt_id || item.key || `ev-${index+1}`),
       path,
       name:path.split('/').pop(),
       type:ext,
       size:String(item.size || item.bytes || item.size_bytes || 'n/a'),
-      status:String(item.status || item.verification_status || (validity >= 90 ? 'Validated':'Review')),
+      status:String(item.status || item.verification_status || 'Unreported'),
       validity,
-      schema:String(item.schema_status || item.schema || (validity >= 90 ? 'Valid':'Warning')),
+      schema:String(item.schema_status || item.schema || 'Unreported'),
       traces:Number(item.trace_count || item.traces || item.links?.length || 0),
       source:String(item.source || item.source_type || item.producer || 'workspace'),
       summary:String(item.summary || item.description || item.detail || 'Evidence artifact captured by BEAST.'),
@@ -141,13 +128,12 @@
       type:'workspace',
       source:'workspace',
       status:'Indexed',
-      validity:90 - (index % 4),
-      traces:index % 5,
+      validity:null,
       size:typeof file === 'object' ? (file.size || file.bytes || '') : '',
       summary:'Workspace artifact available for evidence selection.'
     }));
     const combined = [...busRows,...workspaceRows];
-    const rows = (combined.length ? combined : demoReceipts).map(normalizeReceipt);
+    const rows = combined.map(normalizeReceipt);
     const dedup = [];
     const seen = new Set();
     for (const row of rows) {
@@ -157,7 +143,8 @@
     }
     const selectedIds = current.selectedIds?.filter(id => dedup.some(row=>row.id===id)) || [];
     const selectedId = dedup.some(row=>row.id===current.selectedId) ? current.selectedId : dedup[0]?.id || '';
-    const validity = dedup.length ? Math.round(dedup.reduce((sum,row)=>sum+row.validity,0)/dedup.length) : 0;
+    const scored = dedup.filter(row=>Number.isFinite(row.validity));
+    const validity = scored.length ? Math.round(scored.reduce((sum,row)=>sum+row.validity,0)/scored.length) : null;
     return {
       ...current,
       loading:false,
@@ -169,7 +156,7 @@
       query:current.query || '',
       filter:current.filter || 'all',
       validity,
-      traceLinks:dedup.slice(0,8).map((row,index)=>({id:`trace-${index}`,label:row.name,status:`${row.traces || 1} links`,type:row.type})),
+      traceLinks:dedup.slice(0,8).map((row,index)=>({id:`trace-${index}`,label:row.name,status:`${row.traces ?? 0} links`,type:row.type})),
       preview:current.preview || '',
       previewPath:current.previewPath || '',
       pack:{ ...current.pack, ready:selectedIds.length >= 3, selected:selectedIds.length, total:dedup.length, validationPassed:selectedIds.filter(id => (dedup.find(row=>row.id===id)?.validity || 0) >= 85).length, generatedAt:current.pack?.generatedAt || 0 },

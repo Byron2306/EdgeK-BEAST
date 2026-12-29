@@ -24,7 +24,7 @@
     const horizontalOverflow = document.documentElement.scrollWidth > document.documentElement.clientWidth + 2;
     const viewport = `${window.innerWidth}×${window.innerHeight}@${window.devicePixelRatio || 1}`;
 
-    BeastStore.patch('diagnostics', {
+    const readings = {
       duplicateIds: duplicates.length,
       outletChildren: outlet?.children.length || 0,
       horizontalOverflow,
@@ -32,7 +32,11 @@
       viewport,
       activeEditors: document.querySelectorAll('.monaco-editor').length - document.querySelectorAll('.monaco-diff-editor .monaco-editor').length,
       activeDiffEditors: document.querySelectorAll('.monaco-diff-editor').length
-    });
+    };
+    const previous = BeastStore.get().diagnostics;
+    if (Object.keys(readings).some(key => previous[key] !== readings[key])) {
+      BeastStore.patch('diagnostics', readings);
+    }
 
     if (shell) {
       shell.dataset.density = window.innerWidth < 1450 ? 'compact' : 'normal';

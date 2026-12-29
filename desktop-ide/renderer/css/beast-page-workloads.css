@@ -1,0 +1,16 @@
+.beast-page-workloads { min-width: 0; margin-block: .65rem; }
+.beast-page-workloads form, .beast-page-workloads form > div {
+  display: flex; align-items: end; flex-wrap: wrap; gap: .75rem;
+}
+.beast-page-workloads label { display: grid; gap: .25rem; }
+.beast-page-workloads [hidden] { display: none; }
+.beast-page-workloads input, .beast-page-workloads select, .beast-page-workloads textarea {
+  max-width: 100%; color: inherit; background: var(--panel, #151821);
+}
+.beast-page-workloads pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 22rem; overflow: auto; }
+.beast-page-workloads details { margin-block: .5rem; }
+
+.surface-readings { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .25rem 1rem; }
+.surface-readings dd { margin: 0; overflow-wrap: anywhere; }
+.beast-page-workloads section > small { margin-inline-end: .75rem; overflow-wrap: anywhere; }
+.beast-page-workloads form { margin-block-start: 1rem; }

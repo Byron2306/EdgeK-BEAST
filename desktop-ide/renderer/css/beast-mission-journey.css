@@ -1,0 +1,56 @@
+/* The routed Journey shares its controls with onboarding, but lives in the page outlet. */
+.beast-mission-journey .beast-onboarding-shell {
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--beast-line, #345146);
+}
+.beast-mission-journey .beast-onboarding-brand,
+.beast-mission-journey .beast-onboarding-preflight article,
+.beast-mission-journey .beast-onboarding-steps li,
+.beast-mission-journey .beast-onboarding-workspace,
+.beast-mission-journey .beast-onboarding-shell footer,
+.beast-mission-journey .beast-onboarding-path {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.beast-mission-journey .beast-onboarding-brand img {
+  display: block;
+  width: 34px;
+  height: 34px;
+  object-fit: contain;
+}
+.beast-mission-journey .beast-onboarding-preflight img {
+  display: block;
+  flex: 0 0 22px;
+  width: 22px;
+  height: 22px;
+  object-fit: contain;
+}
+.beast-mission-journey .beast-onboarding-body {
+  display: grid;
+  grid-template-columns: minmax(145px, 1fr) minmax(0, 3fr);
+  gap: 16px;
+  margin-block: 16px;
+}
+.beast-mission-journey .beast-onboarding-main,
+.beast-mission-journey .beast-onboarding-steps,
+.beast-mission-journey .beast-onboarding-objective,
+.beast-mission-journey .beast-onboarding-preflight {
+  display: grid;
+  align-content: start;
+  gap: 10px;
+  min-width: 0;
+}
+.beast-mission-journey .beast-onboarding-steps { padding: 0; margin: 0; list-style: none; }
+.beast-mission-journey .beast-onboarding-steps i { margin-left: auto; }
+.beast-mission-journey .beast-onboarding-preflight { grid-template-columns: repeat(auto-fit, minmax(min(130px,100%), 1fr)); }
+.beast-mission-journey .beast-onboarding-workspace,
+.beast-mission-journey .beast-onboarding-shell footer { justify-content: space-between; flex-wrap: wrap; }
+.beast-mission-journey .beast-onboarding-path { flex-wrap: wrap; }
+.beast-mission-journey .beast-onboarding-shell small { display: block; }
+.beast-mission-journey [data-onboarding-root] { overflow-wrap: anywhere; }
+.beast-mission-journey textarea { box-sizing: border-box; min-height: 6em; width: 100%; resize: vertical; }
+@media (max-width: 980px) {
+  .beast-mission-journey .beast-onboarding-body { grid-template-columns: minmax(0,1fr); }
+}

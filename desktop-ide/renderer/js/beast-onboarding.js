@@ -33,23 +33,57 @@
       </div>`;return node;
   }
 
-  function patch(state){if(!host)return;const objective=host.querySelector('[data-onboarding-objective]');if(document.activeElement!==objective&&objective.value!==String(state.mission.draftObjective||''))objective.value=String(state.mission.draftObjective||'');host.querySelector('[data-onboarding-root]').textContent=state.workspace.root||'None selected';host.querySelector('[data-onboarding-workspace]').textContent=state.workspace.root?state.workspace.root.split(/[\\/]/).pop():'Choose a repository';host.querySelector('[data-onboarding-file-count]').textContent=state.workspace.loading?'Indexing…':`${state.workspace.files.length} indexed files`;
-    host.querySelector('[data-onboarding-trust]').textContent=state.trust.updatedAt?`${state.trust.status} · ${state.trust.score}%`:'Not checked';host.querySelector('[data-onboarding-tools]').textContent=state.tooling.updatedAt?`${state.tooling.status} · ${(state.tooling.capabilities||[]).length} capabilities`:'Not checked';host.querySelector('[data-onboarding-compat]').textContent=state.compatibility.updatedAt?`${state.compatibility.summary.available}/${state.compatibility.summary.total} local capabilities`:'Not checked';
-    const complete={workspace:Boolean(state.workspace.root),mission:Boolean(String(state.mission.draftObjective||'').trim()),preflight:Boolean(state.trust.updatedAt&&state.tooling.updatedAt&&state.compatibility.updatedAt)};Object.entries(complete).forEach(([key,ok])=>{const step=host.querySelector(`[data-onboarding-step="${key}"]`);step?.classList.toggle('complete',ok);if(step&&step.querySelector('i'))step.querySelector('i').textContent=ok?'✓':'○';});
+  function patch(state,view=host){if(!view)return;const objective=view.querySelector('[data-onboarding-objective]');if(document.activeElement!==objective&&objective.value!==String(state.mission.draftObjective||''))objective.value=String(state.mission.draftObjective||'');view.querySelector('[data-onboarding-root]').textContent=state.workspace.root||'None selected';view.querySelector('[data-onboarding-workspace]').textContent=state.workspace.root?state.workspace.root.split(/[\\/]/).pop():'Choose a repository';view.querySelector('[data-onboarding-file-count]').textContent=state.workspace.loading?'Indexing…':`${state.workspace.files.length} indexed files`;
+    view.querySelector('[data-onboarding-trust]').textContent=state.trust.updatedAt?(Number.isFinite(state.trust.score) ? `${state.trust.status} · ${state.trust.score}%` : state.trust.status || "Score unreported"):'Not checked';view.querySelector('[data-onboarding-tools]').textContent=state.tooling.updatedAt?`${state.tooling.status} · ${(state.tooling.capabilities||[]).length} capabilities`:'Not checked';view.querySelector('[data-onboarding-compat]').textContent=state.compatibility.summary?.total&&!state.compatibility.error?`${state.compatibility.summary.available}/${state.compatibility.summary.total} local capabilities`:'Not checked';
+    const complete={workspace:Boolean(state.workspace.root),mission:Boolean(String(state.mission.draftObjective||'').trim()),preflight:Boolean(state.trust.updatedAt&&state.tooling.updatedAt&&state.compatibility.summary?.total&&!state.compatibility.error&&!state.trust.error&&!state.tooling.error)};Object.entries(complete).forEach(([key,ok])=>{const step=view.querySelector(`[data-onboarding-step="${key}"]`);step?.classList.toggle('complete',ok);if(step&&step.querySelector('i'))step.querySelector('i').textContent=ok?'✓':'○';});
   }
 
   function open(){if(!host)return;host.classList.remove('hidden');document.body.classList.add('onboarding-open');host.querySelector('[data-onboarding-objective]')?.focus();}
   function close(){if(!host)return;host.classList.add('hidden');document.body.classList.remove('onboarding-open');}
 
-  async function act(action,target){const status=host.querySelector('[data-onboarding-status]');try{
+  async function act(action,target,view=host){const status=view.querySelector('[data-onboarding-status]');try{
     if(action==='dismiss'){localStorage.setItem(dismissedKey,'1');close();return;}
     if(action==='workspace'){status.textContent='Selecting and indexing the workspace…';await BeastDesktopBridge.chooseWorkspace();await BeastDesktopBridge.listFiles();status.textContent='Workspace ready. Define the mission outcome.';return;}
-    if(action==='preflight'){status.textContent='Checking trust, tools, and IDE protocol capabilities…';target.disabled=true;const results=await Promise.allSettled([BeastTrustMemoryBridge.refreshTrust(),BeastTerminalToolingDoctorBridge.refreshTooling(),BeastIDECompatibility.refresh()]);const failed=results.filter(x=>x.status==='rejected').length;status.textContent=failed?`Preflight completed with ${failed} unavailable live service${failed===1?'':'s'}. Local capabilities remain visible.`:'Preflight complete. Trust and tools are ready.';target.disabled=false;return;}
+    if(action==='preflight'){
+      status.textContent='Checking trust, tools and IDE capabilities…';
+      target.disabled=true;
+      try{
+        const results=await Promise.allSettled([BeastTrustMemoryBridge.refreshTrust(),BeastTerminalToolingDoctorBridge.refreshTooling(),BeastIDECompatibility.refresh()]);
+        const state=BeastStore.get();
+        const failed=['trust','tooling','compatibility'].filter((key,index)=>results[index].status==='rejected'||state[key].error);
+        status.textContent=failed.length ? 'Unavailable checks · '+failed.join(', ') : 'Preflight readings refreshed.';
+      }finally{target.disabled=false;}
+      return;
+    }
     if(action==='mission'){close();await BeastRouter.navigate('mission');return;}
-    if(action==='start'){const objective=(host.querySelector('[data-onboarding-objective]').value||'').trim();if(!objective){status.textContent='Describe the mission outcome before entering the editor.';host.querySelector('[data-onboarding-objective]').focus();return;}if(!BeastStore.get().workspace.root){status.textContent='Choose a workspace before beginning the mission.';return;}localStorage.setItem('beast.mission.draft',objective);localStorage.setItem(completionKey,new Date().toISOString());BeastStore.patch('mission',{draftObjective:objective,title:objective,status:'In Progress'});BeastAICoding.setPrompt(objective);close();await BeastRouter.navigate('workspace');BeastAICoding.setOpen(true);BeastAICoding.addActiveFile();setTimeout(()=>document.querySelector('[data-ai-prompt]')?.focus(),80);BeastStore.addLedger(`Mission runway started: ${objective}`);}
+    if(action==='start'){const objective=(view.querySelector('[data-onboarding-objective]').value||'').trim();if(!objective){status.textContent='Describe the mission outcome before entering the editor.';view.querySelector('[data-onboarding-objective]').focus();return;}if(!BeastStore.get().workspace.root){status.textContent='Choose a workspace before beginning the mission.';return;}localStorage.setItem('beast.mission.draft',objective);localStorage.setItem(completionKey,new Date().toISOString());BeastStore.patch('mission',{draftObjective:objective,title:objective,status:'In Progress'});BeastAICoding.setPrompt(objective);close();await BeastRouter.navigate('workspace');BeastAICoding.setOpen(true);BeastAICoding.addActiveFile();setTimeout(()=>document.querySelector('[data-ai-prompt]')?.focus(),80);BeastStore.addLedger(`Mission runway started: ${objective}`);}
   }catch(error){target.disabled=false;status.textContent=`Setup action failed: ${String(error.message||error)}`;}}
+
+  function renderer(){
+    const node=template();
+    node.className='beast-page beast-mission-journey';
+    node.removeAttribute('role');node.removeAttribute('aria-modal');node.removeAttribute('aria-labelledby');
+    node.querySelector('.beast-onboarding-backdrop').remove();
+    node.querySelector('[data-onboarding-action="dismiss"]').remove();
+    node.querySelector('h2').textContent='Mission Journey';
+    node.querySelector('h2').removeAttribute('id');
+    if(!window.beastDesktop?.chooseWorkspace) node.querySelector('[data-onboarding-action="workspace"]').textContent='Use gateway workspace';
+    node.addEventListener('input',event=>{
+      if(event.target.matches('[data-onboarding-objective]')){
+        localStorage.setItem('beast.mission.draft',event.target.value);
+        BeastStore.patch('mission',{draftObjective:event.target.value});
+      }
+    });
+    node.addEventListener('click',event=>{
+      const button=event.target.closest('button[data-onboarding-action]');
+      if(button)void act(button.dataset.onboardingAction,button,node);
+    });
+    patch(BeastStore.get(),node);
+    const unsubscribe=BeastStore.subscribe(state=>patch(state,node));
+    return {node,dispose:unsubscribe};
+  }
 
   function init(){if(host)return;host=template();document.body.append(host);const launcher=document.createElement('button');launcher.type='button';launcher.className='beast-journey-launcher';launcher.dataset.onboardingOpen='';launcher.innerHTML=`<img src="${BeastAssets.icon('mission')}" alt=""><span><b>Mission Journey</b><small>Setup · build · prove</small></span>`;document.body.append(launcher);unsubscribe=BeastStore.subscribe(patch);host.addEventListener('input',event=>{if(!event.target.matches('[data-onboarding-objective]'))return;localStorage.setItem('beast.mission.draft',event.target.value);BeastStore.patch('mission',{draftObjective:event.target.value});});host.addEventListener('click',event=>{const action=event.target.closest('[data-onboarding-action]')?.dataset.onboardingAction;if(action)act(action,event.target.closest('button')||event.target);});launcher.addEventListener('click',open);document.addEventListener('keydown',event=>{if(event.key==='Escape'&&!host.classList.contains('hidden'))close();});if(!localStorage.getItem(completionKey)&&!localStorage.getItem(dismissedKey))setTimeout(open,180);}
   function destroy(){unsubscribe?.();host?.remove();host=null;document.querySelector('.beast-journey-launcher')?.remove();}
-  window.BeastOnboarding={init,open,close,destroy};
+  window.BeastOnboarding={renderer,init,open,close,destroy};
 })();

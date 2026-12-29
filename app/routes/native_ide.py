@@ -1,0 +1,88 @@
+"""IDE read models and static client served by the same BEAST gateway."""
+import json
+import os
+from pathlib import Path
+
+from fastapi import APIRouter, HTTPException
+from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+
+router = APIRouter()
+ROOT = Path(__file__).resolve().parents[2]
+
+
+@router.get("/edgek/ide/workstation-capabilities")
+def edgek_ide_workstation_capabilities():
+    """Read the capability inventory supplied by the isolated desktop review launcher."""
+    source = os.getenv("BEAST_IDE_CAPABILITY_RECEIPT")
+    if source:
+        try:
+            data = json.loads(Path(source).read_bytes())
+            if data["source"] == "workstation_launch_probe" and data["ok"] is True and data["summary"]["total"] > 0:
+                return data
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    raise HTTPException(status_code=503, detail="No workstation capability probe was supplied")
+
+
+@router.get("/edgek/ide/phase-evidence")
+def edgek_ide_phase_evidence():
+    from app.routes.phase_evidence import phase_evidence
+    return phase_evidence(ROOT / "evidence")
+
+
+@router.get("/edgek/ide/pressure")
+def edgek_ide_pressure():
+    """Gateway-visible Linux PSI 'some' over the previous ten seconds, in percent."""
+    from math import isfinite
+    values = {}
+    for resource in ("cpu", "memory", "io"):
+        try:
+            lines = (Path("/proc/pressure") / resource).read_text().splitlines()
+            some = next(line for line in lines if line.startswith("some "))
+            fields = dict(field.split("=", 1) for field in some.split()[1:])
+            value = float(fields["avg10"])
+            values[resource] = value if isfinite(value) and 0 <= value <= 100 else None
+        except (OSError, StopIteration, ValueError, KeyError):
+            values[resource] = None
+    return {"source": "/proc/pressure", "scope": "gateway-visible", "some_avg10_percent": values}
+
+
+@router.get("/edgek/ide/gen21-observation")
+def gen21_observation():
+    # Operator-selected read-only host records. This endpoint grants no capability.
+    try:
+        record = json.loads(Path(os.environ["BEAST_GEN21_STATE"]).read_bytes())
+        boot = Path(os.environ["BEAST_HOST_BOOT_ID"]).read_text().strip()
+        captured_boot = record["05_gen21_boot_id"]
+        fields = {key: record[key] for key in
+                  ("candidate_digest", "gen21_manifest_id", "05_gate3_stamp", "05_verdict")}
+        if not boot or not captured_boot or not all(isinstance(v, str) and v for v in fields.values()):
+            raise ValueError("Incomplete host observation")
+    except (KeyError, OSError, ValueError, TypeError):
+        raise HTTPException(503, "GEN21 host observation unavailable")
+    return {"source": "gen21-baremetal-state", **fields, "same_boot": captured_boot == boot}
+
+
+def install_native_ide(app):
+    app.include_router(router)
+    desktop = ROOT / "desktop-ide"
+    renderer = desktop / "renderer"
+    if not (renderer / "index.html").is_file():
+        return
+
+    @app.get("/ide/", include_in_schema=False)
+    def ide_home():
+        return RedirectResponse("/ide/renderer/index.html")
+
+    @app.get("/ide/renderer/index.html", include_in_schema=False)
+    def ide_index():
+        return FileResponse(renderer / "index.html", headers={"Cache-Control": "no-cache"})
+
+    for directory in ("css", "js", "assets"):
+        app.mount(f"/ide/renderer/{directory}", StaticFiles(directory=renderer / directory),
+                  name=f"ide-{directory}")
+    monaco = desktop / "node_modules/monaco-editor/min/vs"
+    if monaco.is_dir():
+        app.mount("/ide/node_modules/monaco-editor/min/vs", StaticFiles(directory=monaco),
+                  name="ide-monaco")

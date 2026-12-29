@@ -1,6 +1,7 @@
 (() => {
-  const pages = ['studio','workspace','compatibility','source','mission','models','compute-fabric','physical-plane','live-fabric','compute-control','agents','review','grand-closure','trust','memory','evidence','crystallization','commons','map','terminal','testing','tooling','doctor','reality','providers','system','atlas','worktrees','deploy','chronicle','economy','settings'];
-  let railKey = '';
+  const pages = ['studio','workspace','compatibility','source','mission','mission-journey','models','theorems','compute-fabric','physical-plane','live-fabric','compute-control','agents','review','grand-closure','trust','memory','evidence','crystallization','commons','map','terminal','testing','tooling','doctor','reality','providers','system','atlas','worktrees','deploy','chronicle','economy','settings'];
+  let railMarkup = '';
+  let headerValues = [];
   const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[char]);
 
   function placeholder({ page }) {
@@ -13,6 +14,9 @@
 
   function updateHeader(page) {
     const state = BeastStore.get();
+    const values = [page, state.mission.title, state.mission.id, state.workspace.root, state.editor.openTabs.length, state.connection.status];
+    if (values.every((value, index) => value === headerValues[index])) return;
+    headerValues = values;
     const label = page === 'source' ? 'SourcePlan' : page[0].toUpperCase() + page.slice(1);
     document.getElementById('beastPageName').textContent = label;
     document.getElementById('beastMissionTitle').textContent = state.mission.title;
@@ -227,24 +231,16 @@
   }
 
   function renderRail(state) {
-    const key = JSON.stringify({
-      route:state.route, connection:state.connection.status, health:state.mission.health,
-      workspace:{root:state.workspace.root,files:state.workspace.files.length}, editor:state.editor,
-      sourcePlan:{status:state.sourcePlan.status,id:state.sourcePlan.plan?.plan_id,selected:state.sourcePlan.selectedOperationIds,lifecycle:state.sourcePlan.lifecycle},
-      models:state.models, agents:state.agents, review:state.review, evidence:state.evidence, trust:state.trust,
-      memory:state.memory, map:state.map, crystal:state.crystal, terminal:state.terminal, tooling:state.tooling,
-      doctor:state.doctor, providers:state.providers, system:state.system, settings:state.settings, worktrees:state.worktrees, deploy:state.deploy, chronicle:state.chronicle, economy:state.economy, studio:state.studio, ledger:state.ledger, diagnostics:state.diagnostics
-    });
-    if (key === railKey) return;
-    railKey = key;
-    const rail = document.getElementById('beastContextRail');
-    rail.innerHTML = `<div class="beast-rail-stack">
+    const markup = `<div class="beast-rail-stack">
       <section class="beast-card beast-rail-card"><h3>Core Health</h3><div class="beast-ring" style="--value:${Math.max(0,Math.min(100,state.mission.health))}"><span>${state.mission.health}%</span></div><p class="centered">${esc(state.mission.status)}</p></section>
       ${contextFacts(state)}
       ${secondaryFacts(state)}
       <section class="beast-card beast-rail-card"><h3>Layout Guard</h3><div class="beast-rail-facts"><div><span>Viewport</span><b>${esc(state.diagnostics.viewport || 'checking')}</b></div><div><span>Duplicate IDs</span><b>${state.diagnostics.duplicateIds}</b></div><div><span>Outlet children</span><b>${state.diagnostics.outletChildren}</b></div><div><span>Code editors</span><b>${state.diagnostics.activeEditors}</b></div><div><span>Diff editors</span><b>${state.diagnostics.activeDiffEditors}</b></div><div><span>Overflow</span><b>${state.diagnostics.horizontalOverflow ? 'detected':'clear'}</b></div></div></section>
       <section class="beast-card beast-rail-card"><h3>Event Ledger</h3><div class="beast-ledger">${state.ledger.slice(0,8).map(event => `<div><time>${esc(event.time)}</time><span>${esc(event.label)}</span></div>`).join('')}</div></section>
     </div>`;
+    if (markup === railMarkup) return;
+    document.getElementById('beastContextRail').innerHTML = markup;
+    railMarkup = markup;
   }
 
   async function runCommand(command) {
@@ -407,7 +403,9 @@
       page === 'compatibility' ? BeastCompatibilityPage.renderer :
       page === 'source' ? BeastSourcePlanPage.renderer :
       page === 'mission' ? BeastMissionPage.renderer :
+      page === 'mission-journey' ? BeastOnboarding.renderer :
       page === 'models' ? BeastModelsPage.renderer :
+      page === 'theorems' ? BeastTheoremFabricPage.renderer :
       page === 'compute-fabric' ? BeastComputeFabricPage.renderer :
       page === 'physical-plane' ? BeastPhysicalPlanePage.renderer :
       page === 'live-fabric' ? BeastLiveFabricPage.renderer :

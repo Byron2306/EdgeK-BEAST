@@ -129,7 +129,7 @@
           if (!lane.provider || lane.provider==='beast') continue;
           let rec=fromInventory.find(row=>row.id===lane.provider);
           if (!rec) {
-            rec={id:lane.provider,label:lane.provider,kind:lane.runtime||'Provider',status:lane.live===true?'live':'credentials ready',models:0,latency:'n/a',cost:'governed',confidence:0,route:'lane',default_model:lane.model};
+            rec={id:lane.provider,label:lane.provider,kind:lane.runtime||'Provider',status:lane.live===true?'live':'registered',models:0,latency:'n/a',cost:'governed',confidence:0,route:'lane',default_model:lane.model};
             fromInventory.push(rec);
           }
           rec.models+=1;
@@ -138,7 +138,7 @@
         rows=fromInventory;
       }
       const active=BeastStore.get().models.provider || statePayload?.active_provider || rows[0]?.id || 'beast';
-      BeastStore.patch('providers',{loading:false,error:'',registry:rows,activeId:active,selectedId:BeastStore.get().providers.selectedId||active,policy:inventory?.policy||statePayload?.policy||'Auto (BEAST governed)',cloudAllowed:Boolean(statePayload?.cloud_allowed),compression:statePayload?.compression_enabled!==false,kvCache:kvPayload?.enabled!==false,runtime:{status:runtimePayload?.status||runtimePayload?.health||'unknown',uptime:runtimePayload?.uptime||'n/a'},routeTrials:(inventory?.tests||inventory?.family_leaders)?Object.entries(inventory.family_leaders||{}).map(([family,leader])=>({provider:leader.provider,quality:Math.round((Number(leader.pass_rate)||0)*100),latency:0,cost:0,family})):rows.map(row=>({provider:row.id,quality:row.confidence||0,latency:0,cost:0})),updatedAt:now()});
+      BeastStore.patch('providers',{loading:false,error:'',registry:rows,activeId:active,selectedId:BeastStore.get().providers.selectedId||active,policy:inventory?.policy||statePayload?.policy||'Auto (BEAST governed)',cloudAllowed:Boolean(statePayload?.cloud_allowed),compression:statePayload?.compression_enabled!==false,kvCache:kvPayload?.storage_backend ? true : null,kvBackend:kvPayload?.storage_backend ?? null,runtime:{status:runtimePayload?.status||runtimePayload?.health||'unknown',uptime:runtimePayload?.uptime||'n/a'},routeTrials:(inventory?.tests||inventory?.family_leaders)?Object.entries(inventory.family_leaders||{}).map(([family,leader])=>({provider:leader.provider,quality:Math.round((Number(leader.pass_rate)||0)*100),latency:0,cost:0,family})):rows.map(row=>({provider:row.id,quality:row.confidence||0,latency:0,cost:0})),updatedAt:now()});
       return rows;
     } catch (error) { BeastStore.patch('providers',{loading:false,error:String(error.message||error),registry:[],updatedAt:now()}); return []; }
   }
@@ -298,14 +298,14 @@
       const [economy,reuse,compression,kv,providers,phase]=await Promise.all([quiet('/edgek/commons-economy'),quiet('/edgek/crystal-reuse'),quiet('/edgek/compression/pipeline'),quiet('/edgek/kv-cache/state'),quiet('/edgek/providers/state'),quiet('/edgek/ide/phase-evidence')]);
       const storage=reuse?.storage||{};
       const phaseEconomy=phase?.economy||{};
-      const tokens=numeric(storage.total_avoided_tokens||storage.measured_reuse_tokens_saved||phaseEconomy.savedTokens||phaseEconomy.netSavings||economy?.tokens_saved||economy?.saved_tokens||reuse?.measured_saved_tokens);
+      const tokens=storage.total_avoided_tokens ?? storage.measured_reuse_tokens_saved ?? phaseEconomy.savedTokens ?? economy?.tokens_saved ?? economy?.saved_tokens ?? reuse?.measured_saved_tokens ?? null;
       const calls=numeric(storage.total_reuse_count||economy?.calls_displaced||reuse?.reuse_hit_count);
       const totalCredits=numeric(storage.total_credits||economy?.credit_count);
       const activeCredits=numeric(storage.active_credits||totalCredits);
       const reuseRate=numeric(reuse?.reuse_rate||reuse?.hit_rate, totalCredits?Math.min(100,Math.round((calls/Math.max(1,totalCredits))*100)):(calls?Math.min(100,calls):0));
       const compRaw=compression?.ratio_percent||compression?.saving_percent||compression?.compression_rate;
       const comp=numeric(compRaw<=1&&compRaw>0?Number(compRaw)*100:compRaw);
-      const cache=numeric(kv?.hit_rate||kv?.hit_percent||kv?.stats?.hit_rate||(kv?.memory_utilization<=1?Number(kv.memory_utilization)*100:kv?.memory_utilization));
+      const cache=kv?.hit_percent ?? kv?.hit_rate ?? kv?.stats?.hit_rate ?? null;
       const creditMode=economy?.mode||'non_financial_simulation';
       const costAvoided=tokens?`${Number(tokens).toLocaleString()} tokens avoided (non-financial credits)`:'non-financial credits · no measured token savings yet';
       const mix=list(providers,'mix','provider_mix');
@@ -379,7 +379,7 @@
       ];
       const ready=systems.filter(row=>row.ready).length;
       const health=Math.round(ready/systems.length*100);
-      BeastStore.patch('studio',{loading:false,health,readiness:{ready,total:systems.length,checkedAt:now()},phase:9,completed:8,total:12,systems,quickActions:[{route:'mission',label:'Mission Control'},{route:'workspace',label:'Editor Cortex'},{route:'providers',label:'Provider Plane'},{route:'system',label:'System Plane'},{route:'deploy',label:'Release Readiness'},{route:'economy',label:'Compute Economy'}],updatedAt:now()});
+      BeastStore.patch('studio',{loading:false,health,readiness:{ready,total:systems.length,checkedAt:now()},phase:9,completed:8,total:12,systems,quickActions:[{route:'mission-journey',label:'Launch Mission Journey'},{route:'mission',label:'Mission Control'},{route:'workspace',label:'Editor Cortex'},{route:'providers',label:'Provider Plane'},{route:'system',label:'System Plane'},{route:'deploy',label:'Release Readiness'},{route:'economy',label:'Compute Economy'}],updatedAt:now()});
     })().finally(()=>{studioRefreshPromise=null;});
     return studioRefreshPromise;
   }

@@ -10,7 +10,7 @@
   }[char]));
 
   const POOLS = [
-    ['gpu_vram', 'GPU VRAM', 'RTX 3050 · nvidia-smi'],
+    ['gpu_vram', 'GPU VRAM', 'GPU probe · nvidia-smi'],
     ['host_ram', 'Host RAM', '/proc/meminfo MemAvailable'],
     ['swap', 'Swap', '/proc/swaps SwapFree'],
     ['nvme_kv', 'NVMe KV', 'statvfs on the crystal root'],
@@ -120,9 +120,10 @@
         return `<div class="physical-pool-card"><b>${label}</b>
           <span class="pool-free">${mib(pool.available_bytes)}</span>
           <em>${mib(pool.committed_bytes)} committed / ${mib(pool.capacity_bytes)}</em>${bar}
-          <small>${source}</small></div>`;
+          <small>${source}</small>${id === 'gpu_vram' && state.workstation?.gpus?.length ?
+          state.workstation.gpus.map(g=>`<small>Workstation at launch · ${esc(g.name)} · ${esc(g.free_mib)} / ${esc(g.total_mib)} MiB free · ${esc(new Date(state.workstation.probedAt).toISOString())}</small>`).join('') : ''}</div>`;
       }).join('');
-      q('[data-lease-count]').textContent = `${state.ledger?.active_lease_count ?? 0} ACTIVE LEASES`;
+      q('[data-lease-count]').textContent = `${state.ledger?.active_lease_count ?? '—'} ACTIVE LEASES`;
     }
 
     function renderKv() {
@@ -130,7 +131,7 @@
       const tier = kv.crystal_storage_tier;
       q('[data-kv-backend]').textContent = String(kv.storage_backend || 'UNREPORTED').toUpperCase();
       if (!tier) {
-        q('[data-kv]').innerHTML = '<p>Crystal tier not bound; the transport is using raw files.</p>';
+        q('[data-kv]').textContent = kv.storage_backend === 'raw_files' ? 'The gateway reports raw-file storage.' : 'Crystal tier state unavailable.';
         return;
       }
       q('[data-kv]').innerHTML = [
@@ -147,7 +148,11 @@
 
     function renderReclaim() {
       const receipt = state.reclaim;
-      if (!receipt) { q('[data-reclaim-out]').innerHTML = ''; return; }
+      if (!receipt) {
+        q('[data-pressure]').textContent=Number.isFinite(state.pressure) ? 'Memory PSI (10 s) · '+state.pressure+'%' : 'Memory PSI unavailable';
+        q('[data-reclaim-out]').textContent='No reclaim operation recorded on this page.';
+        return;
+      }
       q('[data-pressure]').textContent = `${String(receipt.pressure_level || '?').toUpperCase()}${receipt.level_forced ? ' (FORCED)' : ''}`;
       const steps = (receipt.steps || []).map(step => `<div class="fabric-trace-row">
         <span>${esc(step.status)}</span><b>${esc(step.step)}${step.target ? ` · ${esc(step.target)}` : ''}</b>
@@ -183,14 +188,17 @@
       if (busy) return;
       busy = true; render();
       try {
-        const [ledger, kv] = await Promise.all([
+        const [ledger, kv, pressure, workstation] = await Promise.allSettled([
           call('/edgek/physical/ledger'),
           call('/edgek/kv-cache/state'),
+          call('/edgek/ide/pressure'), call('/edgek/ide/workstation-capabilities'),
         ]);
-        state.ledger = ledger;
-        state.leases = Array.isArray(ledger?.leases) ? ledger.leases : [];
-        state.kv = kv;
-        state.error = '';
+        state.ledger = ledger.value ?? null;
+        state.leases = state.ledger?.leases ?? [];
+        state.kv = kv.value ?? null;
+        state.pressure = pressure.value?.some_avg10_percent?.memory;
+        state.workstation = workstation.value;
+        state.error = [ledger,kv].filter(row => row.status === 'rejected').map(row => String(row.reason)).join(' · ');
       } catch (error) {
         state.error = String(error?.message || error);
       } finally {

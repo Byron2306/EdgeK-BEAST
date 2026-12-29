@@ -1,0 +1,42 @@
+{
+  "bpf": {
+    "path": "high_velocity_fabric/x1_loopback_preflight_20260730T184656Z.json",
+    "sha256": "1535af6a6185f2c4e9c55902551145c00c81833a41be72e144dfd1800e687801"
+  },
+  "sensorium": {
+    "path": "high_velocity_fabric/x1_x2_live_proof_20260721T183747Z.json",
+    "sha256": "f4fe5cc3ae9ce4f7aaa621b4bf295298162279573d1f4e041ae02570bdab9db0"
+  },
+  "xdp": {
+    "path": "high_velocity_fabric/x3_af_xdp_echo_20260720T113948Z.json",
+    "sha256": "c3a17bc985578bfa2855c6b6bac3053f9d4e50b29640442289006d6b42c3d238"
+  },
+  "local": {
+    "path": "high_velocity_fabric/x4_local_transport_20260721T_manual.json",
+    "sha256": "e02abf6d550f6089662d3d27956f776235bb2851d415a2347a851b4c5ad393ea"
+  },
+  "governed": {
+    "path": "high_velocity_fabric/x5_governed_transport_20260721T_manual.json",
+    "sha256": "95e3f2f1006909bad3bdde07f8a08ace1a7f55c07bed146886b6f18293194fe6"
+  },
+  "peer": {
+    "path": "high_velocity_fabric/x6_cross_node_container_20260721T183407Z.json",
+    "sha256": "a393a8e37cddaefab0d55fecde91e2d1f65ee13a347b488df867ada3206ad0d2"
+  },
+  "nic": {
+    "path": "high_velocity_fabric/x7-install-20260720T102440Z.json",
+    "sha256": "1553b3229f0d979db989cbd533d71752d1e87c33dc473a562773de3ae3e6c32c"
+  },
+  "prism": {
+    "path": "high_velocity_fabric/x8-prism-remote-residual.json",
+    "sha256": "6429424621ab48017ebb99b185eb38584b15fd8facc493ae66c28d262ed6a2be"
+  },
+  "kv": {
+    "path": "forge_kv/llamacpp_prompt_cache_20260720T115125Z.json",
+    "sha256": "69c407e02c7cdff4644753765409844ebb8226e15b4543e0089c72b4902e5d86"
+  },
+  "closure": {
+    "path": "grand_closure/grand-closure-g9-g9_4eef5c3c943ab824263dddef.json",
+    "sha256": "a9ced8fea6ff4c277b4cfd4abddccff3f4486b5607eaf63ea2270c5a42c61637"
+  }
+}

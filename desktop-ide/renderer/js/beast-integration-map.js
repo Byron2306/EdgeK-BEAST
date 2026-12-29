@@ -20,7 +20,7 @@
       implemented:raw.implemented===true,enabled:raw.enabled===true,live:raw.live===true,
       mode:text(raw.mode,100),claim:text(raw.claim,800),source:text(raw.source,300),
       flags:strings(raw.flags),surfaces,primarySurface:surfaces.includes(primary)?primary:(surfaces[0]||''),
-      evidence:{present:evidence.present===true,count:Number(evidence.count)||0,updatedAt:Number(evidence.updated_at)||0},
+      evidence:{present:evidence.present===true,historical:evidence.historical || null,count:Number(evidence.count)||0,updatedAt:Number(evidence.updated_at)||0},
       components:(Array.isArray(raw.components)?raw.components:[]).map(normalizeComponent).filter(item=>item.id)
     };
   }
@@ -86,7 +86,7 @@
       if (disposed) return;
       const integrations=state.integrations||{};
       const rows=(integrations.capabilities||[]).filter(item=>item.surfaces.includes(route));
-      const content=rows.map(item=>`<button data-integration-id="${html(item.id,120)}"><span><b>${html(item.title,240)}</b><small>${html(item.mode||item.claim,180)}</small></span><em class="${item.live?'live':item.enabled?'enabled':'disabled'}">${item.live?'LIVE':item.enabled?'ENABLED':'DISABLED'}</em><i class="${item.evidence.present?'has-evidence':''}">${item.evidence.present?'EVIDENCE':'NO EVIDENCE'}</i></button>`).join('');
+      const content=rows.map(item=>`<button data-integration-id="${html(item.id,120)}"><span><b>${html(item.title,240)}</b><small>${html(item.evidence.historical?.scope || item.mode || item.claim,220)}</small></span><em class="${item.live?'live':item.enabled?'enabled':'disabled'}">${item.live?'LIVE':item.enabled?'ENABLED':'DISABLED'}</em><i class="${item.evidence.present?'has-evidence':''}">${item.evidence.historical?'HISTORICAL RECEIPT':item.evidence.present?'EVIDENCE':'NO EVIDENCE'}</i></button>`).join('');
       rail.innerHTML=`<header><div><b>Mapped Integrations</b><span>implemented · enabled · evidence · live</span></div><button class="integration-rail-atlas" data-integration-atlas>Open Atlas</button></header><div>${content||`<span class="integration-rail-empty">${integrations.loading?'Loading integration map…':integrations.error?'Integration catalog unavailable.':'No mapped integrations reported.'}</span>`}</div>`;
     };
     const unsubscribe=BeastStore.subscribe(render);

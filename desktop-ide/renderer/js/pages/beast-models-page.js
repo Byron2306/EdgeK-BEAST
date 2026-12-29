@@ -118,7 +118,7 @@
       root.querySelector('[data-model-cloud]').textContent = models.cloudAllowed ? 'cloud gate armed' : 'cloud locked';
       root.querySelector('[data-model-hardware]').textContent = models.hardware?.name || 'local compute';
       root.querySelector('[data-model-hardware-state]').textContent = `${models.hardware?.status || 'checking'} · ${models.hardware?.vram || 'n/a'}`;
-      root.querySelector('[data-route-state]').textContent = models.loading ? 'SCANNING' : models.error ? 'INVENTORY DEGRADED' : models.active ? 'ROUTE VERIFIED' : 'INFERENCE UNVERIFIED';
+      root.querySelector('[data-route-state]').textContent = models.loading ? 'SCANNING' : models.error ? 'INVENTORY DEGRADED' : models.active ? 'MODEL SELECTED' : 'INFERENCE UNVERIFIED';
       root.querySelector('[data-route-state]').classList.toggle('bad', Boolean(models.error));
       root.querySelector('[data-route-decision]').textContent = models.reason || 'Capability + policy';
       root.querySelector('[data-primary-name]').textContent = primary.label || primary.id || 'Auto (BEAST governed)';

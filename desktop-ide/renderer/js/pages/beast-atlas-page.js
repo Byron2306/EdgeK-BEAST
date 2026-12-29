@@ -77,7 +77,7 @@
       root.querySelector('[data-atlas-title]').textContent=selected.title;
       root.querySelector('[data-atlas-source]').textContent=selected.source||'canonical integration catalog';
       root.querySelector('[data-atlas-statuses]').innerHTML=[status(selected.implemented,'IMPLEMENTED'),status(selected.enabled,'ENABLED'),status(selected.evidence.present,'EVIDENCE'),status(selected.live,'LIVE')].join('');
-      root.querySelector('[data-atlas-claim]').textContent=selected.claim||'No claim supplied.';
+      root.querySelector('[data-atlas-claim]').textContent=[selected.claim,selected.evidence.historical?.scope,selected.evidence.historical?.source,selected.evidence.historical?.sha256].filter(Boolean).join(' · ');
       root.querySelector('[data-atlas-facts]').innerHTML=`<div><span>Mode</span><b>${esc(selected.mode||'unspecified')}</b></div><div><span>Primary surface</span><b>${esc(selected.primarySurface||'not mapped')}</b></div><div><span>Evidence files</span><b>${selected.evidence.count||0}</b></div><div><span>Required flags</span><b>${esc(selected.flags?.join(', ')||'none')}</b></div>`;
       root.querySelector('[data-atlas-components]').innerHTML=`<header><b>Audited Components</b><span>${selected.components.length} entries</span></header>${selected.components.length?selected.components.map(component=>`<article><div><b>${esc(component.title)}</b><small>${esc(component.id)}</small></div><span>${esc(component.backendState||'unknown')}</span><span>${esc(component.ideWiring||'unmapped')}</span><em>${esc(component.baselineRunState||'unknown')}</em></article>`).join(''):'<div class="cortex-empty-list">No component rows supplied.</div>'}`;
       open.disabled=!selected.primarySurface;

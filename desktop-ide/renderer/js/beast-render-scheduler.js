@@ -1,6 +1,6 @@
 (() => {
   let revision = 0;
-  let frame = 0;
+  let nextFrame = null;
   let controller = null;
   let disposeActive = null;
 
@@ -8,9 +8,15 @@
     const myRevision = ++revision;
     controller?.abort('superseded');
     controller = new AbortController();
-    cancelAnimationFrame(frame);
-    await new Promise(resolve => { frame = requestAnimationFrame(resolve); });
-    if (myRevision !== revision) return;
+    // Superseded requests still settle. Only the latest revision mounts a page.
+    if (!nextFrame) {
+      nextFrame = new Promise(resolve => requestAnimationFrame(() => {
+        nextFrame = null;
+        resolve();
+      }));
+    }
+    await nextFrame;
+    if (myRevision !== revision) return false;
 
     const outlet = document.getElementById('beastPageOutlet');
     if (!outlet) throw new Error('Missing #beastPageOutlet');
@@ -20,7 +26,7 @@
       const result = await renderer({ page, signal: controller.signal, revision: myRevision, options });
       if (myRevision !== revision || controller.signal.aborted) {
         result?.dispose?.();
-        return;
+        return false;
       }
 
       disposeActive?.();
@@ -35,8 +41,15 @@
         outlet.replaceChildren();
       }
 
+      const root = outlet.firstElementChild;
+      if (root && window.BeastPageWorkloads) {
+        const disposePage = disposeActive;
+        const disposeWorkloads = BeastPageWorkloads.mount(root, page, controller.signal);
+        disposeActive = () => { disposeWorkloads(); disposePage?.(); };
+      }
       outlet.dataset.renderRevision = String(myRevision);
       outlet.dataset.renderPage = page;
+      return true;
     } finally {
       if (myRevision === revision) outlet.removeAttribute('aria-busy');
     }
@@ -45,7 +58,6 @@
   function cancel() {
     revision += 1;
     controller?.abort('cancelled');
-    cancelAnimationFrame(frame);
     disposeActive?.();
     disposeActive = null;
   }
