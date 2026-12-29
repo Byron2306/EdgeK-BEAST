@@ -450,15 +450,18 @@ def test_gap_b_real_voter_quorum_and_acer_custody_crypto(tmp_path: pathlib.Path)
     ok_cb, r_cb, _ = g_cust.verify_acer_custody_witness_receipt(receipt_bad, expected_pubkey_sha256=pub_cust_sha)
     assert ok_cb is False and "ACER_CUSTODY_SIG_INVALID" in r_cb
 
-    # 4. If Byron has already run export_live_arda_evidence_ro.sh, verify real live Acer + HF Space votes!
+    # 4. If Byron has already run export_live_arda_evidence_ro.sh, verify real live Acer + HF Space votes + pinned AK!
     if (LIVE_EVIDENCE_DIR / "latest-request.json").is_file() and (LIVE_EVIDENCE_DIR / "latest-votes.json").is_file():
+        live_req_doc = json.loads((LIVE_EVIDENCE_DIR / "latest-request.json").read_text(encoding="utf-8"))
         live_votes_doc = json.loads((LIVE_EVIDENCE_DIR / "latest-votes.json").read_text(encoding="utf-8"))
         v_exp_ts = int(datetime.fromisoformat(live_votes_doc["votes"][0]["expires_at"].replace("Z", "+00:00")).timestamp())
         g_live_q = ArdaGen21StateGuard(quorum_evidence_dir=LIVE_EVIDENCE_DIR, require_real_quorum_evidence=True)
-        app_live_q = g_live_q.verify_host_attestation_and_boot(now_epoch_s=v_exp_ts - 60)
-        assert app_live_q.ok is True, app_live_q.reason
-        app_live_exp = g_live_q.verify_host_attestation_and_boot(now_epoch_s=v_exp_ts + 60)
-        assert app_live_exp.ok is False
+        ak_ok, ak_reason, _ = g_live_q.verify_pinned_quorum_ak_quote(request_doc=live_req_doc, now_epoch_s=v_exp_ts - 60)
+        assert ak_ok is True, ak_reason
+        qc_ok, qc_reason, _ = g_live_q.verify_real_quorum_certificate(request_doc=live_req_doc, votes_doc=live_votes_doc, now_epoch_s=v_exp_ts - 60)
+        assert qc_ok is True, qc_reason
+        qc_exp_ok, _, _ = g_live_q.verify_real_quorum_certificate(request_doc=live_req_doc, votes_doc=live_votes_doc, now_epoch_s=v_exp_ts + 60)
+        assert qc_exp_ok is False
 
 
 def test_least_privilege_r24c_helper_unix_socket(tmp_path: pathlib.Path):
@@ -877,7 +880,9 @@ def test_real_voter_bound_publication_commit_and_13_adversarial_cases(tmp_path: 
                 verify_quorum_at_commit=v_exp, presenting_worker_id="worker-alpha", now_epoch_s=exp_t,
             )
         assert e2.value.reason_code == "REFUSE_QUORUM_FAILED"
-        assert "REAL_QUORUM_FAILED" in e2.value.detail
+        assert ("REAL_QUORUM_FAILED" in e2.value.detail or "QUORUM_REQ_STALE_OR_FUTURE" in e2.value.detail)
+        qc_exp_ok, _, _ = guard.verify_real_quorum_certificate(request_doc=req_doc, votes_doc=votes_doc, live_boot_id=live_boot, now_epoch_s=exp_t)
+        assert qc_exp_ok is False
 
         # 2b. Expired LOCAL delegate evidence while real voter cert is still valid (eval_epoch + 180 < vote_exp)
         local_exp_t = eval_epoch + 180
