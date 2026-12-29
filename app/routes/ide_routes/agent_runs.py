@@ -602,7 +602,7 @@ def _launch_for_run(
 
 
 def register_agent_runs_routes(router: APIRouter, ctx: IdeRouteContext) -> dict[str, Any] | None:
-    _root = ctx._root
+    _root = ctx.agent_root
     _request_base_url = ctx._request_base_url
 
     def _supports_zero_review() -> bool:

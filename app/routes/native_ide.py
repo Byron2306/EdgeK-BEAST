@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 
+import httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -114,8 +115,40 @@ async def observe_commons(app):
         await asyncio.sleep(120)
 
 
+async def native_trust(mode=None):
+    if os.getenv("BEAST_IDE_WORKSPACE_TRUST") != "1":
+        raise HTTPException(503, "Native workspace trust host unavailable")
+    transport = httpx.AsyncHTTPTransport(uds="/socket/workspace-trust.sock")
+    try:
+        async with httpx.AsyncClient(transport=transport, timeout=2) as client:
+            result = await (client.post(f"http://trust/{mode}") if mode else client.get("http://trust/"))
+            result.raise_for_status()
+            receipt = result.json()
+            if receipt["workspaceRoot"] != str(ROOT) or receipt["mode"] not in {"trusted", "restricted"}:
+                raise ValueError("Invalid workspace trust receipt")
+            return receipt
+    except (httpx.HTTPError, ValueError, KeyError):
+        raise HTTPException(503, "Native workspace trust host unavailable")
+
+
+@router.get("/edgek/ide/workspace-trust")
+async def get_workspace_trust():
+    return await native_trust()
+
+
+@router.post("/edgek/ide/workspace-trust")
+async def set_workspace_trust(request: Request, payload: dict):
+    if request.headers.get("origin") != "http://" + request.headers.get("host", ""):
+        raise HTTPException(403, "Same-origin workstation decision required")
+    if request.headers.get("x-beast-workspace-decision") != "explicit":
+        raise HTTPException(403, "Explicit workspace decision required")
+    if payload.get("workspaceRoot") != str(ROOT) or payload.get("mode") not in ("trusted", "restricted"):
+        raise HTTPException(400, "Select the current native workspace")
+    return await native_trust(payload["mode"])
+
+
 def install_native_ide(app):
-    if Path("/run/beast-nim-relay-token").is_file():
+    if Path("/run/beast-nim-relay-token").is_file() or os.getenv("BEAST_IDE_WORKSPACE_TRUST") == "1":
         from starlette.middleware.trustedhost import TrustedHostMiddleware
         from starlette.responses import PlainTextResponse
 
@@ -129,6 +162,21 @@ def install_native_ide(app):
                     origin = headers.get(b"origin")
                     if origin and origin != b"http://" + headers.get(b"host", b""):
                         return await PlainTextResponse("Workstation origin required", 403)(scope, receive, send)
+                    path = scope["path"].rstrip("/")
+                    guarded = any(path == prefix or path.startswith(prefix + "/") for prefix in (
+                        "/edgek/agent-runs", "/edgek/ide/agent-sessions"))
+                    if guarded and os.getenv("BEAST_IDE_WORKSPACE_TRUST") == "1":
+                        from starlette.datastructures import QueryParams
+                        query = QueryParams(scope["query_string"])
+                        recovery = query.get("auto_recover", "").lower() in {"true", "1", "yes", "on", "t", "y"}
+                        mutation = scope["method"] not in {"GET", "HEAD", "OPTIONS"} and not path.endswith("/cancel")
+                        if mutation or recovery:
+                            try:
+                                receipt = await native_trust()
+                            except HTTPException as error:
+                                return await PlainTextResponse(error.detail, error.status_code)(scope, receive, send)
+                            if receipt["mode"] != "trusted":
+                                return await PlainTextResponse("Trust this workspace before running Agent Coder", 403)(scope, receive, send)
                 return await self.app(scope, receive, send)
 
         app.add_middleware(WorkstationOrigin)

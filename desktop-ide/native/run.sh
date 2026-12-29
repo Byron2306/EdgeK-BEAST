@@ -49,6 +49,9 @@ fi
 name=beast-native-ide-${state##*.}
 nohup node "$here/local-models.cjs" "$state/socket/local-models.sock" </dev/null > "$state/models.log" 2>&1 &
 models_pid=$!
+nohup node "$here/workspace-trust.cjs" "$state/socket/workspace-trust.sock" "$state" </dev/null > "$state/trust.log" 2>&1 &
+trust_pid=$!
+mounts+=(-e BEAST_IDE_WORKSPACE_TRUST=1)
 nohup node "$here/commons-bridge.cjs" "$state/socket" </dev/null > "$state/commons.log" 2>&1 &
 commons_pid=$!
 nim_pid=
@@ -65,12 +68,12 @@ PYMODELS
   nohup node "$here/nvidia-chat.cjs" "$state/socket/nvidia-chat.sock" "$state/nim-token" "$state/chat-models.json" </dev/null > "$state/nim.log" 2>&1 &
   nim_pid=$!
 fi
-trap 'kill ${nim_pid:+"$nim_pid"} "$commons_pid" "$models_pid" 2>/dev/null || true' EXIT
+trap 'kill "$trust_pid" ${nim_pid:+"$nim_pid"} "$commons_pid" "$models_pid" 2>/dev/null || true' EXIT
 for _ in {1..50}; do
-  [[ -S "$state/socket/local-models.sock" && -S "$state/socket/commons-8113.sock" && ( -z "$nim_pid" || -S "$state/socket/nvidia-chat.sock" ) ]] && break
+  [[ -S "$state/socket/workspace-trust.sock" && -S "$state/socket/local-models.sock" && -S "$state/socket/commons-8113.sock" && ( -z "$nim_pid" || -S "$state/socket/nvidia-chat.sock" ) ]] && break
   sleep .1
 done
-[[ -S "$state/socket/local-models.sock" && -S "$state/socket/commons-8113.sock" ]]
+[[ -S "$state/socket/workspace-trust.sock" && -S "$state/socket/local-models.sock" && -S "$state/socket/commons-8113.sock" ]]
 [[ -z "$nim_pid" || -S "$state/socket/nvidia-chat.sock" ]]
 docker run -d --name "$name" --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
   --health-cmd="python -c \"import httpx; httpx.Client(transport=httpx.HTTPTransport(uds='/socket/gateway.sock')).get('http://localhost/edgek/root-info').raise_for_status()\"" \
@@ -94,7 +97,7 @@ sleep 0.2
 kill -0 "$relay"
 echo "$relay" > "$state/relay.pid"
 # Stop both host-side listeners when this particular gateway exits.
-( docker wait "$name" >/dev/null && kill ${nim_pid:+"$nim_pid"} "$commons_pid" "$models_pid" "$relay" 2>/dev/null ) </dev/null >/dev/null 2>&1 &
+( docker wait "$name" >/dev/null && kill "$trust_pid" ${nim_pid:+"$nim_pid"} "$commons_pid" "$models_pid" "$relay" 2>/dev/null ) </dev/null >/dev/null 2>&1 &
 trap - EXIT
 echo "Open http://127.0.0.1:$port/ide/"
 echo "Evidence reader token file: $state/reader"

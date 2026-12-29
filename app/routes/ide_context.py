@@ -23,7 +23,7 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any, List
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from app.cli.api import ActionResult, BeastApiClient
 from app.kernel.compute.action_ir import ACTION_IR_KIND, ActionIR
@@ -70,6 +70,12 @@ class IdeRouteContext:
     def _root(self, value: Any=None) -> Path:
         fallback_root = self.fallback_root
         return Path(value or fallback_root).expanduser().resolve()
+
+    def agent_root(self, value: Any = None) -> Path:
+        root = self._root(value)
+        if os.getenv("BEAST_IDE_WORKSPACE_TRUST") == "1" and root != self.fallback_root:
+            raise HTTPException(403, "Agent Coder requires the selected native workspace")
+        return root
 
     def _action_ir_anchor_hints(self, root: Path | None, allowed_files: list[str]) -> str:
         if root is None or not allowed_files:

@@ -312,7 +312,7 @@
     root.innerHTML = `
       <header class="beast-page-head">
         <div><h2>Editor Cortex</h2><div class="sub">MULTI-TAB MONACO // PERSISTENT BUFFERS // GOVERNED MUTATIONS</div></div>
-        <div class="beast-page-actions"><button class="beast-button secondary" data-workspace-action="choose">Choose Folder</button><button class="beast-button secondary" data-workspace-action="add-folder">Add Folder</button><button class="beast-button" data-workspace-action="refresh">Refresh Index</button></div>
+        <div class="beast-page-actions"><button class="beast-button secondary" data-workspace-action="choose">Choose Folder</button><button class="beast-button secondary" data-workspace-action="add-folder">Add Folder</button><button class="beast-button secondary" data-workspace-action="trust" title="Explicit trust for this workspace only">Trust Workspace</button><button class="beast-button" data-workspace-action="refresh">Refresh Index</button></div>
       </header>
       <section class="beast-workspace-toolbar beast-card wide cortex-toolbar">
         <label class="cortex-model-picker">Model
@@ -1130,6 +1130,11 @@
 
     function patch(state) {
       if (disposed) return;
+      const trustControl = root.querySelector('[data-workspace-action="trust"]');
+      if (trustControl && window.BeastWorkspaceTrust?.authority()?.setWorkspaceTrust && state.workspace.root) {
+        trustControl.disabled = false;
+        trustControl.textContent = BeastWorkspaceTrust.isRestricted() ? 'Trust Workspace' : 'Restrict Workspace';
+      }
       renderCodingPicker(state);
       const workbenchActivePath = gitDiffState.status === 'idle' ? activeWorkbenchDocument() : '';
       if (!state.editor.activePath && workbenchActivePath) {
@@ -1193,6 +1198,65 @@
       if(ai.sourcePlanReady&&nextAiPlanId&&aiPlan?.kind==='beast_ide_agent_action_ir_sourceplan'&&nextAiPlanId!==aiPreviewPlanId){aiPreviewPlanId=nextAiPlanId;queueMicrotask(()=>openAiDiff(aiPlan,state.editor.activePath));}
       if(!ai.sourcePlanReady&&!ai.streaming)aiPreviewPlanId='';
       renderTabs(state); const groupCount=Object.keys(window.BeastEditorGroups?.snapshot?.().groups||{}).length; const groupLabel=root.querySelector('[data-workbench-group-count]'); if(groupLabel)groupLabel.textContent=`${groupCount} PANE${groupCount===1?'':'S'}`; renderExplorer(state); renderAi(state); renderNotebook(state);renderBreadcrumbs(state);renderGitDiff(state);
+    }
+
+    // Operator-visible native workspace trust control. Never infer trust from an open folder.
+    async function refreshWorkspaceTrustButton() {
+      const button = root.querySelector('[data-workspace-action="trust"]');
+      if (!button || disposed) return;
+      const workspaceRoot = BeastStore.get().workspace.root;
+      if (!workspaceRoot || typeof workspaceRoot !== 'string' || !window.BeastWorkspaceTrust?.authority()?.workspaceTrust) {
+        button.disabled = true;
+        button.textContent = 'Trust unavailable';
+        return;
+      }
+      try {
+        const current = await window.BeastWorkspaceTrust.authority().workspaceTrust({ workspaceRoot });
+        if (disposed || BeastStore.get().workspace.root !== workspaceRoot) return;
+        button.disabled = false;
+        button.textContent = current?.mode === 'trusted' ? 'Restrict Workspace' : 'Trust Workspace';
+        button.title = `Workspace: ${workspaceRoot}`;
+        window.BeastWorkspaceTrust?.apply?.(current);
+      } catch (error) {
+        button.disabled = true;
+        button.textContent = 'Trust unavailable';
+        BeastStore.addLedger(`Workspace trust lookup failed: ${String(error.message || error)}`);
+      }
+    }
+    void refreshWorkspaceTrustButton();
+    const handleWorkspaceTrustChanged = () => {
+      if (disposed) return;
+      const button = root.querySelector('[data-workspace-action="trust"]');
+      if (button && window.BeastWorkspaceTrust?.authority()?.setWorkspaceTrust && BeastStore.get().workspace.root) {
+        button.disabled = false;
+        button.textContent = BeastWorkspaceTrust.isRestricted() ? 'Trust Workspace' : 'Restrict Workspace';
+      }
+    };
+    window.addEventListener('beast-workspace-trust-changed', handleWorkspaceTrustChanged);
+
+    async function confirmWorkspaceTrust(prompt) {
+      return workspaceConfirm(root, {title:'Workspace trust', message:prompt, confirmLabel:'Confirm'});
+    }
+
+    let workspaceTrustSubmissionPending = false;
+    async function sendWithWorkspaceTrust(prompt, model) {
+      const trust = window.BeastWorkspaceTrust;
+      if (!trust?.decide) return BeastAICoding.send(prompt, {model});
+      if (workspaceTrustSubmissionPending) return;
+      if (BeastStore.get().workspace.root && trust.isRestricted()) {
+        workspaceTrustSubmissionPending = true;
+        try {
+          const workspaceRoot = BeastStore.get().workspace.root;
+          if (!await trust.decide('trusted', confirmWorkspaceTrust)) return;
+          if (disposed || signal?.aborted) return;
+          if (BeastStore.get().workspace.root !== workspaceRoot) throw new Error('Workspace changed during confirmation.');
+          if (trust.isRestricted()) throw new Error('Confirm trust for the selected workspace.');
+          await refreshWorkspaceTrustButton();
+        } finally {
+          workspaceTrustSubmissionPending = false;
+        }
+      }
+      return BeastAICoding.send(prompt, {model});
     }
 
     const handleAiProposalReady = event => { const plan=event.detail?.plan; if(plan?.operations?.length) queueMicrotask(()=>openAiDiff(plan, BeastStore.get().editor.activePath)); };
@@ -1289,15 +1353,29 @@
       const explorerTab = event.target.closest('[data-explorer-tab]'); if (explorerTab) { BeastEditorCortex.setExplorerTab(explorerTab.dataset.explorerTab); if(explorerTab.dataset.explorerTab==='changes')refreshGit(); return; }
       const searchAction=event.target.closest('[data-workspace-search-action]')?.dataset.workspaceSearchAction;if(searchAction){await runWorkspaceSearch(searchAction==='preview'?'preview':searchAction==='apply'?'apply':'search');return;}
       const action = event.target.closest('[data-workspace-action]')?.dataset.workspaceAction;
+      if (action === 'trust') {
+        try {
+          const workspaceRoot = BeastStore.get().workspace.root;
+          const current = await window.BeastWorkspaceTrust?.authority()?.workspaceTrust?.({workspaceRoot});
+          if (workspaceRoot !== BeastStore.get().workspace.root) throw new Error('Workspace changed during trust lookup.');
+          if (!window.BeastWorkspaceTrust) throw new Error('Workspace trust host unavailable.');
+          if (await window.BeastWorkspaceTrust.decide(current?.mode === 'trusted' ? 'restricted' : 'trusted', confirmWorkspaceTrust)) {
+            await refreshWorkspaceTrustButton();
+          }
+        } catch (error) {
+          BeastStore.patch('workspace', { error: 'Workspace trust: ' + String(error.message || error) });
+        }
+        return;
+      }
       if (action === 'pair-model-refresh' || action === 'pair-model-nim') { await refreshCodingPicker(action === 'pair-model-nim'); return; }
       if (action === 'zoom-in') { await applyZoom(zoomLevel + 1); return; }
       if (action === 'zoom-out') { await applyZoom(zoomLevel - 1); return; }
       if (action === 'zoom-reset') { await applyZoom(0,{reset:true}); return; }
-      if (action === 'choose') { try { await BeastDesktopBridge.chooseWorkspace(); await BeastDesktopBridge.listFiles({ signal }); await BeastEditorCortex.restoreTabs(); } catch (error) { BeastStore.patch('workspace', { error: String(error.message || error) }); } return; }
+      if (action === 'choose') { try { await BeastDesktopBridge.chooseWorkspace(); await BeastDesktopBridge.listFiles({ signal }); await BeastEditorCortex.restoreTabs(); await refreshWorkspaceTrustButton(); } catch (error) { BeastStore.patch('workspace', { error: String(error.message || error) }); } return; }
       if (action === 'add-folder') { try { const result=await BeastDesktopBridge.addWorkspaceFolder(); if(result?.folders)await BeastDesktopBridge.listFiles({ signal }); } catch (error) { BeastStore.patch('workspace', { error: String(error.message || error) }); } return; }
       if (action === 'refresh') { await BeastDesktopBridge.listFiles({ signal }); return; }
       const emptyAction = event.target.closest('[data-empty-action]')?.dataset.emptyAction;
-      if (emptyAction === 'choose') { try { await BeastDesktopBridge.chooseWorkspace(); await BeastDesktopBridge.listFiles({ signal }); await BeastEditorCortex.restoreTabs(); } catch (error) { BeastStore.patch('workspace', { error: String(error.message || error) }); } return; }
+      if (emptyAction === 'choose') { try { await BeastDesktopBridge.chooseWorkspace(); await BeastDesktopBridge.listFiles({ signal }); await BeastEditorCortex.restoreTabs(); await refreshWorkspaceTrustButton(); } catch (error) { BeastStore.patch('workspace', { error: String(error.message || error) }); } return; }
       if (emptyAction === 'agent') { BeastAICoding.setOpen(true); root.querySelector('[data-ai-prompt]')?.focus(); return; }
       const removeFolder=event.target.closest('[data-workspace-folder-remove]')?.dataset.workspaceFolderRemove;if(removeFolder){try{const result=await BeastDesktopBridge.removeWorkspaceFolder(removeFolder);if(!result?.ok)throw new Error(result?.error||'Unable to remove workspace folder.');await BeastDesktopBridge.listFiles({signal});}catch(error){BeastStore.patch('workspace',{error:String(error.message||error)});}return;}
       const intelAction = event.target.closest('[data-intel-action]')?.dataset.intelAction;
@@ -1411,7 +1489,7 @@
       }
       if (event.target.matches('[data-ai-prompt]') && event.key === 'Enter' && !event.shiftKey) {
         event.preventDefault();
-        BeastAICoding.send(event.target.value, { model:root.querySelector('[data-ai-model]')?.value }).catch(error => BeastStore.patch('aiCoding',{streaming:false,status:'error',error:String(error.message || error)}));
+        sendWithWorkspaceTrust(event.target.value, root.querySelector('[data-ai-model]')?.value).catch(error => BeastStore.patch('aiCoding',{streaming:false,status:'error',error:String(error.message || error)}));
       }
     });
     root.addEventListener('click', async event => {
@@ -1464,7 +1542,7 @@
           if(command && window.BeastTerminalToolingDoctorBridge?.setCommand) BeastTerminalToolingDoctorBridge.setCommand(command);
           await BeastRouter.navigate('terminal');
         }
-        if (action === 'send') await BeastAICoding.send(root.querySelector('[data-ai-prompt]').value, { model:root.querySelector('[data-ai-model]')?.value });
+        if (action === 'send') await sendWithWorkspaceTrust(root.querySelector('[data-ai-prompt]').value, root.querySelector('[data-ai-model]')?.value);
         if (action === 'agent-repair-packet') await BeastAICoding.recoverInvalidPacket({ model:root.querySelector('[data-ai-model]')?.value });
         if (action === 'retry') await BeastAICoding.retryLastRequest({ model:root.querySelector('[data-ai-model]')?.value });
         if (action === 'worktree-agent') await BeastAICoding.runInWorktree(root.querySelector('[data-ai-prompt]').value, { model:root.querySelector('[data-ai-model]')?.value });
@@ -1486,7 +1564,7 @@
     });
     if (!BeastStore.get().workspace.indexedAt && BeastStore.get().workspace.root) queueMicrotask(() => BeastDesktopBridge.listFiles({ signal }));
 
-    return { node: root, dispose() { disposed = true;if(aiScrollFrame)cancelAnimationFrame(aiScrollFrame);window.BeastVisualRuntime?.setWorkload?.('idle');resizeCleanup?.();gitDiffMountToken+=1;gitDiffCleanup?.();unsubscribe();window.removeEventListener('resize',handleViewportResize);document.removeEventListener('beast:source-control-root',selectRepository);document.removeEventListener('beast:ai-proposal-ready',handleAiProposalReady); window.BeastEditorWorkbench?.unmount?.(); workbenchMounted = false; BeastEditorCortex.unmount(); } };
+    return { node: root, dispose() { disposed = true;window.removeEventListener('beast-workspace-trust-changed',handleWorkspaceTrustChanged);if(aiScrollFrame)cancelAnimationFrame(aiScrollFrame);window.BeastVisualRuntime?.setWorkload?.('idle');resizeCleanup?.();gitDiffMountToken+=1;gitDiffCleanup?.();unsubscribe();window.removeEventListener('resize',handleViewportResize);document.removeEventListener('beast:source-control-root',selectRepository);document.removeEventListener('beast:ai-proposal-ready',handleAiProposalReady); window.BeastEditorWorkbench?.unmount?.(); workbenchMounted = false; BeastEditorCortex.unmount(); } };
   }
 
   window.BeastWorkspacePage = { renderer };
