@@ -46,6 +46,7 @@
 
   const hostedNemotron = 'nvidia/nemotron-3.5-lightning-30b-a3b';
   let verifiedHostedGateway = '';
+  const verifiedModels = new Map();
   let hostedVerificationPending = false;
   function currentGateway() {
     return String(BeastStore.get().connection?.gatewayUrl || '').replace(/\/$/, '');
@@ -129,9 +130,13 @@
       best_for: Array.isArray(row.best_for) ? row.best_for : [],
       usd_per_mtok_in: row.usd_per_mtok_in,
       usd_per_mtok_out: row.usd_per_mtok_out,
-      gatewayUrl: currentGateway()
+      gatewayUrl: currentGateway(),
+      ...(row.hosted_picker ? {
+        hostedCoding:true, hostedProvider:true, hostedPicker:true, hostedConnected:row.hosted_connected === true,
+        inferenceVerified:row.hosted_connected === true && verifiedModels.get(row.model) === currentGateway()
+      } : {})
     })).filter(row => row.id) : [];
-    if (currentGateway() && currentGateway() === verifiedHostedGateway) {
+    if (!rows.some(row => row.hostedPicker) && currentGateway() && currentGateway() === verifiedHostedGateway) {
       const hosted = rows.find(row => row.model === hostedNemotron || row.id === hostedNemotron || (row.provider === 'nvidia_nim' && String(row.model||'').includes('nemotron-3.5-lightning')));
       if (hosted) {
         hosted.hostedCoding = true;
@@ -204,20 +209,27 @@
     if (!gateway || BeastDesktopBridge.demoMode) throw new Error('A live BEAST gateway is required.');
     if (hostedVerificationPending) throw new Error('Hosted model verification is already running.');
     hostedVerificationPending = true;
-    verifiedHostedGateway = '';
-    BeastStore.patch('models', {registry:BeastStore.get().models.registry.filter(row => !row.hostedProvider)});
+    const selected = findRoute(BeastStore.get().models.selectedId);
+    const model = selected?.hostedPicker ? selected.model : hostedNemotron;
+    verifiedModels.delete(model);
+    if (model === hostedNemotron) verifiedHostedGateway = '';
+    BeastStore.patch('models', {registry:BeastStore.get().models.registry.filter(row =>
+      row.hostedPicker || !row.hostedProvider || (row.model || row.id) !== model).map(row =>
+      row.model === model ? {...row, inferenceVerified:false} : row)});
+
     try {
       const receipt = await BeastDesktopBridge.fetchJson('/edgek/providers/nvidia-nim/verify-picker-model', {
-        ...options, timeoutMs:22000, method:'POST', body:{confirm_live:true}
+        ...options, timeoutMs:22000, method:'POST', body:{confirm_live:true,...(selected?.hostedPicker ? {model} : {})}
       });
       if (currentGateway() !== gateway) throw new Error('Gateway changed during hosted model verification.');
       if (receipt?.ok !== true || receipt.provider !== 'nvidia_nim' ||
-          receipt.model !== hostedNemotron || receipt.status !== 'verified') {
+          receipt.model !== model || receipt.status !== 'verified') {
         throw new Error(`Hosted model verification failed: ${receipt?.status || 'invalid_receipt'}`);
       }
-      verifiedHostedGateway = gateway;
+      verifiedModels.set(model, gateway);
+      if (model === hostedNemotron) verifiedHostedGateway = gateway;
       const result = await refreshModels(options);
-      if (!result.registry.some(row => row.id === hostedNemotron && row.inferenceVerified === true)) {
+      if (!result.registry.some(row => (row.model || row.id) === model && row.inferenceVerified === true)) {
         throw new Error('Hosted model verified but unavailable in this gateway inventory.');
       }
       return result;

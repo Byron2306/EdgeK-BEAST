@@ -315,6 +315,14 @@
         <div class="beast-page-actions"><button class="beast-button secondary" data-workspace-action="choose">Choose Folder</button><button class="beast-button secondary" data-workspace-action="add-folder">Add Folder</button><button class="beast-button" data-workspace-action="refresh">Refresh Index</button></div>
       </header>
       <section class="beast-workspace-toolbar beast-card wide cortex-toolbar">
+        <label class="cortex-model-picker">Model
+          <select data-pair-coding-model aria-label="Workspace and Agent Coder model"></select>
+        </label>
+        <div class="cortex-model-actions" style="grid-area:state;display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:flex-end">
+          <button type="button" class="beast-button secondary" data-workspace-action="pair-model-refresh">Refresh models</button>
+          <button type="button" class="beast-button secondary" data-workspace-action="pair-model-nim" title="Sends one short hosted test prompt for the selected NVIDIA model, or Nemotron Lightning by default">Verify NVIDIA model</button>
+        </div>
+        <span data-pair-coding-status role="status"></span>
         <div class="cortex-root-block">
           <img src="${BeastAssets.icon('workspace')}" alt="">
           <div class="cortex-root"><span class="tiny">ACTIVE WORKSPACE</span><strong data-workspace-root>No workspace selected</strong><div class="cortex-workspace-folders" data-workspace-folders></div></div>
@@ -447,6 +455,90 @@
     const splitHost = root.querySelector('[data-editor-split-host]');
     const splitFallback = root.querySelector('[data-editor-split-fallback]');
     let disposed = false;
+
+    const codingPicker = root.querySelector('[data-pair-coding-model]');
+    const codingStatus = root.querySelector('[data-pair-coding-status]');
+    let codingOptionsKey = '';
+    let modelActionPending = false;
+    function renderCodingPicker(state) {
+      const fill = window.BeastModelAgentBridge?.fillModelSelect;
+      if (typeof fill === 'function') fill(codingPicker, state);
+      else codingOptionsKey = '';
+      const busy = Boolean(modelActionPending || state.models?.loading || state.aiCoding?.streaming);
+      codingPicker.disabled = busy;
+      for (const action of ['pair-model-refresh','pair-model-nim']) {
+        const button = root.querySelector(`[data-workspace-action="${action}"]`);
+        if (button) button.disabled = busy;
+      }
+    }
+
+    codingPicker.addEventListener('change', () => {
+      try {
+        const selected = window.BeastModelAgentBridge?.selectModel?.(codingPicker.value);
+        const auto = selected?.governedAuto || window.BeastModelAgentBridge?.isAutoRoute?.(codingPicker.value);
+        codingStatus.textContent = auto
+          ? 'Auto (BEAST governed): the capability router picks a lane per task family.'
+          : selected?.hostedPicker && !selected.inferenceVerified
+          ? (selected.hostedConnected ? 'Selected. Click Verify NVIDIA model to test this model.' : 'Listed. Hosted NVIDIA requests are disabled on this gateway.')
+          : `Pinned through the governed path: ${selected?.label || codingPicker.value}`;
+      } catch (error) {
+        codingStatus.textContent = String(error.message || error);
+      }
+      renderCodingPicker(BeastStore.get());
+    });
+
+    async function refreshCodingPicker(verifyHosted) {
+      if (modelActionPending || BeastStore.get().aiCoding?.streaming) return;
+      if (verifyHosted) {
+        const selected = BeastModelAgentBridge.findRoute(codingPicker.value);
+        const target = selected?.hostedPicker ? selected : BeastStore.get().models.registry.find(row => row.hostedPicker && row.model === 'nvidia/nemotron-3.5-lightning-30b-a3b');
+        if (target && !target.hostedConnected) {
+          codingStatus.textContent = 'NVIDIA models are listed. Hosted requests are disabled on this gateway.';
+          return;
+        }
+        const confirmedSelection = codingPicker.value;
+        const confirmedBridgeSelection = BeastStore.get().models.selectedId;
+        modelActionPending = true;
+        renderCodingPicker(BeastStore.get());
+        let confirmed = false;
+        try {
+          confirmed = await workspaceConfirm(root, {
+            title:'Verify NVIDIA model',
+            message:'Send one short test prompt to ' + (target?.model || 'NVIDIA Nemotron Lightning') + '? Your NVIDIA account may be billed.',
+            confirmLabel:'Send test prompt'
+          });
+        } finally {
+          modelActionPending = false;
+          if (!disposed) renderCodingPicker(BeastStore.get());
+        }
+        if (!confirmed || disposed || signal?.aborted) return;
+        if (BeastStore.get().aiCoding?.streaming) {
+          codingStatus.textContent = 'Finish the current AI turn before verifying a hosted model.';
+          return;
+        }
+        if (codingPicker.value !== confirmedSelection || BeastStore.get().models.selectedId !== confirmedBridgeSelection) {
+          codingStatus.textContent = 'The selected model changed. Verify the NVIDIA model again.';
+          return;
+        }
+      }
+      modelActionPending = true;
+      renderCodingPicker(BeastStore.get());
+      codingStatus.textContent = verifyHosted ? 'Verifying with a fixed test prompt…' : 'Refreshing model inventory…';
+      try {
+        const result = verifyHosted
+          ? await BeastModelAgentBridge.verifyHostedNemotron({signal})
+          : await BeastModelAgentBridge.refreshModels({signal});
+        codingStatus.textContent = verifyHosted
+          ? 'NVIDIA returned a completion for the tested model.'
+          : `${result.registry.length} governed lane(s) available.${result.error ? ' ' + result.error : ''}`;
+      } catch (error) {
+        codingStatus.textContent = String(error.message || error);
+      } finally {
+        modelActionPending = false;
+        if (!disposed) renderCodingPicker(BeastStore.get());
+      }
+    }
+
     let durableConsoleKey = '';
     let durableConsoleTimer = null;
     let lastExplorerKey = '';
@@ -1038,6 +1130,7 @@
 
     function patch(state) {
       if (disposed) return;
+      renderCodingPicker(state);
       const workbenchActivePath = gitDiffState.status === 'idle' ? activeWorkbenchDocument() : '';
       if (!state.editor.activePath && workbenchActivePath) {
         queueMicrotask(() => {
@@ -1116,6 +1209,7 @@
     window.addEventListener('resize',handleViewportResize);
     const selectRepository=event=>{const id=String(event.detail?.rootId||'');if(!(BeastStore.get().workspace.roots||[]).some(folder=>folder.id===id))return;selectedGitRootId=id;refreshGit();refreshGitDetails();};document.addEventListener('beast:source-control-root',selectRepository);
     window.BeastEditorSafety?.mount?.(root);
+    renderCodingPicker(BeastStore.get());
     queueMicrotask(async () => {
       await BeastEditorCortex.mount({ host: editorHost, fallback, splitHost, splitFallback });
       // Group layout is persisted independently from editor buffers.  Hydrate
@@ -1195,6 +1289,7 @@
       const explorerTab = event.target.closest('[data-explorer-tab]'); if (explorerTab) { BeastEditorCortex.setExplorerTab(explorerTab.dataset.explorerTab); if(explorerTab.dataset.explorerTab==='changes')refreshGit(); return; }
       const searchAction=event.target.closest('[data-workspace-search-action]')?.dataset.workspaceSearchAction;if(searchAction){await runWorkspaceSearch(searchAction==='preview'?'preview':searchAction==='apply'?'apply':'search');return;}
       const action = event.target.closest('[data-workspace-action]')?.dataset.workspaceAction;
+      if (action === 'pair-model-refresh' || action === 'pair-model-nim') { await refreshCodingPicker(action === 'pair-model-nim'); return; }
       if (action === 'zoom-in') { await applyZoom(zoomLevel + 1); return; }
       if (action === 'zoom-out') { await applyZoom(zoomLevel - 1); return; }
       if (action === 'zoom-reset') { await applyZoom(0,{reset:true}); return; }
@@ -1385,7 +1480,10 @@
 
     filter.addEventListener('input', () => { lastExplorerKey = ''; patch(BeastStore.get()); });
     BeastAICoding.restore();
-    if (!BeastStore.get().models.registry.length) queueMicrotask(() => BeastModelAgentBridge.refreshModels({signal}).catch(() => {}));
+    queueMicrotask(() => {
+      if (disposed || signal?.aborted) return;
+      if (!BeastStore.get().models.lastRefreshAt || !BeastStore.get().models.registry.length) void refreshCodingPicker(false);
+    });
     if (!BeastStore.get().workspace.indexedAt && BeastStore.get().workspace.root) queueMicrotask(() => BeastDesktopBridge.listFiles({ signal }));
 
     return { node: root, dispose() { disposed = true;if(aiScrollFrame)cancelAnimationFrame(aiScrollFrame);window.BeastVisualRuntime?.setWorkload?.('idle');resizeCleanup?.();gitDiffMountToken+=1;gitDiffCleanup?.();unsubscribe();window.removeEventListener('resize',handleViewportResize);document.removeEventListener('beast:source-control-root',selectRepository);document.removeEventListener('beast:ai-proposal-ready',handleAiProposalReady); window.BeastEditorWorkbench?.unmount?.(); workbenchMounted = false; BeastEditorCortex.unmount(); } };

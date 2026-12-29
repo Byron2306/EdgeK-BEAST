@@ -43,6 +43,7 @@ from app.kernel.operations_console.context_console import ContextManifestConsole
 from app.kernel.agents.ollama_planner_provider import OllamaPlannerProvider
 from app.kernel.agents.nim_planner_provider import NIMPlannerProvider
 from app.kernel.compute.crystal_reuse_gateway import CrystalReuseGateway
+from app.kernel.compute import workstation_nim
 from app.kernel.compute.nim_picker import HOSTED_NEMOTRON_BASE_URL, HOSTED_NEMOTRON_MODEL, canonical_nim_model
 from app.kernel.local.ollama_kv_manager import OllamaKVManager
 from app.kernel.agents.planner_provider import CallbackPlannerProvider, CapabilityScoredPlannerProvider, FallbackPlannerProvider, HeuristicPlannerProvider, ScriptedPlannerProvider
@@ -400,6 +401,11 @@ async def _execute_planner_run(
             )
         else:
             provider = local_route
+    elif run.get("provider") == "nvidia_nim" and (bridge := workstation_nim.connection(run.get("model"))):
+        provider = NIMPlannerProvider(
+            model=run["model"], runtime_governor=runtime_governor, **bridge,
+            on_token=lambda text: engine.emit(run_id, "agent.model.delta", {"text": str(text)}),
+        )
     elif (
         run.get("provider") == "nvidia_nim"
         and run.get("model") == HOSTED_NEMOTRON_MODEL
@@ -542,11 +548,14 @@ def _launch_for_run(
         provider_name = str(run.get("provider") or "").strip().lower()
         model = str(run.get("model") or "").strip()
         if provider_name in {"nvidia_nim", "nim", "local_nim"} or _is_nim_model(run):
+            bridge = workstation_nim.connection(model) if provider_name == "nvidia_nim" else {}
             provider = NIMPlannerProvider(
                 model=canonical_nim_model(model),
-                base_url=str(request_payload.get("nim_base_url")
-                             or os.environ.get("NVIDIA_NIM_BASE_URL") or ""),
-                api_key=str(os.environ.get("NVIDIA_API_KEY") or ""),
+                **(bridge or {
+                    "base_url": str(request_payload.get("nim_base_url") or os.environ.get("NVIDIA_NIM_BASE_URL") or ""),
+                    "api_key": str(os.environ.get("NVIDIA_API_KEY") or ""),
+                }),
+                runtime_governor=runtime_governor if bridge else None,
                 timeout_seconds=float(os.environ.get("BEAST_DIRECT_CODER_TIMEOUT", "90")),
                 max_retries=0,
                 stream=os.environ.get("BEAST_DIRECT_CODER_STREAM", "1").lower() in {"1", "true", "yes"},

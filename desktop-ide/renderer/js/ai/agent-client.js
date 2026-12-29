@@ -227,7 +227,12 @@
       : (inventory.find(row => row.id === requested && codingModelAvailable(row, app))
          || inventory.find(row => row.model === requested && codingModelAvailable(row, app))
          || (window.BeastModelAgentBridge?.findRoute?.(requested, app)));
-    if (!selected || (!autoRequested && !codingModelAvailable(selected, app) && !selected.governedAuto)) {
+    if (selected?.hostedPicker && !explicitSelection && !selected.inferenceVerified) {
+      throw new Error(selected.hostedConnected
+        ? 'Use Verify NVIDIA model in the Workspace before sending a hosted request.'
+        : 'Hosted NVIDIA requests are disabled on this gateway.');
+    }
+    if (!selected || (!autoRequested && !(explicitSelection && selected.hostedPicker) && !codingModelAvailable(selected, app) && !selected.governedAuto)) {
       throw new Error(`REFUSE: model '${requested || '(none)'}' is not in the available model inventory. Refresh Models and explicitly select a model, or use Auto (BEAST governed).`);
     }
     let auto = Boolean(selected.governedAuto || selected.id === 'auto' || selected.provider === 'beast');
@@ -303,7 +308,7 @@
     const app = BeastStore.get();
     const rows = Array.isArray(app.models?.registry) ? app.models.registry : [];
     const hinted = String(modelHint || '').trim();
-    const usable = row => row && row.status !== 'error' && row.status !== 'missing' && (row.id || row.model || row.default_model) && !/^(?:ollama|local_ollama)$/i.test(String(row.provider || row.provider_id || ''));
+    const usable = row => row && !row.hostedPicker && row.status !== 'error' && row.status !== 'missing' && (row.id || row.model || row.default_model) && !/^(?:ollama|local_ollama)$/i.test(String(row.provider || row.provider_id || ''));
     const modelMatches = row => hinted && (row.id === hinted || row.model === hinted || row.default_model === hinted || (Array.isArray(row.models) && row.models.includes(hinted)));
     const selected = rows.find(row => usable(row) && modelMatches(row))
       || rows.find(row => usable(row) && /^(?:nvidia_nim|nim|local_nim)$/i.test(String(row.provider || row.provider_id || row.id || '')))
@@ -331,6 +336,10 @@
     }
     if (auto) return syncModel('auto');
     if (!inventory.some(present)) {
+      const listed = inventory.find(row => row.hostedPicker && (row.id === explicit || row.model === explicit));
+      if (listed) throw new Error(listed.hostedConnected
+        ? 'Use Verify NVIDIA model in the Workspace before sending a hosted request.'
+        : 'Hosted NVIDIA requests are disabled on this gateway.');
       throw new Error(`REFUSE: requested model '${explicit}' is unavailable; no provider fallback is authorized.`);
     }
     return syncModel(explicit);
@@ -669,7 +678,7 @@
     const runPrompt = `${instructionFor(mode, clean, files, selection, localCoder)}${retryDirective}`;
     const selectedCodingTarget = codingRunTarget();
     if (route.hostedCoding && selectedCodingTarget.kind !== 'local') {
-      throw new Error('Hosted Nemotron coding currently requires a local workspace target.');
+      throw new Error('Hosted NVIDIA coding currently requires a local workspace target.');
     }
     const agentProfile = agentTurnProfile(clean, mode, analysisRun, files);
     patch({ mode });

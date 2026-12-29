@@ -1,5 +1,8 @@
 --- a/app/main.py
 +++ b/app/main.py
+@@ -1569 +1569 @@
+-        return await verify_hosted_nemotron(client, os.environ.get("NVIDIA_API_KEY", "").strip())
++        return await verify_hosted_nemotron(client, os.environ.get("NVIDIA_API_KEY", "").strip(), model=payload.get("model", "nvidia/nemotron-3.5-lightning-30b-a3b"))
 @@ -2943,144 +2943,4 @@
 -def _latest_json_receipt(directory: Path, pattern: str) -> tuple[Dict[str, Any], Path | None]:
 -    """Read the newest local evidence receipt without following external paths."""

@@ -2,6 +2,7 @@
 
 from app.kernel.compute import governed_egress as _egress  # closure-2026-11-16: governed egress shim
 import httpx
+from app.kernel.compute import workstation_nim
 
 HOSTED_NEMOTRON_MODEL = "nvidia/nemotron-3.5-lightning-30b-a3b"
 HOSTED_NEMOTRON_BASE_URL = "https://integrate.api.nvidia.com/v1"
@@ -18,26 +19,35 @@ def canonical_nim_model(model: str) -> str:
     return _HOSTED_MODEL_LABELS.get(" ".join(value.casefold().split()), value)
 
 
-async def verify_hosted_nemotron(client: httpx.AsyncClient, api_key: str) -> dict:
+async def verify_hosted_nemotron(client: httpx.AsyncClient, api_key: str, model: str = HOSTED_NEMOTRON_MODEL) -> dict:
     def receipt(status: str) -> dict:
         return {
             "ok": status == "verified",
             "provider": "nvidia_nim",
-            "model": HOSTED_NEMOTRON_MODEL,
+            "model": model,
             "status": status,
         }
 
+    if not isinstance(model, str):
+        return receipt("model_unavailable")
+    bridge = workstation_nim.connection(model)
+    if model != HOSTED_NEMOTRON_MODEL and not bridge:
+        return receipt("model_unavailable")
+    if not bridge and workstation_nim.LISTING.is_file() and not api_key:
+        return receipt("hosted_requests_disabled" if not workstation_nim.connected() else "model_unavailable")
+    api_key = bridge.get("api_key", api_key)
+    base = bridge.get("base_url", HOSTED_NEMOTRON_BASE_URL)
     if not api_key:
         return receipt("missing_credential")
 
     try:
         response = await _egress.apost(client, "nim_picker", 
-            f"{HOSTED_NEMOTRON_BASE_URL}/chat/completions",
+            f"{base}/chat/completions",
             headers={"Authorization": f"Bearer {api_key}"},
             json={
-                "model": HOSTED_NEMOTRON_MODEL,
+                "model": model,
                 "messages": [{"role": "user", "content": "Return only BEAST_NIM_PICKER_OK."}],
-                "chat_template_kwargs": {"enable_thinking": False},
+                **({"chat_template_kwargs": {"enable_thinking": False}} if model.startswith("nvidia/nemotron-3.5-") else {}),
                 "temperature": 0,
                 "max_tokens": 64,
                 "stream": False,
@@ -62,7 +72,7 @@ async def verify_hosted_nemotron(client: httpx.AsyncClient, api_key: str) -> dic
         result = response.json()
         if not isinstance(result, dict):
             return receipt("invalid_response")
-        if result.get("model") != HOSTED_NEMOTRON_MODEL:
+        if result.get("model") != model:
             return receipt("model_mismatch")
         content = result["choices"][0]["message"]["content"]
         if not isinstance(content, str) or not content.strip():

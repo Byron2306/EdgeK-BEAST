@@ -8,7 +8,7 @@ const model = 'nvidia/nemotron-3.5-lightning-30b-a3b';
 const local = 'granite3.3:2b';
 const bridgeDir = path.join(__dirname, '../renderer/js');
 
-function setup({ verified = true, credential = true, configuredNim = false } = {}) {
+function setup({ verified = true, credential = true, configuredNim = false, inventory = null } = {}) {
   const state = {
     connection:{gatewayUrl:'http://127.0.0.1:18101'}, workspace:{root:'/fixture',files:[{path:'dummy.py'},{path:'test_dummy.py'}]},
     editor:{activePath:'dummy.py'},
@@ -33,10 +33,11 @@ function setup({ verified = true, credential = true, configuredNim = false } = {
       demoMode:false,
       async fetchJson(url, opts) {
         calls.push({url,opts});
+        if (url.endsWith('/model-inventory') && inventory) return {registry:inventory};
         if (url.includes('inference-stats')) throw Error('404');
         if (url.endsWith('/registry') && configuredNim) return {providers:[{provider_id:'nvidia_nim',default_model:'nvidia/test-coder',enabled:true,backend:'openai_compatible'}]};
         if (url.endsWith('/state')) return { providers:{ nvidia_nim:{enabled:true,default_model:model} },credentials:{nvidia_nim:credential} };
-        if (url.endsWith('/verify-picker-model')) return { ok:verified, provider:'nvidia_nim', model:verified ? model : 'other', status:verified?'verified':'model_mismatch' };
+        if (url.endsWith('/verify-picker-model')) return { ok:verified, provider:'nvidia_nim', model:verified ? (opts.body.model || model) : 'other', status:verified?'verified':'model_mismatch' };
         return {};
       }
     }
@@ -44,7 +45,7 @@ function setup({ verified = true, credential = true, configuredNim = false } = {
   for (const file of ['beast-model-agent-bridge.js', 'ai/agent-client.js'])
     vm.runInContext(fs.readFileSync(path.join(bridgeDir,file),'utf8'),ctx,{filename:file});
   const client = window.BeastAICodingModules.createAgentClient({
-    root:() => state.workspace.root, gatewayUrl:() => state.connection.gatewayUrl,
+    now:Date.now, root:() => state.workspace.root, gatewayUrl:() => state.connection.gatewayUrl,
     openRunStream:async () => ({addEventListener(){}}), streamState:{},
     constants:{RELIABLE_PLANNER_PROFILE:{maxFiles:4,editTokens:4096,contextChars:8000}},
     api:{
@@ -123,7 +124,7 @@ test('verified hosted picker selection starts an NVIDIA agent coding run', async
   await bridge.verifyHostedNemotron();
   client.syncModel(model,{explicitSelection:true});
   state.aiCoding.mode='agent';
-  assert.equal((await client.send('Change dummy.py safely')).run_id,'test-run');
+  assert.equal((await client.send('/agent Change dummy.py safely')).run_id,'test-run');
   const run = requests.find(r => r.url.endsWith('/agent-runs')).options.body;
   assert.equal(run.provider,'nvidia_nim');
   assert.equal(run.model,model);
@@ -138,7 +139,7 @@ test('hosted review creates an exact NVIDIA read-only run without the IDE-wide i
   client.syncModel(model,{explicitSelection:true});
   state.aiCoding.mode='review';
   state.editor={activePath:'dummy.py'};
-  assert.equal((await client.send('Review dummy.py')).run_id,'test-run');
+  assert.equal((await client.send('/review Review dummy.py')).run_id,'test-run');
   const session = requests.find(r => r.url.endsWith('/agent-sessions/create')).options.body;
   const run = requests.find(r => r.url.endsWith('/agent-runs')).options.body;
   assert.equal(session.provider,'nvidia_nim');
@@ -159,4 +160,23 @@ test('an inspection selection cannot silently authorize hosted inference', async
   bridge.selectModel(model);
   assert.throws(() => client.syncModel(), /explicitly select the hosted provider/);
   assert.equal(state.aiCoding.provider,'');
+});
+
+test('a second listed workstation model can be pinned before verification and drives exactly its own run after verification', async () => {
+  const second = 'google/gemma-3-4b-it';
+  const inventory = [model, second].map(name => ({
+    id:'nvidia_nim::' + name, model:name, provider:'nvidia_nim', hosted_picker:true, hosted_connected:true,
+    configured:true, reachable:true, selectable:true
+  }));
+  const {state,bridge,client,calls} = setup({inventory});
+  await bridge.refreshModels();
+  assert.ok(state.models.registry.find(row => row.model === second));
+  assert.equal(calls.some(c => c.url.endsWith('/verify-picker-model')),false);
+  bridge.selectModel(inventory[1].id);
+  client.syncModel(inventory[1].id,{explicitSelection:true});
+  await assert.rejects(client.resolveCodingRoute(),/Verify NVIDIA model/);
+  await bridge.verifyHostedNemotron();
+  assert.equal((await client.resolveCodingRoute()).model,second);
+  assert.equal(state.models.registry.find(row => row.model === model).inferenceVerified,false);
+  assert.equal(calls.find(c => c.url.endsWith('/verify-picker-model')).opts.body.model,second);
 });

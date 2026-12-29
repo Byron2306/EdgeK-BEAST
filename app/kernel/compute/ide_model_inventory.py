@@ -351,6 +351,17 @@ def build_inventory(*, env: Mapping[str, str] | None = None, probe_live: bool = 
             registry.append(row)
             seen.add(row["id"])
 
+    from app.kernel.compute import workstation_nim
+    for model in workstation_nim.listed():
+        candidate = Candidate(provider="nvidia_nim", model=model, kind="nim", base_url=workstation_nim.BASE)
+        row = _candidate_row(candidate, live=None, role="Hosted NVIDIA chat", ranks={},
+                             status="Listed · verify to use", extra={
+                                 "hosted_picker": True, "hosted_connected": workstation_nim.connected(),
+                                 "label": model + " · NVIDIA hosted", "size": "remote"})
+        if row["id"] not in seen:
+            registry.append(row)
+            seen.add(row["id"])
+
     providers_present = sorted({
         row["provider"] for row in registry if row["provider"] and row["provider"] != AUTO_PROVIDER
     })
@@ -438,6 +449,12 @@ def resolve_route(payload: Mapping[str, Any] | None = None, *, env: Mapping[str,
                                base_url=str(tgi_info.get("base_url") or TGI_DEFAULT_BASE).rstrip("/") + "/v1",
                                placement="gpu_full"))
 
+    if not auto and selected and selected.get("hosted_picker"):
+        if not selected["hosted_connected"]:
+            return {"ok": False, "error": "Hosted NVIDIA requests are disabled on this gateway"}, None
+        from app.kernel.compute import workstation_nim
+        cands.append(Candidate(provider="nvidia_nim", model=selected["model"], kind="nim",
+                               base_url=workstation_nim.BASE))
     if not auto and selected:
         pinned = [c for c in cands if c.provider == selected["provider"] and (
             c.model == selected["model"] or c.model == "tgi" and selected["provider"] == "tgi"
