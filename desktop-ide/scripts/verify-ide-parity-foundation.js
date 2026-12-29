@@ -80,7 +80,7 @@ check('AI cockpit exposes route pressure, target execution, and verifier strateg
 check('Compatibility center exposes paused-thread debug detail and extension lifecycle activity',['data-runtime-debug-threads','selected stop thread','hitBreakpointIds','supportsLoadedSources'].every(name=>workspacePage.includes(name)||read('renderer/js/pages/beast-compatibility-page.js').includes(name)||runtime.includes(name))&&['extension-activate-startup','extension-activate-view','data-runtime-extension-activity','actionSummary','lastActivationBatch','lastExecution'].every(name=>read('renderer/js/pages/beast-compatibility-page.js').includes(name)||runtime.includes(name)));
 check('AI streaming context never silently drops explicit attachments',['MAX_CONTEXT_FILES','normalizeContextFiles','not locked by backend','Context mismatch or read failure',"mode === 'ask' ? 6000 : 16000",'If multiple files are attached'].every(name=>aiCoding.includes(name)));
 check('AI pair programmer parity acceptance is complete',['beast:ai-proposal-ready','Inspect diff','Review & approve','READ-ONLY AI HUNK PREVIEW','sourceplan_apply_button','old_text','new_text'].every(name=>aiCoding.includes(name)||workspacePage.includes(name)||read('renderer/js/beast-editor-cortex.js').includes(name)||read('renderer/js/beast-desktop-bridge.js').includes(name))&&['apply_patch_plan','approval_required'].every(name=>fs.readFileSync(path.join(repo,'app','cli','api.py'),'utf8').includes(name)));
-check('Local Ollama coding fallback is selectable when registry is unavailable',['qwen2.5:3b','qwen2.5:0.5b','provider:\'ollama\'','Local Ollama · probe on use','runtime:\'Ollama\''].every(name=>read('renderer/js/beast-model-agent-bridge.js').includes(name))&&fs.readFileSync(path.join(repo,'app','kernel','registry','provider_registry.py'),'utf8').includes('"default_model": "qwen2.5-coder:1.5b"'));
+check('Local Ollama coding fallback is selectable when registry is unavailable',['qwen2.5:3b','qwen2.5:0.5b','provider:\'ollama\'','Local Ollama · probe on use','runtime:\'Ollama\''].every(name=>read('renderer/js/beast-model-agent-bridge.js').includes(name))&&fs.readFileSync(path.join(repo,'app','kernel','registry','provider_registry.py'),'utf8').includes('"default_model": "qwen3:4b"'));
 check('Pair Programmer keeps the local Qwen coder route responsive',['RELIABLE_LOCAL_CODER','RELIABLE_LOCAL_PROFILE','beast.pair-programmer.local-model-migrated','maxFiles:3','contextChars:2400','editTokens:1024','compactLocal'].every(name=>aiCoding.includes(name))&&['is_compact_local_coder','pair_programmer_limits','context_file_limit','run_max_tokens','1024','2400','compact_local_coder'].every(name=>ideRoutes.includes(name)));
 check('Pair Programmer mode selection is authoritative for Ask, Edit, and Agent',['resolvedModeForPrompt',"['ask','edit','agent'].includes(mode) ? mode : 'agent'",'bounded local sourceplan repair'].every(name=>aiCoding.includes(name)||ideRoutes.includes(name))&&['data-ai-suggestion-mode="ask"','data-ai-suggestion-mode="edit"','data-ai-suggestion-mode="agent"'].every(name=>workspacePage.includes(name)));
 check('missing LSP and DAP tools expose allowlisted verified installers',['MANAGED_TOOL_ROOT','runInstaller','async install(options','elevated-system','managed-user'].every(name=>compatibilityHost.includes(name))&&['installIdeCapability','installCapability'].every(name=>preload.includes(name)||compatibility.includes(name))&&read('renderer/js/pages/beast-compatibility-page.js').includes('data-compat-install-kind'));
@@ -323,12 +323,22 @@ function extensionSandboxLifecycle() {
       '',
     ].join('\n');
     const payload=Buffer.from(`${requests.map(item=>JSON.stringify(item)).join('\n')}\n`,'utf8').toString('base64');
-    const result=spawnSync('python3',['-c',shim,script,root,payload],{cwd:root,encoding:'utf8',timeout:10000,maxBuffer:512000});
+    const result=spawnSync(pythonExecutable(),['-c',shim,script,root,payload],{cwd:root,encoding:'utf8',timeout:10000,maxBuffer:512000});
     const rows=String(result.stdout||'').split(/\r?\n/).filter(Boolean).map(line=>{try{return JSON.parse(line);}catch(_){return null;}}).filter(Boolean);
     const discovery=rows.find(row=>row.id===1);const execution=rows.find(row=>row.id===2);
     const ok=discovery?.ok&&discovery.extensions?.some(item=>item.id==='beast.companion')&&execution?.ok&&execution.actions?.some(action=>action.kind==='navigate'&&action.payload?.route==='mission');
     return {ok,error:ok?'':String(result.stderr||'Extension sandbox lifecycle assertion failed')};
   } catch(error) { return {ok:false,error:String(error.message||error)}; }
+}
+
+// Windows ships 'python' (and the py launcher), not always 'python3'.
+function pythonExecutable() {
+  if (process.env.BEAST_PYTHON) return process.env.BEAST_PYTHON;
+  for (const candidate of ['python3', 'python']) {
+    const probe = spawnSync(candidate, ['-c', 'import sys; sys.exit(0 if sys.version_info[0] === 3 else 1)'], { encoding: 'utf8', timeout: 10000 });
+    if (probe.status === 0) return candidate;
+  }
+  return 'python3';
 }
 
 function statusOf(result={}) {
