@@ -11,6 +11,8 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      BEAST_PYTHON: python
     defaults:
       run:
         working-directory: desktop-ide
@@ -22,6 +24,13 @@ jobs:
           cache: npm
           cache-dependency-path: desktop-ide/package-lock.json
       - run: npm ci
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install Python runtime deps for the execution-target contract
+        # verify-execution-target-parity.js drives the Python worktree/effect runtime (structlog, PyYAML, ...).
+        shell: bash
+        run: python -m pip install -r ../requirements.txt
       - name: Static and renderer gate
         shell: bash
         run: node scripts/beast-phase6-platform-gate.js --desktop . --target local --json phase6_7_${{ runner.os }}_local.json

@@ -57,7 +57,8 @@ def pair_programmer_limits(
         compact_local=compact,
     )["max_tokens"])
     if compact:
-        return output, min(max(1200, int(requested_context_chars)), 2400), 3
+        # Compact local coders stay bounded to 1024 output tokens.
+        return min(output, 1024), min(max(1200, int(requested_context_chars)), 2400), 3
     # Large-window coding models can attach more source per file.
     context_chars = min(max(1600, int(requested_context_chars)), 50000)
     file_limit = 5

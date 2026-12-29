@@ -129,7 +129,7 @@ async function aiProposalLifecycle() {
   const storage=new Map();let currentSource=null;const createBodies=[];
   const state={
     workspace:{root:repo,files:[{path:'app/context/economizer.py'}]},connection:{status:'offline',gatewayUrl:'http://127.0.0.1:8101'},
-    editor:{activePath:'app/context/economizer.py'},models:{provider:'local',selectedId:'test-model',active:'test-model',registry:[{id:'test-model',provider:'local',status:'ready'}]},
+    editor:{activePath:'app/context/economizer.py'},models:{provider:'local',selectedId:'test-model',active:'test-model',registry:[{id:'test-model',provider:'local',status:'ready',installed:true}]},
     aiCoding:{open:true,expanded:false,mode:'agent',prompt:'',sessionId:'',streaming:false,status:'idle',error:'',messages:[],trace:[],contextFiles:[],contextSuggestions:[],selection:null,provider:'local',model:'test-model',crystal:{action:'',source:'',confidence:0,reused:false,avoidedTokens:0,decisionId:'',recorded:false},compute:{},sourcePlanReady:false,sourcePlanId:''},
     sourcePlan:{status:'idle',plan:null,selectedOperationIds:[]}
   };
@@ -156,7 +156,7 @@ async function aiProposalLifecycle() {
   vm.runInContext(aiIntent,context);
   for (const source of aiModuleSources) vm.runInContext(source,context);
   vm.runInContext(aiCodingEntry,context);
-  await context.window.BeastAICoding.send('Improve the context economizer.');
+  await context.window.BeastAICoding.send('/agent Improve the context economizer.');
   const actionIntent={kind:'beast.action_intent.v1',objective:'Improve the context economizer',actions:[{type:'replace_exact',target:{path:'app/context/economizer.py'},old:'return 1',new:'return 2',intent:'Improve trimming strategy'}]};
   currentSource.onopen?.();
   currentSource.emit('agent_run_started',{session_id:'ai-verifier-session'});

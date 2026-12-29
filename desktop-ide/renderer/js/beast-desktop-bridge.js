@@ -12,6 +12,32 @@
 
   function desktop() { return window.beastDesktop || null; }
   function workspaceRoot() { return BeastStore.get().workspace.root || ''; }
+
+  // Multi-root workspaces, remote editor refs and target-aware saves (restored parity contracts).
+  const remotePrefix='beast-remote://';
+  function remoteRef(host,path) { return `${remotePrefix}${encodeURIComponent(String(host || ''))}/${encodeURIComponent(String(path || ''))}`; }
+  function parseRemoteRef(value) { const text=String(value || '');if(!text.startsWith(remotePrefix))return null;const body=text.slice(remotePrefix.length);const cut=body.indexOf('/');if(cut<1)return null;try{return {host:decodeURIComponent(body.slice(0,cut)),path:decodeURIComponent(body.slice(cut+1))};}catch(_){return null;} }
+  function setWorkspaceFolders(folders) { const rows=(Array.isArray(folders)?folders:[]).filter(item=>item&&item.path).slice(0,12).map(item=>({id:String(item.id||''),name:String(item.name||item.id||''),path:String(item.path),primary:Boolean(item.primary)}));try { localStorage.setItem('beast.v2.workspace.folders',JSON.stringify(rows)); } catch (_) {} BeastStore.patch('workspace',{roots:rows});return rows; }
+  async function executionTargetSessions() { const api=desktop(); if(!api?.executionTargetSessions) return {ok:true,sessions:[],active:BeastStore.get().workspace.executionTarget || {kind:'local'}}; return await api.executionTargetSessions(); }
+  async function refreshWorkspaceFolders(){const api=desktop();if(!api?.workspaceFolders)return {root:workspaceRoot(),folders:BeastStore.get().workspace.roots||[]};const result=await api.workspaceFolders();if(result?.root)setRoot(result.root,{folders:result.folders||[]});return result||{root:workspaceRoot(),folders:BeastStore.get().workspace.roots||[]};}
+  async function addWorkspaceFolder(){const api=desktop();if(!api?.addWorkspaceFolder)throw new Error('Adding workspace folders is available only in the BEAST desktop shell.');const result=await api.addWorkspaceFolder();if(result?.root)setRoot(result.root,{folders:result.folders||[]});return result;}
+  async function removeWorkspaceFolder(id){const api=desktop();if(!api?.removeWorkspaceFolder)throw new Error('Removing workspace folders is available only in the BEAST desktop shell.');const result=await api.removeWorkspaceFolder(id);if(result?.ok&&result.root)setRoot(result.root,{folders:result.folders||[]});return result;}
+  async function sha256(value) { if(!globalThis.crypto?.subtle)return '';const bytes=new TextEncoder().encode(String(value||''));const digest=await globalThis.crypto.subtle.digest('SHA-256',bytes);return [...new Uint8Array(digest)].map(byte=>byte.toString(16).padStart(2,'0')).join(''); }
+  async function saveRemoteFile(reference, content, originalContent) {
+    const remote=parseRemoteRef(reference);if(!remote)throw new Error('Active editor tab is not a remote file.');
+    const api=desktop();if(!api?.writeRemoteFile)throw new Error('Remote file saves are available only in the BEAST desktop shell.');
+    const expectedDigest=originalContent===undefined?'':await sha256(originalContent);const result=await api.writeRemoteFile({host:remote.host,path:remote.path,content:String(content || ''),expectedDigest});if(!result?.ok){const error=new Error(result?.error || 'Remote file save failed.');error.conflict=Boolean(result?.conflict);throw error;}return result;
+  }
+  function workspaceFolderForPath(reference){const value=String(reference||'');const match=value.match(/^@([^/]+)\/(.+)$/);const folders=BeastStore.get().workspace.roots||[];if(!match)return {root:workspaceRoot(),path:value,folder:folders.find(item=>item.primary)||folders[0]||null};const folder=folders.find(item=>item.id===match[1]);return {root:folder?.path||workspaceRoot(),path:match[2],folder:folder||null};}
+  async function saveTargetFile(reference, content, originalContent) {
+    const target=BeastStore.get().workspace.executionTarget || {kind:'local'}; const folder=workspaceFolderForPath(reference); const api=desktop();
+    if (target.kind==='local') throw new Error('Local files remain SourcePlan-governed.');
+    if (!api?.writeTargetFile) throw new Error('Target-aware file saves are available only in the BEAST desktop shell.');
+    const expectedDigest=originalContent===undefined?'':`sha256:${await sha256(originalContent)}`;
+    const result=await api.writeTargetFile({rootId:folder.folder?.id || '',path:folder.path,content:String(content ?? ''),expectedDigest,target});
+    if (!result?.ok) { const error=new Error(result?.error || 'Target file save failed.'); error.conflict=Boolean(result?.conflict); throw error; }
+    return result;
+  }
   function gatewayUrl() { return BeastStore.get().connection.gatewayUrl || window.gatewayUrl || DEFAULT_GATEWAY; }
   function executionTarget() {
     return BeastStore.get().workspace.executionTarget
@@ -105,7 +131,7 @@
     }
   }
 
-  function setRoot(root) {
+  function setRoot(root, options = {}) {
     // Normalize the native chooser result before it reaches stored workspace state.
     const candidate = typeof root === 'string' ? root
       : root && typeof root === 'object'
@@ -121,6 +147,10 @@
       next.sourcePlan = { ...next.sourcePlan, status: 'idle', message: 'No editor draft yet.', plan: null, lifecycle: null, selectedOperationIds: [], previewText: '', originalText: '', proposedText: '', activeOperationId: '', stale: false, error: '', lastApply: null };
     });
     window.workspaceRoot = value;
+    if (Array.isArray(options.folders)) setWorkspaceFolders(options.folders);
+    else if (!Array.isArray(BeastStore.get().workspace.roots) || !BeastStore.get().workspace.roots.length) {
+      setWorkspaceFolders([{ id:'active-workspace', name:value.replace(/[\/]+$/, '').split(/[\/]/).pop() || 'workspace', path:value, primary:true }]);
+    }
     return value;
   }
 
@@ -160,7 +190,13 @@
       else {
         const api = desktop();
         let payload;
-        if (api?.listFiles) payload = await api.listFiles(root, options.limit || 2000);
+        const target=BeastStore.get().workspace.executionTarget || {kind:'local'};
+        // Local worktrees must be listed by their absolute active root. Using the
+        // previous workspace-folder ID here makes a freshly created worktree look
+        // empty even though Git checked out every tracked file correctly.
+        if (target.kind === 'local' && api?.listFiles) payload = await api.listFiles(root, options.limit || 2000);
+        else if (api?.listTargetFiles) payload = await api.listTargetFiles({rootId:workspaceFolderForPath('').folder?.id || '',rootPath:root,limit:options.limit || 2000,target});
+        else if (api?.listFiles) payload = await api.listFiles(root, options.limit || 2000);
         else payload = await fetchJson(`/edgek/workspace/files?${new URLSearchParams({ root_path: root, limit: String(options.limit || 1000) })}`, options);
         files = normalizeFiles(payload);
       }
@@ -175,15 +211,20 @@
 
   async function loadFile(path, options = {}) {
     const root = workspaceRoot();
-    if (!root || !path) return null;
+    const remote=parseRemoteRef(path);
+    if ((!root && !remote) || !path) return null;
     if (demoMode) return { path, text: DEMO_FILES[path] ?? '', payload: { content: DEMO_FILES[path] ?? '', demo: true } };
     const api = desktop();
     let payload;
-    if (api?.readFile) payload = await api.readFile(root, path, options.maxChars || 1000000);
+    if (remote) {
+      if (!api?.readRemoteFile) throw new Error('Remote file access is available only in the BEAST desktop shell.');
+      payload=await api.readRemoteFile({host:remote.host,path:remote.path});
+    } else if (api?.readTargetFile && ((BeastStore.get().workspace.executionTarget || {kind:'local'}).kind !== 'local' || /^@[^/]+\//.test(String(path)))) payload = await api.readTargetFile({rootId:workspaceFolderForPath(path).folder?.id || '',path:workspaceFolderForPath(path).path,maxChars:options.maxChars || 1000000,target:BeastStore.get().workspace.executionTarget || {kind:'local'}});
+    else if (api?.readFile) payload = await api.readFile(root, path, options.maxChars || 1000000);
     else payload = await fetchJson(`/edgek/workspace/file?${new URLSearchParams({ root_path: root, path, max_chars: String(options.maxChars || 1000000) })}`, options);
-    if (payload?.ok === false) throw new Error(payload.error || 'The gateway could not read this file.');
+    if (payload?.ok === false) throw new Error(payload.error || (remote ? 'Unable to read remote file.' : 'The gateway could not read this file.'));
     const text = typeof payload === 'string' ? payload : payload?.content ?? payload?.text ?? '';
-    return { path, text, payload };
+    return { path, text, payload, remote };
   }
 
   async function readFile(path, options = {}) {
@@ -346,7 +387,12 @@
 
   function bindDesktopEvents() {
     const api = desktop();
-    api?.onWorkspaceSelected?.(root => { setRoot(root); listeners.workspace.forEach(listener => listener(root)); });
+    api?.onWorkspaceSelected?.(payload => {
+      const root=typeof payload==='string'?payload:payload?.root;
+      if (!root) return;
+      if (String(root) === workspaceRoot()) { if(Array.isArray(payload?.folders))setWorkspaceFolders(payload.folders); return; }
+      setRoot(root,{folders:payload?.folders||[]}); listeners.workspace.forEach(listener => listener(root));
+    });
     api?.onRefresh?.(() => listeners.refresh.forEach(listener => listener()));
     api?.onGatewayLog?.(lines => listeners.log.forEach(listener => listener(lines)));
   }
@@ -355,7 +401,7 @@
 
   window.BeastDesktopBridge = {
     status, chooseWorkspace, setRoot, listFiles, loadFile, readFile, snapshot, actionsManifest,
-    inferLanguage, classifyFileOperation, fileOperation, draftSourcePlan, sourcePlanLifecycle,
+    inferLanguage, listTargetFiles: (...args) => desktop()?.listTargetFiles?.(...args), readTargetFile: (...args) => desktop()?.readTargetFile?.(...args), setWorkspaceFolders, refreshWorkspaceFolders, addWorkspaceFolder, removeWorkspaceFolder, workspaceFolderForPath, remoteRef, parseRemoteRef, saveRemoteFile, saveTargetFile, executionTargetSessions, classifyFileOperation, fileOperation, draftSourcePlan, sourcePlanLifecycle,
     verifySourcePlan, applySourcePlan, rollbackLatestSourcePlan, localDiff, bindDesktopEvents, on, fetchJson,
     executionTarget, setExecutionTarget, listExecutionTargets,
     get workspaceRoot() { return workspaceRoot(); }, get gatewayUrl() { return gatewayUrl(); }, get demoMode() { return demoMode; }

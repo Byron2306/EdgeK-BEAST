@@ -230,10 +230,23 @@
     if (!selected || (!autoRequested && !codingModelAvailable(selected, app) && !selected.governedAuto)) {
       throw new Error(`REFUSE: model '${requested || '(none)'}' is not in the available model inventory. Refresh Models and explicitly select a model, or use Auto (BEAST governed).`);
     }
-    const auto = Boolean(selected.governedAuto || selected.id === 'auto' || selected.provider === 'beast');
-    const provider = auto ? 'beast' : String(selected.provider || '').trim();
-    const model = auto ? 'auto' : String(selected.model || selected.id);
-    const routeId = auto ? 'auto' : String(selected.id || model);
+    let auto = Boolean(selected.governedAuto || selected.id === 'auto' || selected.provider === 'beast');
+    let provider = auto ? 'beast' : String(selected.provider || '').trim();
+    let model = auto ? 'auto' : String(selected.model || selected.id);
+    let routeIdOverride = '';
+    // Migrate the pair programmer once to the installed, CPU-safe coder
+    // model. Later explicit model selections remain respected, and the
+    // governed Auto route is never overridden.
+    const isLocalOllama = !auto && /^(?:ollama|local_ollama)$/i.test(provider);
+    const preferred = inventory.find(row => row.id === RELIABLE_LOCAL_CODER && /^(?:ollama|local_ollama)$/i.test(String(row.provider || '')) && codingModelAvailable(row, app));
+    if (!explicitSelection && isLocalOllama && preferred && model !== RELIABLE_LOCAL_CODER && localStorage.getItem('beast.pair-programmer.local-model-migrated') !== '1') {
+      model = RELIABLE_LOCAL_CODER;
+      provider = String(preferred.provider || provider);
+      routeIdOverride = String(preferred.id || RELIABLE_LOCAL_CODER);
+      localStorage.setItem('beast.pair-programmer.local-model-migrated', '1');
+      appendTrace('routing', `Reliable local coding profile selected: ${RELIABLE_LOCAL_CODER}`);
+    }
+    const routeId = auto ? 'auto' : (routeIdOverride || String(selected.id || model));
     const baseUrl = String(selected.baseUrl || selected.base_url || selected.endpoint || '');
     const providerHint = String(app.aiCoding.provider || localStorage.getItem('beast.provider') || '').trim();
     if (selected.hostedCoding && !explicitSelection &&
