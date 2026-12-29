@@ -1119,7 +1119,9 @@
         },
       });
       if (!workbenchVisible) {
-        if (editorOwner !== 'fallback') window.BeastStore?.patch?.('editor', { owner: monacoActive ? 'monaco' : state.editor.owner });
+        if (monacoActive && BeastStore.get().editor.owner !== 'monaco') {
+          BeastStore.patch('editor', { owner: 'monaco' });
+        }
         window.BeastEditorCortex?.layout?.();
       } else if (state.editor.owner !== 'workbench-monaco' && state.editor.owner !== 'workbench-fallback') {
         window.BeastStore?.patch?.('editor', { owner: 'workbench-monaco' });
