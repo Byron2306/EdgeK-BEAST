@@ -1195,9 +1195,8 @@ class ArdaGen21StateGuard:
             attr_err = gpb.check_independent_signer_attribution(dict(quorum_evidence), required_threshold=2)
             if attr_err is not None:
                 return {"quorum_ok": False, "errors": [f"SIGNER_ATTRIBUTION_FAILED:{attr_err}"]}
-            local_now = max(now, int(time.time()))
             local_verdict = delegate.verify_quorum_evidence(
-                dict(quorum_evidence), dict(claim), consume_nonce=consume_nonce, now_epoch_s=local_now
+                dict(quorum_evidence), dict(claim), consume_nonce=consume_nonce, now_epoch_s=now
             )
             if not (local_verdict.get("quorum_ok") or local_verdict.get("quorum_satisfied")):
                 return {

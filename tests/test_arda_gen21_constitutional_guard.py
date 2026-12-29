@@ -727,7 +727,7 @@ def test_protected_publication_adversarial_boundary_all_6_cases(tmp_path: pathli
         delegate.close()
 
 
-def test_real_voter_bound_publication_commit_and_13_adversarial_cases(tmp_path: pathlib.Path):
+def test_real_voter_bound_publication_commit_and_13_adversarial_cases(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch):
     _require_live_gen21()
     _require_staged_gen21()
     if not (LIVE_EVIDENCE_DIR / "latest-request.json").is_file() or not (LIVE_EVIDENCE_DIR / "latest-votes.json").is_file():
@@ -749,7 +749,8 @@ def test_real_voter_bound_publication_commit_and_13_adversarial_cases(tmp_path: 
     votes_doc = json.loads((LIVE_EVIDENCE_DIR / "latest-votes.json").read_text(encoding="utf-8"))
     live_boot = pathlib.Path("/proc/sys/kernel/random/boot_id").read_text(encoding="utf-8").strip()
     vote_exp = int(datetime.fromisoformat(votes_doc["votes"][0]["expires_at"].replace("Z", "+00:00")).timestamp())
-    eval_epoch = vote_exp - 60
+    eval_epoch = vote_exp - 300  # 5 min before real vote expiry so local delegate (120s TTL) expires BEFORE real cert
+    monkeypatch.setattr(gcd.time, "time", lambda: float(eval_epoch))
 
     guard = ArdaGen21StateGuard(
         gen21_pkg_parent=STAGED_GEN21_PARENT,
@@ -802,7 +803,7 @@ def test_real_voter_bound_publication_commit_and_13_adversarial_cases(tmp_path: 
                 fence_token=fence,
                 one_use_publication_id=pub_id,
                 not_before=eval_epoch - 5,
-                expires_at=max(eval_epoch, int(time.time())) + 300,
+                expires_at=eval_epoch + 120,
                 consumer_receipt=consumer_receipt,
             )
             base_claim["worker_instance_id"] = worker
@@ -876,6 +877,27 @@ def test_real_voter_bound_publication_commit_and_13_adversarial_cases(tmp_path: 
                 verify_quorum_at_commit=v_exp, presenting_worker_id="worker-alpha", now_epoch_s=exp_t,
             )
         assert e2.value.reason_code == "REFUSE_QUORUM_FAILED"
+        assert "REAL_QUORUM_FAILED" in e2.value.detail
+
+        # 2b. Expired LOCAL delegate evidence while real voter cert is still valid (eval_epoch + 180 < vote_exp)
+        local_exp_t = eval_epoch + 180
+        claim_loc_exp = copy.deepcopy(claim2)
+        claim_loc_exp["expires_at"] = local_exp_t + 60
+        ev_loc_exp = delegate.issue_quorum_evidence(claim_loc_exp, domains=("acer", "cloud"))
+        v_loc_exp = guard.make_real_voter_commit_verifier(
+            delegate=delegate, consumer_receipt=consumer_receipt,
+            real_quorum_request=req_doc, real_quorum_votes=votes_doc,
+            live_boot_id=live_boot, now_epoch_s=local_exp_t, consume_nonce=False,
+            enforce_one_use_real_nonce=False,
+        )
+        with pytest.raises(gpb.PublicationRefusedError) as e2b:
+            store.commit(
+                branch=branch, claim=claim_loc_exp, delta_proof=upd2.proof, commons_pin="pin-0002",
+                consumer_receipt=consumer_receipt, quorum_evidence=ev_loc_exp,
+                verify_quorum_at_commit=v_loc_exp, presenting_worker_id="worker-alpha", now_epoch_s=local_exp_t,
+            )
+        assert e2b.value.reason_code == "REFUSE_QUORUM_FAILED"
+        assert "LOCAL_DELEGATE_FAILED" in e2b.value.detail
 
         v_boot = guard.make_real_voter_commit_verifier(
             delegate=delegate, consumer_receipt=consumer_receipt,
