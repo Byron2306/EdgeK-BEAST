@@ -28,8 +28,6 @@
   function renderTreeNode(node, fragment, depth, state, query) {
     const entries = [...node.children.values()].sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'directory' ? -1 : 1));
     for (const item of entries) {
-      const hasMatch = !query || item.path.toLowerCase().includes(query) || [...item.children.values()].some(child => child.path.toLowerCase().includes(query));
-      if (!hasMatch) continue;
       const row = document.createElement('button'); row.type = 'button'; row.className = `beast-file-row ${item.type === 'directory' ? 'folder' : ''}`;
       row.style.setProperty('--tree-depth', depth);
       if (item.type === 'directory') row.dataset.folderPath = item.path; else row.dataset.filePath = item.path;
@@ -38,7 +36,7 @@
       const meta = item.type === 'directory' ? '' : (String(item.name).includes('.') ? item.name.split('.').pop() : '');
       row.innerHTML = `<span class="beast-tree-caret">${item.type === 'directory' ? (collapsed ? '›' : '⌄') : ''}</span><img src="${iconFor(item.path, item.type)}" alt=""><span class="beast-file-copy"><strong>${escapeHtml(item.name)}</strong>${meta ? `<small>${escapeHtml(meta)}</small>` : ''}</span><em>${formatSize(item.size)}</em>`;
       fragment.append(row);
-      if (item.type === 'directory' && !collapsed) renderTreeNode(item, fragment, depth + 1, state, query);
+      if (item.type === 'directory' && (!collapsed || query)) renderTreeNode(item, fragment, depth + 1, state, query);
     }
   }
 
@@ -59,7 +57,7 @@
           <button type="button" class="beast-button secondary" data-workspace-action="pair-model-refresh">Refresh models</button>
           <button type="button" class="beast-button secondary" data-workspace-action="pair-model-nim">Verify Nemotron</button>
           <span class="beast-pill" data-workspace-count>0 files</span>
-          <span class="beast-pill" data-model-count>0 models</span>
+          <span class="beast-pill" data-model-count>0 open files</span>
           <span class="beast-pill" data-workspace-dirty>clean</span>
         </div>
         <span data-pair-coding-status role="status"></span>
@@ -287,7 +285,8 @@
           fragment.append(row);
         }); explorer.replaceChildren(fragment);
       } else {
-        renderTreeNode(buildTree(state.workspace.files), fragment, 0, state, query); explorer.replaceChildren(fragment);
+        const files = query ? state.workspace.files.filter(file => file.path.toLowerCase().includes(query)) : state.workspace.files;
+        renderTreeNode(buildTree(files), fragment, 0, state, query); explorer.replaceChildren(fragment);
       }
     }
 
@@ -298,7 +297,7 @@
           ? (state.workspace.root || 'No workspace selected')
           : 'Choose workspace folder';
       root.querySelector('[data-workspace-count]').textContent = state.workspace.loading ? 'indexing…' : `${state.workspace.files.length} files`;
-      root.querySelector('[data-model-count]').textContent = `${state.editor.modelCount} models`;
+      root.querySelector('[data-model-count]').textContent = `${state.editor.openTabs.length} open file${state.editor.openTabs.length === 1 ? '' : 's'}`;
       const dirty = root.querySelector('[data-workspace-dirty]'); dirty.textContent = state.editor.dirtyPaths.length ? `● ${state.editor.dirtyPaths.length} staged` : 'clean'; dirty.classList.toggle('warn', Boolean(state.editor.dirtyPaths.length));
       root.querySelector('[data-explorer-status]').textContent = state.workspace.error || (state.workspace.loading ? 'indexing' : `${state.editor.explorerMode} mode`);
       root.querySelector('[data-editor-status]').textContent = state.workspace.error || (state.editor.activePath ? `${state.workspace.language} · ${state.workspace.dirty ? 'SourcePlan required before write' : 'clean buffer'} · ${state.editor.owner}` : 'No active buffer.');

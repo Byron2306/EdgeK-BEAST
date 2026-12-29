@@ -314,7 +314,9 @@
     };
   }
 
+  let inventoryRevision = 0;
   async function refreshModels(options={}) {
+    const revision = ++inventoryRevision;
     BeastStore.patch('models', { loading:true, error:'' });
     if (BeastDesktopBridge.demoMode) {
       const normalized = normalizeInventory({
@@ -333,6 +335,8 @@
       const refreshGateway = currentGateway();
       try {
         const inventory = await BeastDesktopBridge.fetchJson('/edgek/ide/model-inventory', { ...options, timeoutMs: options.timeoutMs || 8000, cacheTtl: 0 });
+        if (revision !== inventoryRevision) return BeastStore.get().models;
+        if (options.signal?.aborted) throw new Error('Model refresh cancelled');
         if (currentGateway() !== refreshGateway) throw new Error('Gateway changed during model refresh.');
         if (inventory && Array.isArray(inventory.registry) && inventory.registry.length) {
           const normalized = normalizeInventory(inventory);
@@ -341,10 +345,8 @@
           return normalized;
         }
       } catch (inventoryError) {
-        // Older gateways (live 8101) do not serve this inventory yet; fall through.
-        if (!String(inventoryError.message || inventoryError).includes('404') && !String(inventoryError.message || inventoryError).includes('Failed to fetch') && !String(inventoryError.message || inventoryError).includes('unavailable')) {
-          BeastStore.addLedger(`Governed inventory unavailable: ${String(inventoryError.message || inventoryError)}`);
-        }
+        // Only a missing endpoint indicates a gateway using the legacy inventory.
+        if (!/^404\b/.test(String(inventoryError.message || inventoryError))) throw inventoryError;
       }
       const query = rootQuery();
       const results = await Promise.allSettled([
@@ -365,6 +367,8 @@
         ? await window.beastDesktop.listOllamaModels().catch(error => ({ok:false,error:String(error.message || error)}))
         : {ok:false,error:'Ollama inventory IPC unavailable'};
       if (currentGateway() !== refreshGateway) throw new Error('Gateway changed during model refresh.');
+      if (revision !== inventoryRevision) return BeastStore.get().models;
+      if (options.signal?.aborted) throw new Error('Model refresh cancelled');
       const normalized = normalizeModels(...payloads, {}, ollamaInventory);
       if (!ollamaInventory.ok) normalized.error = `Ollama inventory unavailable: ${ollamaInventory.error || 'unknown error'}`;
       if (missing.length) {
@@ -377,6 +381,11 @@
       BeastStore.addLedger(`Model Router refreshed: ${normalized.registry.length} routes`);
       return normalized;
     } catch (error) {
+      if (revision !== inventoryRevision) return BeastStore.get().models;
+      if (options.signal?.aborted) {
+        BeastStore.patch('models', {loading:false});
+        return BeastStore.get().models;
+      }
       BeastStore.patch('models', { loading:false, error:String(error.message || error), lastRefreshAt:Date.now() });
       throw error;
     }

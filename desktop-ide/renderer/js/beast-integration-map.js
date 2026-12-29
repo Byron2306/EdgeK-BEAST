@@ -7,7 +7,7 @@
   function normalizeComponent(raw={}) {
     return {
       id:text(raw.id,120),title:text(raw.title,240),backendState:text(raw.backend_state,80),
-      ideWiring:text(raw.ide_wiring,80),baselineRunState:text(raw.baseline_run_state,80)
+      observation:raw.observation || null,ideWiring:text(raw.ide_wiring,80),baselineRunState:text(raw.baseline_run_state,80)
     };
   }
 

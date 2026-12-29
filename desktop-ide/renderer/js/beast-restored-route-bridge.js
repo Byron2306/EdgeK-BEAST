@@ -130,6 +130,8 @@
       cgroup: '/edgek/control-plane/cgroup-delegation',
       reboot: '/edgek/control-plane/reboot-continuity',
       host: '/edgek/host-enforcement/state',
+      workstation: '/edgek/ide/host-observation',
+      gen21: '/edgek/ide/gen21-observation',
     };
     const names = Object.keys(contracts);
     const results = await Promise.allSettled(names.map(name => BeastRuntime.request(contracts[name], {
@@ -146,6 +148,7 @@
         response[name] = result.value;
       } else {
         const message = String(result.reason?.message || result.reason || 'Unavailable');
+        payload[name] = null;
         payload.errors[name] = message;
         response[name] = {};
       }

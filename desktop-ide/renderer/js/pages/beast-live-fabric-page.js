@@ -75,6 +75,12 @@
         </section>
       </div>`;
 
+    function observation(current, record) {
+      const archived = record?.verified === true && record.receipt;
+      const caption = [current === true ? 'LIVE' : current === false ? 'OFFLINE NOW' : 'CURRENT UNOBSERVED',
+                       archived ? 'HISTORICALLY VERIFIED' : null].filter(Boolean).join(' · ');
+      return {caption, tone:current === true ? 'good' : archived ? 'historical' : tone(current), source:record?.receipt || ''};
+    }
     const experimentChoice = root.querySelector('[data-experiment-choice]');
     let experimentIdentity;
     function showExperiment() {
@@ -118,12 +124,16 @@
       const proof = [
         ['BPF LOAD', bpfLive],
         ['RING', x2Live],
-        ['LEASE CORRELATION', pick(s.x2.process_lease_correlation_performed, s.fabric.process_lease_correlation)],
+        ['LEASE CORRELATION', s.fabric.process_lease_correlation],
         ['AF_XDP', xdpLive],
         ['X6 REMOTE', pick(s.reality.x6?.live, s.transport.cross_node_live)],
         ['X8 PRISM', pick(s.reality.x8?.live, s.transport.prism_remote_live)]
       ];
-      root.querySelector('[data-proof-strip]').innerHTML = proof.map(([label,value]) => `<div class="live-proof ${tone(value)}"><span>${esc(label)}</span><b>${truth(value)}</b></div>`).join('');
+      const records = [s.reality.bpf, s.reality.x2, s.x2.process_lease_correlation_performed ? s.reality.x2 : null, s.reality.x3, s.reality.x6, s.reality.x8];
+      root.querySelector('[data-proof-strip]').innerHTML = proof.map(([label,value],i) => {
+        const view = observation(value,records[i]);
+        return `<div class="live-proof ${view.tone}" title="${esc(view.source)}"><span>${esc(label)}</span><b>${esc(view.caption)}</b></div>`;
+      }).join('');
 
       root.querySelector('[data-kernel-metrics]').innerHTML = [
         metric('Historical BPF receipt', pick(s.bpf.receipt, s.reality.bpf?.receipt, '—'), bpfReady === true ? 'receipt-backed' : 'not projected'),
@@ -144,7 +154,11 @@
         ['MANIFEST', s.transport.manifest_live], ['REMOTE NODE', pick(s.reality.x6?.live, s.transport.cross_node_live)],
         ['PRISM', pick(s.reality.x8?.live, s.transport.prism_remote_live)]
       ];
-      root.querySelector('[data-xdp-topology]').innerHTML = nodes.map(([label,value], index) => `${index ? '<i class="xdp-link"><span></span></i>' : ''}<div class="xdp-node ${tone(value)}"><span>${esc(label)}</span><b>${truth(value)}</b></div>`).join('');
+      const stages = [s.reality.bpf,s.reality.x3,s.reality.x4,s.reality.x5,s.reality.x6,s.reality.x8];
+      root.querySelector('[data-xdp-topology]').innerHTML = nodes.map(([label,value],index) => {
+        const view = observation(value,stages[index]);
+        return (index ? '<i class="xdp-link"></i>' : '') + `<div class="xdp-node ${view.tone}" title="${esc(view.source)}"><span>${esc(label)}</span><b>${esc(view.caption)}</b></div>`;
+      }).join('');
       root.querySelector('[data-xdp-metrics]').innerHTML = [
         metric('Receipt', s.xdp.receipt ?? '—', 'historical observation'),
         metric('RX packets', pick(s.xdp.rx_packets, s.xdp.received, '—')),

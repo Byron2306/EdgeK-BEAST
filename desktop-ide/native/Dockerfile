@@ -11,3 +11,11 @@ COPY --from=edits /tmp/app/ /review/app/
 COPY app/ app/
 COPY evidence/ evidence/
 COPY desktop-ide/ desktop-ide/
+COPY model_socket.py /review/desktop-ide/native/model_socket.py
+
+COPY tooling/ /opt/beast-ide-tools/
+ENV PATH="/opt/beast-ide-tools/node_modules/.bin:${PATH}"
+USER 0
+RUN --mount=type=bind,source=ruff-0.14.10-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl,target=/tmp/ruff-0.14.10-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl \
+    python -m pip install --no-index --no-deps /tmp/ruff-*.whl
+USER 65534:65534

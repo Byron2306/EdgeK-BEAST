@@ -53,8 +53,10 @@
   function withTimeout(signal, timeoutMs = 5000) {
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort('timeout'), timeoutMs);
-    if (signal) signal.addEventListener('abort', () => controller.abort(signal.reason), { once: true });
-    return { signal: controller.signal, done: () => window.clearTimeout(timer) };
+    const abort = () => controller.abort(signal.reason);
+    if (signal?.aborted) abort();
+    else signal?.addEventListener('abort', abort, { once: true });
+    return { signal: controller.signal, done() { window.clearTimeout(timer); signal?.removeEventListener('abort', abort); } };
   }
 
   async function fetchJson(path, options = {}) {
@@ -179,6 +181,7 @@
     let payload;
     if (api?.readFile) payload = await api.readFile(root, path, options.maxChars || 1000000);
     else payload = await fetchJson(`/edgek/workspace/file?${new URLSearchParams({ root_path: root, path, max_chars: String(options.maxChars || 1000000) })}`, options);
+    if (payload?.ok === false) throw new Error(payload.error || 'The gateway could not read this file.');
     const text = typeof payload === 'string' ? payload : payload?.content ?? payload?.text ?? '';
     return { path, text, payload };
   }

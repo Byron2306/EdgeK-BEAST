@@ -8,6 +8,7 @@ installed.
 
 from __future__ import annotations
 
+import json
 import hashlib
 import os
 from collections.abc import Mapping
@@ -269,6 +270,39 @@ _HISTORICAL_RECEIPTS = {
 }
 
 
+def _guardian_observations():
+    # JUnit from six isolated component checks at cb592491. Each row is scoped
+    # to the named check. The X7 receipt comes from a separate diskless guest.
+    from xml.etree import ElementTree
+    directory = Path(__file__).with_name("integration_receipts")
+    filename = "guardian-component-checks.xml"
+    digest = "cc9ffe0f1085aa40b33327f851ef969f1b42be31643b54fe4a9baf50927ed417"
+    checks = {
+        "socket_guardian_daemon": ("test_daemon_binds_exactly_the_topology_contract", "Topology contract binding"),
+        "guardian_owned_listener": ("test_daemon_bindings_are_adoptable_and_enforce_contract_port", "Ephemeral listener adoption and port enforcement"),
+        "commons_custody": ("test_custody_record_binds_port_container_and_fresh_descriptor", "Signed fixture custody binds port, container and descriptor"),
+        "process_lifecycle": ("test_sigterm_teardown_with_receipt_and_reclaim", "Owned worker teardown, reclaim and receipt"),
+        "heal_stack": ("test_full_heal_dry_run_plans_kills_and_nohup_restarts_but_does_not_call_lifecycle", "Full heal dry-run, lifecycle calls excluded"),
+        "gpu_scheduler": ("test_tgi_up_puts_tgi_first_and_drops_gpu_ollama", "TGI/Ollama placement policy fixture"),
+    }
+    result = {}
+    try:
+        data = (directory / filename).read_bytes()
+        if hashlib.sha256(data).hexdigest() == digest:
+            passed = {case.get("name") for case in ElementTree.fromstring(data).iter("testcase") if len(case) == 0}
+            for component, (test, scope) in checks.items():
+                if test in passed:
+                    result[component] = {"scope":scope + " · component check", "source":filename, "sha256":digest, "check":test}
+        data = (directory.parents[1] / "kernel-experiment-readings.json").read_bytes()
+        if hashlib.sha256(data).hexdigest() == "7bab5f1c7d47496c673c398981b0aa462c8a3b04cea10d0555fb2cafc2da29fe":
+            row = next(r for r in json.loads(data) if r["label"] == "X7 · cold · present")
+            result["x7_lsm_arda"] = {"scope":"Diskless X7 guest · 5 lockdown refusals, expired token refused",
+                                     "source":row["source"], "sha256":row["source_sha256"], "check":row["receipt_id"]}
+    except (OSError, ValueError, StopIteration):
+        pass
+    return result
+
+
 def build_integration_catalog(root: Path, environ: Mapping[str, str] | None = None) -> dict[str, Any]:
     """Build the safe server-owned integration projection for one workspace."""
     workspace = Path(root).expanduser().resolve()
@@ -290,6 +324,14 @@ def build_integration_catalog(root: Path, environ: Mapping[str, str] | None = No
         mode = capability.mode
         if capability.id == "compute_governor":
             mode = "enforcing" if str(runtime_env.get("BEAST_GOVERNOR_ENFORCE", "")).strip().lower() in _TRUE_VALUES else "shadow"
+        components = _components(capability.id)
+        if capability.id == "socket_guardian":
+            observed = _guardian_observations()
+            for component in components:
+                if component["id"] in observed:
+                    component["observation"] = observed[component["id"]]
+            evidence["count"] += len({item["source"] for item in observed.values()})
+            evidence["present"] = evidence["present"] or bool(observed)
         rows.append(
             {
                 "id": capability.id,
@@ -305,7 +347,7 @@ def build_integration_catalog(root: Path, environ: Mapping[str, str] | None = No
                 "flags": list(capability.flags),
                 "surfaces": list(capability.surfaces),
                 "primary_surface": capability.primary_surface,
-                "components": _components(capability.id),
+                "components": components,
             }
         )
     return {

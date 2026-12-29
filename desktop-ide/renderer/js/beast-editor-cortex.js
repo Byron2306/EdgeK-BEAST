@@ -9,7 +9,6 @@
   let diffEditor = null;
   let editorDisposables = [];
   let diffModels = [];
-  let mounted = false;
   let suppress = false;
   let activeHosts = null;
   const storagePrefix = 'beast.phase2.editor';
@@ -198,21 +197,20 @@
   async function mount({ host, fallback, splitHost, splitFallback }) {
     unmount();
     activeHosts = { host, fallback, splitHost, splitFallback };
-    mounted = true;
+    // The text buffer is usable while the editor assets load, including on a cold gateway.
+    fallback.value = buffers.get(activePath()) ?? '';
+    splitFallback.value = fallback.value;
+    fallback.classList.remove('hidden');
+    host.classList.add('hidden');
+    fallback.addEventListener('input', fallbackInput);
+    splitFallback.addEventListener('input', fallbackInput);
+    applySplit();
+    BeastStore.patch('editor', { owner: 'fallback', modelCount: models.size });
     const api = await ensureMonaco();
-    if (!mounted || !host?.isConnected) return;
-    if (!api) {
-      fallback?.classList.remove('hidden');
-      host?.classList.add('hidden');
-      splitFallback?.classList.toggle('hidden', !editorState().split);
-      if (fallback) fallback.value = buffers.get(activePath()) || '';
-      fallback?.addEventListener('input', fallbackInput);
-      splitFallback?.addEventListener('input', fallbackInput);
-      BeastStore.patch('editor', { owner: 'fallback', modelCount: 0 });
-      return;
-    }
-    fallback?.classList.add('hidden');
-    host?.classList.remove('hidden');
+    if (!api || activeHosts?.host !== host || !host.isConnected) return;
+    const hadFocus = document.activeElement === fallback;
+    fallback.classList.add('hidden');
+    host.classList.remove('hidden');
     const monacoOptions = {
       theme: 'beast-phase2', automaticLayout: true,
       minimap: { enabled: true, side: 'right', size: 'proportional', maxColumn: 80, renderCharacters: false, showSlider: 'mouseover' },
@@ -226,6 +224,7 @@
     };
     editor = api.editor.create(host, monacoOptions);
     splitEditor = api.editor.create(splitHost, { ...monacoOptions, glyphMargin: false, minimap: { enabled: false } });
+    if (hadFocus) editor.focus();
     bindEditor(editor, 'primary');
     bindEditor(splitEditor, 'split');
     updateMountedModel();
@@ -261,14 +260,13 @@
 
   function applySplit() {
     const split = editorState().split;
-    activeHosts?.splitHost?.classList.toggle('hidden', !split);
-    activeHosts?.splitFallback?.classList.toggle('hidden', !split || Boolean(window.monaco));
+    activeHosts?.splitHost?.classList.toggle('hidden', !split || !splitEditor);
+    activeHosts?.splitFallback?.classList.toggle('hidden', !split || Boolean(splitEditor));
     activeHosts?.host?.parentElement?.classList.toggle('split-active', split);
     editor?.layout(); splitEditor?.layout();
   }
 
   function unmount() {
-    mounted = false;
     editorDisposables.forEach(disposable => { try { disposable.dispose(); } catch (_) {} });
     editorDisposables = [];
     editor?.dispose(); splitEditor?.dispose();
@@ -281,11 +279,12 @@
 
   async function openFile(path, options = {}) {
     if (!path) return null;
+    const root = BeastDesktopBridge.workspaceRoot;
     let loaded;
     try { loaded = await BeastDesktopBridge.loadFile(path, options); }
     catch (error) { BeastStore.patch('workspace', { error: String(error.message || error) }); return null; }
-    if (!loaded) return null;
-    const persisted = options.restore ? localStorage.getItem(bufferKey(path)) : null;
+    if (!loaded || options.signal?.aborted || root !== BeastDesktopBridge.workspaceRoot) return null;
+    const persisted = localStorage.getItem(bufferKey(path));
     originals.set(path, loaded.text);
     buffers.set(path, persisted !== null ? persisted : loaded.text);
     languages.set(path, BeastDesktopBridge.inferLanguage(path));
