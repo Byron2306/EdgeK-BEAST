@@ -24,6 +24,14 @@ if [[ -n "${BEAST_PROJECTION_ARCHIVE:-}" ]]; then
   mounts+=(--mount "type=bind,src=$BEAST_PROJECTION_ARCHIVE,dst=/projection,readonly" -e BEAST_PROJECTION_ARCHIVE=/projection)
 fi
 name=beast-native-ide-${state##*.}
+nohup node "$here/local-models.cjs" "$state/socket/local-models.sock" </dev/null > "$state/models.log" 2>&1 &
+models_pid=$!
+trap 'kill "$models_pid" 2>/dev/null || true' EXIT
+for _ in {1..50}; do
+  [[ -S "$state/socket/local-models.sock" ]] && break
+  sleep .1
+done
+[[ -S "$state/socket/local-models.sock" ]]
 docker run -d --name "$name" --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
   --health-cmd="python -c \"import httpx; httpx.Client(transport=httpx.HTTPTransport(uds='/socket/gateway.sock')).get('http://localhost/edgek/root-info').raise_for_status()\"" \
   --health-interval=15s --health-timeout=5s --health-start-period=15s --health-retries=3 \
@@ -31,7 +39,7 @@ docker run -d --name "$name" --network none --read-only --cap-drop ALL --securit
   -v "$state/socket:/socket" -v "$state/capabilities.json:/run/beast-capabilities.json:ro" \
   -e BEAST_IDE_CAPABILITY_RECEIPT=/run/beast-capabilities.json -e BEAST_EVIDENCE_READER_TOKEN \
   -e BEAST_R6_STATE_DIR=/state -e BEAST_R6_NATIVE_GRAPH_REVIEW=1 -e OPENBLAS_NUM_THREADS=1 -e PYTHONDONTWRITEBYTECODE=1 \
-  "${BEAST_IDE_IMAGE:-beast-native-ide:gen21}" python -m uvicorn app.main:app --uds /socket/gateway.sock > "$state/container"
+  "${BEAST_IDE_IMAGE:-beast-native-ide:gen21}" sh -ec 'python desktop-ide/native/model_socket.py & exec python -m uvicorn app.main:app --uds /socket/gateway.sock' > "$state/container"
 trap 'docker stop "$name" >/dev/null' ERR
 for _ in {1..100}; do
   if curl -fsS --max-time 1 --unix-socket "$state/socket/gateway.sock" http://localhost/edgek/root-info >/dev/null 2>&1; then break; fi
@@ -45,6 +53,9 @@ relay=$!
 sleep 0.2
 kill -0 "$relay"
 echo "$relay" > "$state/relay.pid"
+# Stop both host-side listeners when this particular gateway exits.
+( docker wait "$name" >/dev/null && kill "$models_pid" "$relay" 2>/dev/null ) </dev/null >/dev/null 2>&1 &
+trap - EXIT
 echo "Open http://127.0.0.1:$port/ide/"
 echo "Evidence reader token file: $state/reader"
 echo "Stop: kill $relay && docker stop $name"

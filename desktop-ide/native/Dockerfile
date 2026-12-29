@@ -11,3 +11,4 @@ COPY --from=edits /tmp/app/ /review/app/
 COPY app/ app/
 COPY evidence/ evidence/
 COPY desktop-ide/ desktop-ide/
+COPY model_socket.py /review/desktop-ide/native/model_socket.py
