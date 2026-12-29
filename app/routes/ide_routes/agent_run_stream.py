@@ -514,112 +514,114 @@ def register_agent_run_stream_routes(router: APIRouter, ctx: IdeRouteContext) ->
                         for path in rows if path and path not in context_file_list
                     ))[:8]
                     recipes = _skill_recipe_suggestions(root, run_prompt, limit=3)
-                    requested_capabilities: list[dict[str, Any]] = []
-                    if "workspace_search" not in granted_capabilities:
-                        requested_capabilities.append({
-                            "id": "workspace_search",
-                            "label": "Search workspace symbols and references",
-                            "scope": "read-only source index",
-                        })
-                    if related and "read_related_files" not in granted_capabilities:
-                        requested_capabilities.append({
-                            "id": "read_related_files",
-                            "label": "Read linked files discovered by Code Cortex",
-                            "scope": ", ".join(related),
-                            "paths": related,
-                        })
-                    if recipes and "use_verified_skill" not in granted_capabilities:
-                        requested_capabilities.append({
-                            "id": "use_verified_skill",
-                            "label": "Use matching verified BEAST recipes as advisory guidance",
-                            "scope": ", ".join(str(item.get("name") or item.get("skill_id")) for item in recipes),
-                            "skills": [str(item.get("skill_id") or "") for item in recipes],
-                        })
-                    if not is_chat_session and "run_isolated_verifier" not in granted_capabilities:
-                        requested_capabilities.append({
-                            "id": "run_isolated_verifier",
-                            "label": "Run allowlisted tests for the proposed patch",
-                            "scope": "temporary isolated workspace only; never the working tree",
-                        })
-                    if requested_capabilities:
-                        request_id = f"cap_{hashlib.sha256((session_id + run_prompt).encode()).hexdigest()[:12]}"
-                        yield _event("agent_run_permission_request", {
-                            "session_id": session_id,
-                            "request_id": request_id,
-                            "execution_target": execution_target,
-                            "execution_target_payload": execution_target_payload,
-                            "message": "The agent can expand its investigation before provider dispatch. Source writes still require SourcePlan approval; any verifier command is allowlisted and isolated.",
-                            "capabilities": requested_capabilities,
-                            "applies": "this agent turn when approved before dispatch",
-                        })
-                        requested_ids = {str(item.get("id") or "") for item in requested_capabilities}
-                        yield _event("agent_run_stage", {
-                            "session_id": session_id,
-                            "text": "waiting for operator-approved tools",
-                        })
-                        wait_limit = max(30, min(int(approval_timeout_seconds or 3600), 86400))
-                        deadline = time.monotonic() + wait_limit
-                        last_notice = 0.0
-                        approval_status = "pending"
-                        while time.monotonic() < deadline:
-                            engine = run_runtime.get("engine")
-                            durable_run_id = str(run_runtime.get("run_id") or "")
-                            if engine is not None and durable_run_id:
-                                engine.raise_if_cancelled(durable_run_id)
-                                approval = engine.store.get_approval(durable_run_id, request_id) or {}
-                                approval_status = str(approval.get("status") or "pending")
-                                if approval_status in {"approved", "rejected"}:
-                                    if approval_status == "rejected":
-                                        yield _event("agent_run_stage", {
-                                            "session_id": session_id,
-                                            "text": "optional capability request declined; continuing within original scope",
-                                        })
-                                        break
-                            refreshed_detail = store.get(session_id)
-                            refreshed_session = (
-                                refreshed_detail.get("session")
-                                if isinstance(refreshed_detail.get("session"), dict)
-                                else {}
-                            )
-                            refreshed_tools = {
-                                str(item)
-                                for item in (refreshed_session.get("tools") or [])
-                            }
-                            refreshed_grants = {
-                                item.removeprefix("granted:")
-                                for item in refreshed_tools
-                                if item.startswith("granted:")
-                            }
-                            if approval_status == "approved" or requested_ids & refreshed_grants:
-                                session = refreshed_session
-                                session_tools = refreshed_tools
-                                session_files = [str(item) for item in (session.get("files") or [])]
-                                granted_capabilities |= refreshed_grants
-                                yield _event("agent_run_stage", {
-                                    "session_id": session_id,
-                                    "text": "operator-approved tools ready",
-                                })
-                                break
-                            elapsed = time.monotonic()
-                            if elapsed - last_notice >= 15.0:
-                                last_notice = elapsed
-                                yield _event("agent_run_stage", {
-                                    "session_id": session_id,
-                                    "text": "waiting for durable operator approval",
-                                })
-                            await asyncio.sleep(0.25)
-                        else:
-                            yield _event("agent_run_stage", {
-                                "session_id": session_id,
-                                "text": "approval window expired; continuing within original scope",
-                            })
-                except (asyncio.TimeoutError, Exception) as exc:
-                    tool_text = f"Code Cortex observation deferred: {str(exc)[:140]}"
+                except Exception as exc:
+                    detail = str(exc) or type(exc).__name__
+                    related, recipes = [], []
+                    tool_text = f"Code Cortex observation deferred: {detail[:140]}"
                     tool_events.append(tool_text)
                     yield _event("agent_run_tool", _tool_event(
                         session_id, tool="Code Cortex", text=tool_text, phase="repository_observation",
-                        status="deferred", result={"error": str(exc)[:240]},
+                        status="deferred", result={"error": detail[:240]},
                     ))
+                requested_capabilities: list[dict[str, Any]] = []
+                if "workspace_search" not in granted_capabilities:
+                    requested_capabilities.append({
+                        "id": "workspace_search",
+                        "label": "Search workspace symbols and references",
+                        "scope": "read-only source index",
+                    })
+                if related and "read_related_files" not in granted_capabilities:
+                    requested_capabilities.append({
+                        "id": "read_related_files",
+                        "label": "Read linked files discovered by Code Cortex",
+                        "scope": ", ".join(related),
+                        "paths": related,
+                    })
+                if recipes and "use_verified_skill" not in granted_capabilities:
+                    requested_capabilities.append({
+                        "id": "use_verified_skill",
+                        "label": "Use matching verified BEAST recipes as advisory guidance",
+                        "scope": ", ".join(str(item.get("name") or item.get("skill_id")) for item in recipes),
+                        "skills": [str(item.get("skill_id") or "") for item in recipes],
+                    })
+                if not is_chat_session and "run_isolated_verifier" not in granted_capabilities:
+                    requested_capabilities.append({
+                        "id": "run_isolated_verifier",
+                        "label": "Run allowlisted tests for the proposed patch",
+                        "scope": "temporary isolated workspace only; never the working tree",
+                    })
+                if requested_capabilities:
+                    request_id = f"cap_{hashlib.sha256((session_id + run_prompt).encode()).hexdigest()[:12]}"
+                    yield _event("agent_run_permission_request", {
+                        "session_id": session_id,
+                        "request_id": request_id,
+                        "execution_target": execution_target,
+                        "execution_target_payload": execution_target_payload,
+                        "message": "The agent can expand its investigation before provider dispatch. Source writes still require SourcePlan approval; any verifier command is allowlisted and isolated.",
+                        "capabilities": requested_capabilities,
+                        "applies": "this agent turn when approved before dispatch",
+                    })
+                    requested_ids = {str(item.get("id") or "") for item in requested_capabilities}
+                    yield _event("agent_run_stage", {
+                        "session_id": session_id,
+                        "text": "waiting for operator-approved tools",
+                    })
+                    wait_limit = max(30, min(int(approval_timeout_seconds or 3600), 86400))
+                    deadline = time.monotonic() + wait_limit
+                    last_notice = 0.0
+                    approval_status = "pending"
+                    while time.monotonic() < deadline:
+                        engine = run_runtime.get("engine")
+                        durable_run_id = str(run_runtime.get("run_id") or "")
+                        if engine is not None and durable_run_id:
+                            engine.raise_if_cancelled(durable_run_id)
+                            approval = engine.store.get_approval(durable_run_id, request_id) or {}
+                            approval_status = str(approval.get("status") or "pending")
+                            if approval_status in {"approved", "rejected"}:
+                                if approval_status == "rejected":
+                                    yield _event("agent_run_stage", {
+                                        "session_id": session_id,
+                                        "text": "optional capability request declined; continuing within original scope",
+                                    })
+                                    break
+                        refreshed_detail = store.get(session_id)
+                        refreshed_session = (
+                            refreshed_detail.get("session")
+                            if isinstance(refreshed_detail.get("session"), dict)
+                            else {}
+                        )
+                        refreshed_tools = {
+                            str(item)
+                            for item in (refreshed_session.get("tools") or [])
+                        }
+                        refreshed_grants = {
+                            item.removeprefix("granted:")
+                            for item in refreshed_tools
+                            if item.startswith("granted:")
+                        }
+                        if approval_status == "approved" or requested_ids & refreshed_grants:
+                            session = refreshed_session
+                            session_tools = refreshed_tools
+                            session_files = [str(item) for item in (session.get("files") or [])]
+                            granted_capabilities |= refreshed_grants
+                            yield _event("agent_run_stage", {
+                                "session_id": session_id,
+                                "text": "operator-approved tools ready",
+                            })
+                            break
+                        elapsed = time.monotonic()
+                        if elapsed - last_notice >= 15.0:
+                            last_notice = elapsed
+                            yield _event("agent_run_stage", {
+                                "session_id": session_id,
+                                "text": "waiting for durable operator approval",
+                            })
+                        await asyncio.sleep(0.25)
+                    else:
+                        yield _event("agent_run_stage", {
+                            "session_id": session_id,
+                            "text": "approval window expired; continuing within original scope",
+                        })
 
             # Capability grants are durable and, when the desktop approval
             # arrives before provider dispatch, also take effect in the same

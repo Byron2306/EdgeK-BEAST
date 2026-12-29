@@ -261,7 +261,7 @@
     const restricted = window.BeastWorkspaceTrust?.isRestricted() ?? true;
     if (document.activeElement !== prompt && prompt.value !== String(ai.prompt || '')) prompt.value = String(ai.prompt || '');
     const mode = panel.querySelector('[data-ai-mode]');
-    const composerMode = /^\/(ask|edit|agent|review)(?:\s|$)/i.exec(String(ai.prompt || '').trim())?.[1].toLowerCase() || 'ask';
+    const composerMode = /^\/(ask|edit|agent|review)(?:\s|$)/i.exec(String(ai.prompt || '').trim())?.[1].toLowerCase() || ai.mode || 'agent';
     if (document.activeElement !== mode) mode.value = composerMode;
     const modelSelect = panel.querySelector('[data-ai-model]');
     if (modelSelect && document.activeElement !== modelSelect) {
@@ -489,7 +489,9 @@
       }
     }
 
-    const insertModeCommand = choice => {
+    const insertModeCommand = async choice => {
+      await api.setMode(choice);
+      if (BeastStore.get().aiCoding.mode !== choice) return;
       const prompt = panel.querySelector('[data-ai-prompt]');
       const body = String(prompt.value || '').trimStart().replace(/^\/(ask|edit|agent|review)(?:\s+|$)/i, '');
       prompt.value = choice === 'ask' ? body : `/${choice} ${body}`;

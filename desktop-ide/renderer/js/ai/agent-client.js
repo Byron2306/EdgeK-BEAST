@@ -1,12 +1,12 @@
 // BEAST Pair Programmer renderer module: agent-client.js
 (() => {
   const registry = window.BeastAICodingModules = window.BeastAICodingModules || {};
-  registry.parseComposerPrompt = raw => {
+  registry.parseComposerPrompt = (raw, selectedMode = 'ask') => {
     const text = String(raw || '').trim();
     const match = /^\/(ask|edit|agent|review)(?:\s+|$)/i.exec(text);
     const prompt = match ? text.slice(match[0].length).trim() : text;
     if (!prompt) throw new Error('Describe the task after the slash command.');
-    return { mode: match ? match[1].toLowerCase() : 'ask', prompt };
+    return { mode: match ? match[1].toLowerCase() : selectedMode, prompt };
   };
   registry.createAgentClient = runtime => {
   const api = runtime.api;
@@ -124,7 +124,7 @@
   }
 
   async function runInWorktree(prompt, options = {}) {
-    const { mode, prompt:objective } = registry.parseComposerPrompt(prompt || BeastStore.get().aiCoding.prompt);
+    const { mode, prompt:objective } = registry.parseComposerPrompt(prompt || BeastStore.get().aiCoding.prompt, BeastStore.get().aiCoding.mode || 'agent');
     if (mode !== 'agent') throw new Error('Use /agent <task> to create an isolated coding mission.');
     if (codingRunTarget().kind !== 'local') throw new Error('REFUSE_REMOTE_WORKTREE_MISSION: Use Agent mode for a target-native remote worktree; this button creates local missions.');
     if (BeastStore.get().connection.status !== 'online' || BeastDesktopBridge.demoMode) throw new Error('An isolated agent mission requires a live BEAST gateway.');
@@ -608,7 +608,7 @@
   }
 
   async function send(prompt, options = {}) {
-    const { mode, prompt:clean } = registry.parseComposerPrompt(prompt || BeastStore.get().aiCoding.prompt);
+    const { mode, prompt:clean } = registry.parseComposerPrompt(prompt || BeastStore.get().aiCoding.prompt, BeastStore.get().aiCoding.mode || 'agent');
     if (BeastStore.get().aiCoding.streaming) throw new Error('The current AI turn is still running.');
     const selection = BeastStore.get().aiCoding.selection;
     let route = await resolveCodingRoute(options.model || BeastStore.get().aiCoding.model);
