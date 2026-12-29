@@ -42,8 +42,11 @@ vrf = Path("/lib/modules") / release / "kernel/drivers/net"
 mounts = read("/proc/self/mountinfo") or ""
 damon = Path("/sys/kernel/mm/damon/admin/kdamonds")
 count = read(damon / "nr_kdamonds")
-with open("/proc/kallsyms") as symbols:
-    xsk = any(line.split()[2:3] == ["xsk_proto"] for line in symbols)
+try:
+    with open("/proc/kallsyms") as symbols:
+        xsk = any(line.split()[2:3] == ["xsk_proto"] for line in symbols)
+except OSError:
+    xsk = False
 caps = {
     "sched_ext": "Scheduler interface exposed" if Path("/sys/kernel/sched_ext").is_dir() else "No scheduler interface exposed",
     "vrf": "Module loaded" if Path("/sys/module/vrf").exists() else "Module installed, unloaded" if list(vrf.glob("vrf.ko*")) else "Module unobserved",
@@ -68,6 +71,10 @@ for lane in ("ollama", "nim"):
                          for key, row in scores.items()]
     except (OSError, ValueError, KeyError, TypeError):
         damping[lane] = None
+try:
+    archive = historical_reboot()
+except (OSError, ValueError, KeyError, SubprocessError):
+    archive = None
 print(json.dumps({"provider_damping":damping, "guardian_unit":guardian, "boot":read("/proc/sys/kernel/random/boot_id"), "kernel":release, "captured_at":datetime.now(timezone.utc).isoformat(),
                   "capabilities":caps, "witness_file":(continuity/"preboot.json").is_file(), "receipt_file":(continuity/"receipt.json").is_file(),
-                  "continuity_directory":str(continuity), "archived_reboot":historical_reboot()}))
+                  "continuity_directory":str(continuity), "archived_reboot":archive}))

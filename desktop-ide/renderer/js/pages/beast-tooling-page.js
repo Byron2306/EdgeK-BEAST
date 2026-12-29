@@ -112,7 +112,7 @@
       root.querySelector('[data-module-lint]').textContent=lintReady?'READY':'MISSING';
       root.querySelector('[data-module-mcp]').textContent=`${tooling.mcp?.builtin_listed ? builtinMcp + ' TOOLS' : 'TOOLS UNOBSERVED'} · ${tooling.mcp?.server_listed ? registeredMcp + ' REGISTERED' : 'BROKER UNOBSERVED'}`;
       root.querySelector('[data-module-plugins]').textContent=`${tooling.plugins?.count || tooling.plugins?.items?.length || 0} ACTIVE`;
-      root.querySelector('[data-module-env]').textContent=`${tooling.environments.filter(item=>item.ok===true).length}/${tooling.environments.length || 0}`;
+      root.querySelector('[data-module-env]').textContent=tooling.environments.length ? `${tooling.environments.filter(item=>item.ok===true).length}/${tooling.environments.length}` : tooling.loading ? 'SCANNING' : 'UNOBSERVED';
       root.querySelector('[data-module-catalog]').textContent=`${tooling.actions.length || tooling.catalog?.summary?.tools || 0} ACTIONS`;
       root.querySelector('[data-module-skills]').textContent=`${tooling.skills?.count || 0} / ${tooling.skills?.candidateCount || 0}`;
       root.querySelectorAll('[data-tooling-module]').forEach(button=>button.classList.toggle('selected',button.dataset.toolingModule===tooling.selectedModule));

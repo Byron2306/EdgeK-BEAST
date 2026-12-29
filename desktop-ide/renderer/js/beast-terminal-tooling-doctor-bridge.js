@@ -25,6 +25,7 @@
     try {
       const response = await fetch(target, {
         method: options.method || 'GET',
+        priority: path.startsWith('/edgek/ide/tooling-snapshot') ? 'high' : 'auto',
         headers: options.body ? {'Content-Type':'application/json'} : undefined,
         body: options.body ? JSON.stringify(options.body) : undefined,
         signal: t.signal
@@ -307,7 +308,7 @@
       const params=new URLSearchParams();
       if (root()) params.set('root_path',root());
       if (activeFile()) params.set('active_file',activeFile());
-      const gatewaySnapshot=await safeGet(`/edgek/ide/tooling-snapshot?${params}`,7000);
+      const gatewaySnapshot=await safeGet(`/edgek/ide/tooling-snapshot?${params}`,22000);
       if (gatewaySnapshot.ok) {
         snapshot={
           ...(localSnapshot || {}), ...gatewaySnapshot.data,
@@ -316,6 +317,9 @@
         };
       } else {
         snapshot=localSnapshot;
+      }
+      if (Array.isArray(snapshot?.environments)) {
+        BeastStore.patch('tooling',{environments:snapshot.environments});
       }
       const extras={local};
       const endpoints={
@@ -326,10 +330,10 @@
         skillCandidates:'/edgek/skills/candidates?limit=100',capabilityPlane:'/edgek/capability-plane/summary?limit=120'
       };
       await Promise.all(Object.entries(endpoints).map(async ([key,path]) => { extras[key]=await safeGet(path,4500); }));
-      if (!snapshot) snapshot={ok:false,status:'warning',source:'unavailable'};
+      if (!snapshot) snapshot={ok:false,status:'warning',source:'unavailable',error:gatewaySnapshot.error};
       const data=normalizeTooling(snapshot,extras);
       const failures=Object.values(extras).filter(item => item && item.ok===false).length;
-      BeastStore.patch('tooling',{...data,loading:false,error:snapshot.ok===false && failures ? `${failures} tooling route(s) unavailable.` : '',updatedAt:Date.now()});
+      BeastStore.patch('tooling',{...data,loading:false,error:snapshot.ok===false ? (snapshot.error || 'Tooling snapshot unavailable') : failures ? `${failures} tooling route(s) unavailable.` : '',updatedAt:Date.now()});
       BeastStore.addLedger(`Tooling Forge refreshed · ${data.mcp.builtin_tool_count || 0} built-in MCP tools · ${data.servers.length} broker servers · ${data.skills.count || 0} meta skills`);
       return data;
     })().finally(() => { toolingPromise=null; });
