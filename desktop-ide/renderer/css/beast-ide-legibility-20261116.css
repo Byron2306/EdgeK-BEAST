@@ -31,17 +31,38 @@
   grid-template-columns: minmax(0, 1.2fr) minmax(220px, 0.8fr) auto;
   grid-template-areas:
     "root picker state"
-    "status status status";
+    "status status status"
+    "tools tools zoom";
   align-items: end;
   gap: 10px 14px;
   min-height: 0;
   margin-bottom: 0;
   padding: 10px 12px;
 }
-#beastPageOutlet .beast-workspace-page .cortex-root { grid-area: root; }
+#beastPageOutlet .beast-workspace-page .cortex-root-block {
+  grid-area: root;
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr);
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+}
+#beastPageOutlet .beast-workspace-page .cortex-root-block > img {
+  grid-row: span 2;
+  width: 30px;
+  height: 30px;
+  object-fit: contain;
+}
+#beastPageOutlet .beast-workspace-page .cortex-intelligence {
+  grid-area: tools;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+#beastPageOutlet .beast-workspace-page .cortex-view-controls { grid-area: zoom; justify-self: end; }
 #beastPageOutlet .beast-workspace-page .cortex-model-picker { grid-area: picker; min-width: 0; }
 #beastPageOutlet .beast-workspace-page .beast-workspace-state {
-  grid-area: state;
+  grid-column: 2;
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
@@ -334,7 +355,9 @@
       "root"
       "picker"
       "state"
-      "status";
+      "status"
+      "tools"
+      "zoom";
   }
   #beastPageOutlet .beast-workspace-page .cortex-layout.has-agent-panel.agent-open,
   #beastPageOutlet .beast-workspace-page .cortex-layout.has-agent-panel.ai-open {

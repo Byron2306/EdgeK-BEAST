@@ -324,7 +324,7 @@
         </div>
         <span data-pair-coding-status role="status"></span>
         <div class="cortex-root-block">
-          <img src="${BeastAssets.icon('workspace')}" alt="">
+          <img src="${BeastAssets.icon('workspace')}" width="30" height="30" alt="">
           <div class="cortex-root"><span class="tiny">ACTIVE WORKSPACE</span><strong data-workspace-root>No workspace selected</strong><div class="cortex-workspace-folders" data-workspace-folders></div></div>
           <div class="beast-workspace-state"><span class="beast-pill" data-workspace-count>0 files</span><span class="beast-pill" data-model-count>0 open files</span><span class="beast-pill" data-workspace-dirty>clean</span></div>
         </div>
