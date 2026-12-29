@@ -110,11 +110,22 @@ class ArdaGen21StateGuard:
         self.r24c_socket_path = Path(r24c_socket_path) if r24c_socket_path else None
         self.require_r24c = bool(require_r24c)
         self.gen21_pkg_parent = Path(gen21_pkg_parent) if gen21_pkg_parent else None
+        self._stat_cache: Optional[Tuple[Tuple[Tuple[int, int], ...], ArdaGen21Appraisal, float]] = None
 
     def _read_live_boot_id(self) -> Optional[str]:
         try:
             val = self.boot_id_path.read_text(encoding="utf-8").strip()
             return val or None
+        except OSError:
+            return None
+
+    def _stat_fingerprint(self) -> Optional[Tuple[Tuple[int, int], ...]]:
+        try:
+            fps = []
+            for fp in (self.boot_id_path, self.ring0_restore_path, self.attestation_path, self.deployment_signed_path):
+                st = fp.stat()
+                fps.append((st.st_mtime_ns, st.st_size))
+            return tuple(fps)
         except OSError:
             return None
 
@@ -125,6 +136,11 @@ class ArdaGen21StateGuard:
     ) -> ArdaGen21Appraisal:
         """Fail-closed appraisal of live host boot binding, TPM attestation & signed GEN21 deployment."""
         now = time.time() if now_epoch_s is None else float(now_epoch_s)
+        if now_epoch_s is None:
+            fp_now = self._stat_fingerprint()
+            cached = self._stat_cache
+            if fp_now is not None and cached is not None and cached[0] == fp_now and (now - cached[2]) < 5.0:
+                return cached[1]
 
         live_boot = self._read_live_boot_id()
         if not live_boot:
@@ -214,7 +230,7 @@ class ArdaGen21StateGuard:
         if dep_issued is None or dep_expires is None or now < dep_issued or now >= dep_expires:
             return ArdaGen21Appraisal(False, "DEPLOYMENT_EXPIRED_OR_NOT_YET_VALID", boot_id=live_boot, generation=r0_gen, manifest_id=att_manifest_id)
 
-        return ArdaGen21Appraisal(
+        result = ArdaGen21Appraisal(
             ok=True,
             reason="ARDA_GEN21_HOST_APPRAISAL_OK",
             boot_id=live_boot,
@@ -226,6 +242,11 @@ class ArdaGen21StateGuard:
                 ("policy_generation", str(ring0.get("policy_generation") or "")),
             ),
         )
+        if now_epoch_s is None:
+            fp_now = self._stat_fingerprint()
+            if fp_now is not None:
+                self._stat_cache = (fp_now, result, now)
+        return result
 
     def _import_gen21_modules(self) -> Tuple[Any, Any]:
         if self.gen21_pkg_parent is not None:
