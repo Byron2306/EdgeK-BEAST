@@ -42,6 +42,32 @@ jobs:
       - name: Native package directory
         shell: bash
         run: node scripts/beast-phase6-platform-gate.js --desktop . --target local --package --json phase6_7_${{ runner.os }}_package.json
+      - name: Print gate receipt details
+        if: always()
+        shell: bash
+        run: |
+          node -e '
+            const fs = require("fs");
+            for (const f of fs.readdirSync(".").filter(n => /^phase6_7_.*\.json$/.test(n))) {
+              const d = JSON.parse(fs.readFileSync(f, "utf8"));
+              console.log("=== " + f + " status=" + d.status);
+              for (const c of d.checks || []) {
+                if (c.passed === true) continue;
+                const detail = c.detail || {};
+                console.log(JSON.stringify({
+                  name: c.name,
+                  passed: c.passed,
+                  status: c.status || null,
+                  reason: c.reason || null,
+                  error: c.error || detail.error || null,
+                  returncode: detail.returncode,
+                  failed: detail.failed || (detail.detail && detail.detail.failed) || null,
+                  stderr_tail: String(detail.stderr_tail || (detail.detail && detail.detail.stderr_tail) || "").slice(-2500),
+                  stdout_tail: String(detail.stdout_tail || (detail.detail && detail.detail.stdout_tail) || "").slice(-2500),
+                }));
+              }
+            }
+          '
       - uses: actions/upload-artifact@v4
         with:
           name: phase6-7-${{ runner.os }}
