@@ -115,6 +115,24 @@ async def observe_commons(app):
 
 
 def install_native_ide(app):
+    if Path("/run/beast-nim-relay-token").is_file():
+        from starlette.middleware.trustedhost import TrustedHostMiddleware
+        from starlette.responses import PlainTextResponse
+
+        class WorkstationOrigin:
+            def __init__(self, app):
+                self.app = app
+
+            async def __call__(self, scope, receive, send):
+                if scope["type"] == "http":
+                    headers = dict(scope["headers"])
+                    origin = headers.get(b"origin")
+                    if origin and origin != b"http://" + headers.get(b"host", b""):
+                        return await PlainTextResponse("Workstation origin required", 403)(scope, receive, send)
+                return await self.app(scope, receive, send)
+
+        app.add_middleware(WorkstationOrigin)
+        app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "[::1]"])
     if os.getenv("BEAST_IDE_COMMONS_DISCOVERY") == "1":
         @app.on_event("startup")
         async def start_discovery():

@@ -55,7 +55,7 @@
         </label>
         <div class="beast-workspace-state">
           <button type="button" class="beast-button secondary" data-workspace-action="pair-model-refresh">Refresh models</button>
-          <button type="button" class="beast-button secondary" data-workspace-action="pair-model-nim">Verify Nemotron</button>
+          <button type="button" class="beast-button secondary" data-workspace-action="pair-model-nim" title="Sends one short hosted test prompt for the selected NVIDIA model, or Nemotron Lightning by default">Verify NVIDIA model</button>
           <span class="beast-pill" data-workspace-count>0 files</span>
           <span class="beast-pill" data-model-count>0 open files</span>
           <span class="beast-pill" data-workspace-dirty>clean</span>
@@ -123,6 +123,8 @@
         const auto = selected?.governedAuto || window.BeastModelAgentBridge?.isAutoRoute?.(codingPicker.value);
         codingStatus.textContent = auto
           ? 'Auto (BEAST governed): the capability router picks a lane per task family.'
+          : selected?.hostedPicker && !selected.inferenceVerified
+          ? (selected.hostedConnected ? 'Selected. Click Verify NVIDIA model to test this model.' : 'Listed. Hosted NVIDIA requests are disabled on this gateway.')
           : `Pinned through the governed path: ${selected?.label || codingPicker.value}`;
       } catch (error) {
         codingStatus.textContent = String(error.message || error);
@@ -132,6 +134,15 @@
 
     async function refreshCodingPicker(verifyHosted) {
       if (modelActionPending || BeastStore.get().aiCoding?.streaming) return;
+      if (verifyHosted) {
+        const selected = BeastModelAgentBridge.findRoute(codingPicker.value);
+        const target = selected?.hostedPicker ? selected : BeastStore.get().models.registry.find(row => row.hostedPicker && row.model === 'nvidia/nemotron-3.5-lightning-30b-a3b');
+        if (target && !target.hostedConnected) {
+          codingStatus.textContent = 'NVIDIA models are listed. Hosted requests are disabled on this gateway.';
+          return;
+        }
+        if (!window.confirm('Send one short test prompt to ' + (target?.model || 'NVIDIA Nemotron Lightning') + '? Your NVIDIA account may be billed.')) return;
+      }
       modelActionPending = true;
       renderCodingPicker(BeastStore.get());
       codingStatus.textContent = verifyHosted ? 'Verifying with a fixed test prompt…' : 'Refreshing model inventory…';
@@ -140,7 +151,7 @@
           ? await BeastModelAgentBridge.verifyHostedNemotron({signal})
           : await BeastModelAgentBridge.refreshModels({signal});
         codingStatus.textContent = verifyHosted
-          ? 'Nemotron verified. Select it in the model picker to use it.'
+          ? 'NVIDIA returned a completion for the tested model.'
           : `${result.registry.length} governed lane(s) available.${result.error ? ' ' + result.error : ''}`;
       } catch (error) {
         codingStatus.textContent = String(error.message || error);

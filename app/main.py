@@ -1549,7 +1549,7 @@ async def edgek_verify_nim_picker_model(payload: Dict[str, Any] = None):
     if not record or not record.enabled:
         raise HTTPException(status_code=409, detail="Hosted NVIDIA NIM is disabled")
     async with httpx.AsyncClient(timeout=18.0) as client:
-        return await verify_hosted_nemotron(client, os.environ.get("NVIDIA_API_KEY", "").strip())
+        return await verify_hosted_nemotron(client, os.environ.get("NVIDIA_API_KEY", "").strip(), model=payload.get("model", "nvidia/nemotron-3.5-lightning-30b-a3b"))
 
 
 @app.post("/edgek/providers/nvidia-nim/live-smoke")

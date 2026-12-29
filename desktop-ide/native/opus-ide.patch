@@ -1,5 +1,11 @@
 --- a/app/main.py
 +++ b/app/main.py
+@@ -1566,4 +1566,4 @@
+     if not record or not record.enabled:
+         raise HTTPException(status_code=409, detail="Hosted NVIDIA NIM is disabled")
+     async with httpx.AsyncClient(timeout=18.0) as client:
+-        return await verify_hosted_nemotron(client, os.environ.get("NVIDIA_API_KEY", "").strip())
++        return await verify_hosted_nemotron(client, os.environ.get("NVIDIA_API_KEY", "").strip(), model=payload.get("model", "nvidia/nemotron-3.5-lightning-30b-a3b"))
 @@ -2943,144 +2943,4 @@
 -def _latest_json_receipt(directory: Path, pattern: str) -> tuple[Dict[str, Any], Path | None]:
 -    """Read the newest local evidence receipt without following external paths."""
