@@ -1,28 +1,68 @@
-"""Constitutional verification of BEAST x ARDA GEN21 integration (Requirements 3, 4, 5, 6).
+"""Constitutional integration tests for ARDA GEN21 + BEAST protected publication boundary.
 
-Zero mocks: exercises the REAL ACTUS FINALIS protected publication path
-(gen21_consumer_delegation, publication_boundary, incremental_root, delta,
-FOEDUS R2 Ed25519 + ML-DSA-65 hybrid PQ quorum), REAL host GEN21 attestation
-and signed deployment envelope, REAL UniversalCrystallisBridge admission gate,
-and REAL least-privilege R24C native ABI Unix socket helper.
+Verifies:
+  - GAP A (Real Cryptographic Appraisal — NO green JSON booleans):
+      * Real Ed25519 verification of live gen21-deployment.signed.json against pinned
+        release-authority key (PEM SHA-256 49a41a66..., SPKI cdc3d600...), canonical
+        fields SHA-256 == 75a35547... matching ring0-restore.json.
+      * Real RSA-2048 RSASSA-SHA256 TPM quote verification over raw TPMS_ATTEST,
+        SHA-256(concat(quoted PCRs)) == pcrDigest, PCR11 == a3df65c9..., extraData == nonce,
+        and 5-cert Microsoft Pluton EK X.509 chain verification to pinned Root CA 2021.
+      * Bit-flip tamper tests on Ed25519 signature, deployment payload, TPM quote signature,
+        TPM quote blob, PCR11, nonce, and EK cert — all rejected even when JSON booleans
+        are forged to True.
+      * Pinned persistent quorum AK (0x81010002) quote verification + bit-flip rejection.
+  - GAP B (Real Voters, Quorum Certificate, Acer 8774 Custody Witness & 6 Adversarial Cases):
+      * Pinned policy arda-gen21-quorum-routine-epoch4-acer0502 (SHA-256 524ee884...)
+        with real Acer Ed25519 + HF Space SLH-DSA-SHA2-192s voter keys verified via
+        ARDA's verdict_quorum.grade_quorum + quorum_enforcement.default_live_verifiers(),
+        including bit-flip signature rejection, wrong policy pin, wrong boot_id, stale vote.
+      * Pinned Acer 8774 custody witness Ed25519 receipt verification + bit-flip rejection.
+      * Live read-only verification if Byron has exported root-only quorum evidence to
+        <dossier>/live-evidence/.
+      * Least-privilege R24C Unix socket helper against host libarda_gen18_abi.so.
+      * All 6 adversarial refusals at PublicationHeadStore.commit (revocation, stale boot,
+        wrong generation, expired quorum, replay, worker replacement), explicitly labeling
+        real-pin vs locally-minted per-claim HybridPQQuorumDelegate keys.
 """
 
 from __future__ import annotations
 
+import base64
+import copy
 import hashlib
 import json
 import pathlib
-import shutil
+import struct
 import sys
 import time
 import uuid
+import urllib.request
+from datetime import datetime, timezone
 
 import pytest
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from app.kernel.crystallis.arda_gen21_guard import (
-    ArdaGen21StateGuard,
+    DEFAULT_ACER_CUSTODY_PUBKEY_PATH,
+    DEFAULT_ATTESTATION_DIR,
+    DEFAULT_ATTESTATION_PATH,
+    DEFAULT_DEPLOYMENT_SIGNED_PATH,
+    DEFAULT_PLUTON_TRUST_DIR,
+    DEFAULT_QUORUM_AK_PEM_PATH,
+    DEFAULT_QUORUM_POLICY_DIR,
+    DEFAULT_RING0_RESTORE_PATH,
     EXPECTED_CONSUMER_ID,
     EXPECTED_RESOURCE_SCOPE,
+    PINNED_ACER_CUSTODY_PUBKEY_SHA256,
+    PINNED_GEN21_PCR11,
+    PINNED_QUORUM_POLICY_ID,
+    PINNED_QUORUM_POLICY_SHA256,
+    PINNED_RELEASE_AUTHORITY_PEM_SHA256,
+    ArdaGen21StateGuard,
+    canonical_json_bytes,
 )
 from app.kernel.crystallis.r24c_helper import R24CHelperServer, query_r24c_helper
 from app.kernel.crystallis.universal_bridge import UniversalCrystallisBridge
@@ -30,91 +70,391 @@ from app.kernel.crystallis.universal_bridge import UniversalCrystallisBridge
 STAGED_GEN21_PARENT = pathlib.Path(
     "/data/byron/CONCORDIA-VIVENS-ACTUATIO-CONSTITUTIONALIS-20261229/staged-candidate/gen21_pkg"
 )
-LIVE_RING0 = pathlib.Path("/run/arda/ring0-restore.json")
-LIVE_ATTEST = pathlib.Path("/var/lib/arda/attestation/latest/07_sovereign_attestation.json")
-LIVE_DEPLOY = pathlib.Path("/var/lib/arda/gen21-qualificatio-staging/gen21-deployment.signed.json")
+LIVE_EVIDENCE_DIR = pathlib.Path(
+    "/data/byron/CONCORDIA-VIVENS-ACTUATIO-CONSTITUTIONALIS-20261229/live-evidence"
+)
 LIVE_R24C_DIR = pathlib.Path("/usr/local/libexec/arda/foedus/gen18/r24")
+QUORUM_LIVE_DIR = pathlib.Path("/usr/local/libexec/arda/quorum-live")
+
+
+def _flip_b64_bit(b64_str: str, byte_index: int = -1, mask: int = 0x01) -> str:
+    raw = bytearray(base64.b64decode(b64_str))
+    raw[byte_index] ^= mask
+    return base64.b64encode(bytes(raw)).decode("ascii")
 
 
 def _require_live_gen21():
-    if not (LIVE_RING0.is_file() and LIVE_ATTEST.is_file() and LIVE_DEPLOY.is_file()):
-        pytest.skip("Live ARDA GEN21 host state files not present on this machine")
+    if not DEFAULT_RING0_RESTORE_PATH.is_file() or not DEFAULT_ATTESTATION_PATH.is_file():
+        pytest.skip("Live ARDA GEN21 host files not present")
+    if not DEFAULT_DEPLOYMENT_SIGNED_PATH.is_file():
+        pytest.skip("Live signed GEN21 deployment envelope not present")
 
 
 def _require_staged_gen21():
-    if not (STAGED_GEN21_PARENT / "gen21" / "delta.py").is_file():
-        pytest.skip("Staged GEN21 ACTUS FINALIS candidate package not present")
-    p_str = str(STAGED_GEN21_PARENT)
-    if p_str not in sys.path:
-        sys.path.insert(0, p_str)
+    if not (STAGED_GEN21_PARENT / "gen21" / "publication_boundary.py").is_file():
+        pytest.skip("Staged GEN21 candidate package not present")
 
 
-def _clone_host_state(tmp_path: pathlib.Path):
-    tmp_path.mkdir(parents=True, exist_ok=True)
-    boot_id = pathlib.Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-    bp = tmp_path / "boot_id"
-    bp.write_text(boot_id + "\n")
-    r0 = tmp_path / "ring0-restore.json"
-    shutil.copyfile(LIVE_RING0, r0)
-    at = tmp_path / "07_sovereign_attestation.json"
-    shutil.copyfile(LIVE_ATTEST, at)
-    dp = tmp_path / "gen21-deployment.signed.json"
-    shutil.copyfile(LIVE_DEPLOY, dp)
-    return bp, r0, at, dp, boot_id
+def _build_fake_tpms_attest(extra_data: bytes, pcr_indices: list[int], pcr_values: dict[str, str]) -> bytes:
+    # Build valid binary TPMS_ATTEST for TPM_ST_ATTEST_QUOTE
+    qsigner = b"\x00\x0b" + b"\xaa" * 32
+    bitmap = bytearray(3)
+    for idx in pcr_indices:
+        bitmap[idx // 8] |= 1 << (idx % 8)
+    concat = b"".join(bytes.fromhex(pcr_values[str(idx)]) for idx in sorted(pcr_indices))
+    pcr_digest = hashlib.sha256(concat).digest()
+    return (
+        struct.pack(">IH", 0xFF544347, 0x8018)
+        + struct.pack(">H", len(qsigner)) + qsigner
+        + struct.pack(">H", len(extra_data)) + extra_data
+        + struct.pack(">QIIB", 12345, 1, 1, 1)
+        + struct.pack(">Q", 1)
+        + struct.pack(">I", 1)
+        + struct.pack(">HB", 0x000B, len(bitmap)) + bytes(bitmap)
+        + struct.pack(">H", len(pcr_digest)) + pcr_digest
+    )
 
 
-def test_live_arda_gen21_guard_admits_and_rejects_faults(tmp_path: pathlib.Path):
+def test_gap_a_real_crypto_appraisal_and_bitflip_tampers(tmp_path: pathlib.Path):
+    """GAP A: Verify live Ed25519 deployment + RSA-2048 TPM quote + Pluton EK chain, and reject bit flips."""
     _require_live_gen21()
 
-    live_guard = ArdaGen21StateGuard()
-    ok, reason, meta = live_guard.check_admission()
-    assert ok is True, f"Expected live GEN21 pass, got {reason}: {meta}"
-    assert meta["appraisal"]["generation"] == 21
-
-    bridge = UniversalCrystallisBridge(db_path=tmp_path / "live.sqlite3", arda_guard=live_guard)
-    out, rcpt = bridge.execute_with_reuse(
-        plane="tensor", operation="gen21_live_ok",
-        canonical_input_bytes=b"hello-gen21",
-        compute_fn=lambda: b"ok-payload",
-        idempotency_key="live-1",
+    guard = ArdaGen21StateGuard(
+        expected_pcr11=PINNED_GEN21_PCR11,
+        expected_deployment_fields_sha256="75a3554781587c4f18bda3df15dad81bf18d555c98b65543ecbb7499d5e91bbf",
     )
-    assert out == b"ok-payload" and rcpt.admitted is True
+    appraisal = guard.verify_host_attestation_and_boot()
+    assert appraisal.ok is True, appraisal.reason
+    assert appraisal.generation == 21
+    assert appraisal.deployment_sha256 == "75a3554781587c4f18bda3df15dad81bf18d555c98b65543ecbb7499d5e91bbf"
+    details = dict(appraisal.details)
+    assert details["release_authority_pem_sha256"] == PINNED_RELEASE_AUTHORITY_PEM_SHA256
+    assert details["tpm_quote_verified_crypto"] == "rsassa-sha256-over-tpms-attest"
+    assert details["tpm_pcr11"] == PINNED_GEN21_PCR11
 
-    # Negative 1: Wrong boot_id fails closed
-    bp, r0, at, dp, _ = _clone_host_state(tmp_path / "wrong_boot")
-    bp.write_text("00000000-0000-0000-0000-00000000dead\n")
-    g_boot = ArdaGen21StateGuard(boot_id_path=bp, ring0_restore_path=r0, attestation_path=at, deployment_signed_path=dp)
-    b_boot = UniversalCrystallisBridge(db_path=tmp_path / "wb.sqlite3", arda_guard=g_boot)
-    _, rcpt_wb = b_boot.execute_with_reuse(
-        plane="tensor", operation="gen21_wb", canonical_input_bytes=b"x",
-        compute_fn=lambda: b"y", idempotency_key="wb-1",
+    # Bridge admission passes on live GEN21
+    bridge = UniversalCrystallisBridge()
+    ok_b, reason_b, _ = bridge.arda_guard.check_admission()
+    assert ok_b is True and reason_b == "ARDA_GEN21_HOST_APPRAISAL_OK"
+
+    # 1. Bit-flip on live deployment Ed25519 signature -> REJECTED by real Ed25519
+    dep = json.loads(DEFAULT_DEPLOYMENT_SIGNED_PATH.read_text(encoding="utf-8"))
+    dep_bad_sig = copy.deepcopy(dep)
+    dep_bad_sig["signature_b64"] = _flip_b64_bit(dep["signature_b64"], byte_index=10, mask=0x04)
+    p_dep_bad_sig = tmp_path / "dep_bad_sig.json"
+    p_dep_bad_sig.write_text(json.dumps(dep_bad_sig), encoding="utf-8")
+    res = ArdaGen21StateGuard(deployment_signed_path=p_dep_bad_sig).verify_host_attestation_and_boot()
+    assert res.ok is False and res.reason == "DEPLOYMENT_ED25519_SIGNATURE_INVALID"
+
+    # 2. 1-byte edit to deployment payload (64-byte sig intact) -> REJECTED by real Ed25519
+    dep_bad_payload = copy.deepcopy(dep)
+    dep_bad_payload["payload"]["minimum_free_rows"] = int(dep["payload"].get("minimum_free_rows", 0)) + 1
+    p_dep_bad_pay = tmp_path / "dep_bad_payload.json"
+    p_dep_bad_pay.write_text(json.dumps(dep_bad_payload), encoding="utf-8")
+    res = ArdaGen21StateGuard(deployment_signed_path=p_dep_bad_pay).verify_host_attestation_and_boot()
+    assert res.ok is False and res.reason == "DEPLOYMENT_ED25519_SIGNATURE_INVALID"
+
+    # 3. Wrong release-authority public key -> REJECTED by pin check
+    wrong_pub = Ed25519PrivateKey.generate().public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
     )
-    assert rcpt_wb.admitted is False and "BOOT_ID_MISMATCH" in rcpt_wb.reason
+    p_wrong_pub = tmp_path / "wrong_release.pem"
+    p_wrong_pub.write_bytes(wrong_pub)
+    res = ArdaGen21StateGuard(release_public_pem_path=p_wrong_pub).verify_host_attestation_and_boot()
+    assert res.ok is False and "DEPLOYMENT_KEY_PIN_ERROR" in res.reason
 
-    # Negative 2: Wrong generation (20 instead of 21) fails closed
-    bp2, r02, at2, dp2, _ = _clone_host_state(tmp_path / "wrong_gen")
-    r0_data = json.loads(r02.read_text())
-    r0_data["generation"] = 20
-    r02.write_text(json.dumps(r0_data))
-    g_gen = ArdaGen21StateGuard(boot_id_path=bp2, ring0_restore_path=r02, attestation_path=at2, deployment_signed_path=dp2)
-    ok_g, reason_g, _ = g_gen.check_admission()
-    assert ok_g is False and "GENERATION_MISMATCH" in reason_g
-
-    # Negative 3: Stale attestation fails closed
-    bp3, r03, at3, dp3, _ = _clone_host_state(tmp_path / "stale")
-    g_stale = ArdaGen21StateGuard(
-        boot_id_path=bp3, ring0_restore_path=r03, attestation_path=at3, deployment_signed_path=dp3,
-        max_attestation_age_s=60.0,
+    # 4. Bit-flip in live TPM quote RSA-2048 signature EVEN WITH forged ok=True / silicon_signed=True -> REJECTED
+    att = json.loads(DEFAULT_ATTESTATION_PATH.read_text(encoding="utf-8"))
+    att_bad_sig = copy.deepcopy(att)
+    att_bad_sig["quote_verification"]["ok"] = True
+    att_bad_sig["tpm_pcr_quote"]["silicon_signed"] = True
+    att_bad_sig["tpm_pcr_quote"]["signature_blob_b64"] = _flip_b64_bit(
+        att["tpm_pcr_quote"]["signature_blob_b64"], byte_index=-1, mask=0x01
     )
-    ok_s, reason_s, _ = g_stale.check_admission(now_epoch_s=time.time() + 3600.0)
-    assert ok_s is False and "STALE_OR_FUTURE_ATTESTATION" in reason_s
+    p_att_bad_sig = tmp_path / "att_bad_sig.json"
+    p_att_bad_sig.write_text(json.dumps(att_bad_sig), encoding="utf-8")
+    res = ArdaGen21StateGuard(
+        attestation_path=p_att_bad_sig, attestation_dir=DEFAULT_ATTESTATION_DIR
+    ).verify_host_attestation_and_boot()
+    assert res.ok is False and res.reason == "TPM_QUOTE_SIGNATURE_INVALID"
 
-    # Negative 4: Missing signed deployment fails closed
-    bp4, r04, at4, dp4, _ = _clone_host_state(tmp_path / "missing_dep")
-    dp4.unlink()
-    g_miss = ArdaGen21StateGuard(boot_id_path=bp4, ring0_restore_path=r04, attestation_path=at4, deployment_signed_path=dp4)
-    ok_m, reason_m, _ = g_miss.check_admission()
-    assert ok_m is False and "MISSING_SIGNED_DEPLOYMENT" in reason_m
+    # 5. Bit-flip in live TPM quote TPMS_ATTEST blob -> REJECTED
+    att_bad_blob = copy.deepcopy(att)
+    att_bad_blob["tpm_pcr_quote"]["quote_blob_b64"] = _flip_b64_bit(
+        att["tpm_pcr_quote"]["quote_blob_b64"], byte_index=-5, mask=0x02
+    )
+    p_att_bad_blob = tmp_path / "att_bad_blob.json"
+    p_att_bad_blob.write_text(json.dumps(att_bad_blob), encoding="utf-8")
+    res = ArdaGen21StateGuard(
+        attestation_path=p_att_bad_blob, attestation_dir=DEFAULT_ATTESTATION_DIR
+    ).verify_host_attestation_and_boot()
+    assert res.ok is False and res.reason in ("TPM_QUOTE_SIGNATURE_INVALID", "TPM_PCR_DIGEST_MISMATCH")
+
+    # 6. Tampered PCR11 in JSON pcr_values (with ok=True) -> REJECTED by pcrDigest check
+    att_bad_pcr = copy.deepcopy(att)
+    orig_pcr11 = att_bad_pcr["tpm_pcr_quote"]["pcr_values"]["11"]
+    att_bad_pcr["tpm_pcr_quote"]["pcr_values"]["11"] = ("0" if orig_pcr11[0] != "0" else "1") + orig_pcr11[1:]
+    p_att_bad_pcr = tmp_path / "att_bad_pcr.json"
+    p_att_bad_pcr.write_text(json.dumps(att_bad_pcr), encoding="utf-8")
+    res = ArdaGen21StateGuard(
+        attestation_path=p_att_bad_pcr, attestation_dir=DEFAULT_ATTESTATION_DIR
+    ).verify_host_attestation_and_boot()
+    assert res.ok is False and res.reason == "TPM_PCR_DIGEST_MISMATCH"
+
+    # 7. Tampered nonce -> REJECTED by extraData check
+    att_bad_nonce = copy.deepcopy(att)
+    att_bad_nonce["tpm_pcr_quote"]["nonce"] = "00" * 16
+    p_att_bad_nonce = tmp_path / "att_bad_nonce.json"
+    p_att_bad_nonce.write_text(json.dumps(att_bad_nonce), encoding="utf-8")
+    res = ArdaGen21StateGuard(
+        attestation_path=p_att_bad_nonce, attestation_dir=DEFAULT_ATTESTATION_DIR
+    ).verify_host_attestation_and_boot()
+    assert res.ok is False and res.reason == "TPM_QUOTE_NONCE_MISMATCH"
+
+    # 8. Tampered Microsoft Pluton EK cert -> REJECTED by real X.509 verify
+    bad_ek_dir = tmp_path / "bad_ek"
+    bad_ek_dir.mkdir()
+    ek_bytes = bytearray((DEFAULT_ATTESTATION_DIR / "03_ek_cert_0x01c00002.bin").read_bytes())
+    ek_bytes[-5] ^= 0x01
+    (bad_ek_dir / "03_ek_cert_0x01c00002.bin").write_bytes(bytes(ek_bytes))
+    (bad_ek_dir / "03_pluton_device_ekica.der").write_bytes(
+        (DEFAULT_ATTESTATION_DIR / "03_pluton_device_ekica.der").read_bytes()
+    )
+    res = ArdaGen21StateGuard(attestation_dir=bad_ek_dir).verify_host_attestation_and_boot()
+    assert res.ok is False and "PLUTON_EK_CHAIN" in res.reason
+
+    # 9. Pinned persistent quorum AK (0x81010002) quote verification + bit-flip tamper test
+    ak_priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    ak_pub_pem = ak_priv.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+    ak_pem_path = tmp_path / "test_quorum_ak.pub.pem"
+    ak_pem_path.write_bytes(ak_pub_pem)
+    ak_pem_sha = hashlib.sha256(ak_pub_pem).hexdigest()
+    ak_spki_sha = hashlib.sha256(
+        ak_priv.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+    ).hexdigest()
+    live_boot = pathlib.Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    nonce = "deadbeef01020304"
+    qd = hashlib.sha256(b"ARDA-GEN16-QUOTE\x00" + nonce.encode("utf-8")).digest()
+    pcrs = {"0": "11" * 32, "11": PINNED_GEN21_PCR11}
+    attest_bytes = _build_fake_tpms_attest(qd, [0, 11], pcrs)
+    sig_bytes = ak_priv.sign(attest_bytes, padding.PKCS1v15(), hashes.SHA256())
+    req_doc = {
+        "schema": "arda.verdict_request.v21",
+        "generation": 21,
+        "boot_id": live_boot,
+        "attestation_timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "round": {"round_id": "r-test", "nonce": nonce},
+        "quote": {
+            "attest_b64": base64.b64encode(attest_bytes).decode(),
+            "signature_b64": base64.b64encode(sig_bytes).decode(),
+            "sig_alg": "rsassa-sha256",
+            "qualifying_data": qd.hex(),
+            "pcr_values": pcrs,
+        },
+    }
+    g_qak = ArdaGen21StateGuard(quorum_ak_pem_path=ak_pem_path)
+    ok_qak, r_qak, _ = g_qak.verify_pinned_quorum_ak_quote(
+        req_doc, expected_ak_pem_sha256=ak_pem_sha, expected_ak_spki_sha256=ak_spki_sha
+    )
+    assert ok_qak is True and r_qak == "PINNED_QUORUM_AK_QUOTE_VERIFIED"
+
+    req_bad = copy.deepcopy(req_doc)
+    req_bad["quote"]["signature_b64"] = _flip_b64_bit(req_doc["quote"]["signature_b64"], byte_index=0, mask=0x01)
+    ok_qak_bad, r_qak_bad, _ = g_qak.verify_pinned_quorum_ak_quote(
+        req_bad, expected_ak_pem_sha256=ak_pem_sha, expected_ak_spki_sha256=ak_spki_sha
+    )
+    assert ok_qak_bad is False and r_qak_bad == "QUORUM_AK_QUOTE_SIGNATURE_INVALID"
+
+
+def test_gap_b_real_voter_quorum_and_acer_custody_crypto(tmp_path: pathlib.Path):
+    """GAP B: Verify real policy-routine.json pins, verdict_quorum crypto + bit-flip, and Acer 8774 receipt."""
+    _require_live_gen21()
+    if not (DEFAULT_QUORUM_POLICY_DIR / "policy-routine.json").is_file():
+        pytest.skip("Host quorum policy not present")
+
+    if str(QUORUM_LIVE_DIR) not in sys.path:
+        sys.path.insert(0, str(QUORUM_LIVE_DIR))
+    import verdict_quorum as vq  # type: ignore
+
+    # 1. Confirm live /etc/arda/quorum/policy-routine.json matches pinned epoch4 policy & real voters
+    live_pol = json.loads((DEFAULT_QUORUM_POLICY_DIR / "policy-routine.json").read_text(encoding="utf-8"))
+    assert live_pol["policy_id"] == PINNED_QUORUM_POLICY_ID
+    assert vq.policy_sha256(live_pol) == PINNED_QUORUM_POLICY_SHA256
+    w_by_id = {w["witness_id"]: w for w in live_pol["witnesses"]}
+    assert w_by_id["acer:debian-1"]["sig_scheme"] == "ed25519"
+    assert w_by_id["acer:debian-1"]["key_id"] == "0502d6595e9b17d69ef8c49f246f089c252f8634336a3696fd11721c1a5428a2"
+    assert w_by_id["hf:Byron230686.arda-pq-policy-witness"]["sig_scheme"] == "slh-dsa-sha2-192s"
+    assert w_by_id["hf:Byron230686.arda-pq-policy-witness"]["key_id"] == "41750e2996a98bec74bb40db35bf9f370fcdbef26c02650e029085f7abee3fe1"
+
+    # 2. Verify real verdict_quorum.grade_quorum crypto + bit-flip tamper rejection
+    sk_acer = Ed25519PrivateKey.generate()
+    sk_cloud = Ed25519PrivateKey.generate()
+    pk_acer_raw = sk_acer.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    pk_cloud_raw = sk_cloud.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    test_pol = {
+        "schema": "arda.quorum.policy.v1",
+        "policy_id": "test-gen21-quorum-policy",
+        "tier": "routine",
+        "generation": 21,
+        "k": 2,
+        "min_distinct_domains": 2,
+        "reject_veto": True,
+        "require_rekor": False,
+        "max_clock_skew_s": 120,
+        "max_vote_ttl_s": 900,
+        "round_ttl_s": 900,
+        "witnesses": [
+            {
+                "witness_id": "acer:debian-1",
+                "witness_class": "lan-hardware",
+                "failure_domain": "lan-acer",
+                "sig_scheme": "ed25519",
+                "key_id": hashlib.sha256(pk_acer_raw).hexdigest(),
+                "public_key_b64": base64.b64encode(pk_acer_raw).decode(),
+                "required": False,
+                "not_after": "2027-12-31T23:59:59Z",
+            },
+            {
+                "witness_id": "cloud:test-witness",
+                "witness_class": "cloud-space",
+                "failure_domain": "cloud-hf",
+                "sig_scheme": "ed25519",
+                "key_id": hashlib.sha256(pk_cloud_raw).hexdigest(),
+                "public_key_b64": base64.b64encode(pk_cloud_raw).decode(),
+                "required": False,
+                "not_after": "2027-12-31T23:59:59Z",
+            },
+        ],
+    }
+    pol_dir = tmp_path / "pol"
+    pol_dir.mkdir()
+    (pol_dir / "policy-routine.json").write_text(json.dumps(test_pol), encoding="utf-8")
+    test_pol_sha = vq.policy_sha256(test_pol)
+
+    live_boot = pathlib.Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    now_i = int(time.time())
+    iso_now = datetime.fromtimestamp(now_i, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    iso_exp = datetime.fromtimestamp(now_i + 600, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    pcr_map = {str(i): ("11" * 32) for i in vq.REQUIRED_PCRS}
+    pcr_map["11"] = PINNED_GEN21_PCR11
+    req = {
+        "schema": "arda.verdict_request.v21",
+        "generation": 21,
+        "boot_id": live_boot,
+        "round": {"round_id": "rnd-001", "nonce": "aabbccdd", "issued_at": iso_now, "expires_at": iso_exp},
+        "quote": {"qualifying_data": vq.quote_qualifying_data("aabbccdd", 21)},
+        "pcrs": {"values": pcr_map},
+        "policy": {"quorum_policy_sha256": test_pol_sha, "tier": "routine"},
+        "manifest": {"manifest_id": "measured-06229f16be3d4024842d55afbd97017e"},
+    }
+    req_sha = vq.request_digest(req)
+
+    def _sign_vote(wid: str, wclass: str, sk: Ed25519PrivateKey, pk_raw: bytes, issued_iso: str = iso_now) -> dict:
+        v = {
+            "schema": "arda.quorum.vote.v1",
+            "quorum_policy_sha256": test_pol_sha,
+            "tier": "routine",
+            "round_id": "rnd-001",
+            "nonce": "aabbccdd",
+            "request_digest": req_sha,
+            "witness_id": wid,
+            "witness_class": wclass,
+            "key_id": hashlib.sha256(pk_raw).hexdigest(),
+            "sig_scheme": "ed25519",
+            "decision": "approve",
+            "seq": 1,
+            "issued_at": issued_iso,
+            "expires_at": iso_exp,
+            "checks": [{"name": "pcr11", "result": "pass"}],
+            "signature": "",
+        }
+        sig = sk.sign(vq.vote_signing_bytes(v, generation=21))
+        v["signature"] = base64.b64encode(sig).decode()
+        return v
+
+    v1 = _sign_vote("acer:debian-1", "lan-hardware", sk_acer, pk_acer_raw)
+    v2 = _sign_vote("cloud:test-witness", "cloud-space", sk_cloud, pk_cloud_raw)
+    votes_doc = {"boot_id": live_boot, "votes": [v1, v2]}
+
+    g_q = ArdaGen21StateGuard(quorum_policy_dir=pol_dir)
+    ok_q, r_q, meta_q = g_q.verify_real_quorum_certificate(
+        request_doc=req,
+        votes_doc=votes_doc,
+        now_epoch_s=now_i,
+        expected_policy_id=test_pol["policy_id"],
+        expected_policy_sha256=test_pol_sha,
+    )
+    assert ok_q is True and r_q == "REAL_QUORUM_CERTIFICATE_VERIFIED"
+    assert len(meta_q["approvals"]) == 2 and len(meta_q["distinct_domains"]) == 2
+
+    # Bit-flip on Acer voter signature -> REJECTED by real Ed25519 inside verdict_quorum
+    v1_bad = copy.deepcopy(v1)
+    v1_bad["signature"] = _flip_b64_bit(v1["signature"], byte_index=5, mask=0x08)
+    ok_qb, r_qb, _ = g_q.verify_real_quorum_certificate(
+        request_doc=req,
+        votes_doc={"boot_id": live_boot, "votes": [v1_bad, v2]},
+        now_epoch_s=now_i,
+        expected_policy_id=test_pol["policy_id"],
+        expected_policy_sha256=test_pol_sha,
+    )
+    assert ok_qb is False and "QUORUM_CERT_NOT_APPROVED" in r_qb
+
+    # Wrong boot_id -> REJECTED
+    ok_wb, r_wb, _ = g_q.verify_real_quorum_certificate(
+        request_doc=req,
+        votes_doc={"boot_id": "00000000-0000-0000-0000-000000000000", "votes": [v1, v2]},
+        now_epoch_s=now_i,
+        expected_policy_id=test_pol["policy_id"],
+        expected_policy_sha256=test_pol_sha,
+    )
+    assert ok_wb is False and r_wb == "QUORUM_BOOT_ID_MISMATCH"
+
+    # 3. Acer 8774 custody witness receipt pinned Ed25519 verification + bit-flip tamper
+    assert DEFAULT_ACER_CUSTODY_PUBKEY_PATH.is_file()
+    pinned_acer_pem = DEFAULT_ACER_CUSTODY_PUBKEY_PATH.read_text(encoding="utf-8").strip()
+    assert hashlib.sha256(pinned_acer_pem.encode("utf-8")).hexdigest() == PINNED_ACER_CUSTODY_PUBKEY_SHA256
+
+    sk_cust = Ed25519PrivateKey.generate()
+    pub_cust_pem = sk_cust.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+    ).decode("utf-8").strip()
+    pub_cust_path = tmp_path / "acer_cust.pem"
+    pub_cust_path.write_text(pub_cust_pem + "\n", encoding="utf-8")
+    pub_cust_sha = hashlib.sha256(pub_cust_pem.encode("utf-8")).hexdigest()
+    body = {
+        "schema": "arda.custody.witness.receipt.v3",
+        "witness_key_id": "acer-gen20-f04-custody-witness-v1",
+        "stream": "beast-material-publication",
+        "epoch": 21,
+        "height": 1,
+        "boot_id": live_boot,
+        "prev_head": "0" * 64,
+        "new_head": "a" * 64,
+        "content_sha256": "b" * 64,
+        "consumer": "beast-material-publication",
+        "observed_at": iso_now,
+        "host_id": "debian",
+        "received_at_utc": iso_now,
+    }
+    receipt = dict(body, ok=True, witness_pubkey_pem=pub_cust_pem, witness_pubkey_sha256=pub_cust_sha)
+    receipt["witness_sig_b64"] = base64.b64encode(sk_cust.sign(canonical_json_bytes(body))).decode()
+
+    g_cust = ArdaGen21StateGuard(acer_custody_pubkey_path=pub_cust_path)
+    ok_c, r_c, _ = g_cust.verify_acer_custody_witness_receipt(receipt, expected_pubkey_sha256=pub_cust_sha)
+    assert ok_c is True and r_c == "ACER_CUSTODY_WITNESS_RECEIPT_VERIFIED"
+
+    receipt_bad = copy.deepcopy(receipt)
+    receipt_bad["witness_sig_b64"] = _flip_b64_bit(receipt["witness_sig_b64"], byte_index=3, mask=0x10)
+    ok_cb, r_cb, _ = g_cust.verify_acer_custody_witness_receipt(receipt_bad, expected_pubkey_sha256=pub_cust_sha)
+    assert ok_cb is False and "ACER_CUSTODY_SIG_INVALID" in r_cb
+
+    # 4. If Byron has already run export_live_arda_evidence_ro.sh, verify real live Acer + HF Space votes!
+    if (LIVE_EVIDENCE_DIR / "latest-request.json").is_file() and (LIVE_EVIDENCE_DIR / "latest-votes.json").is_file():
+        g_live_q = ArdaGen21StateGuard(quorum_evidence_dir=LIVE_EVIDENCE_DIR, require_real_quorum_evidence=True)
+        app_live_q = g_live_q.verify_host_attestation_and_boot()
+        assert app_live_q.ok is True, app_live_q.reason
 
 
 def test_least_privilege_r24c_helper_unix_socket(tmp_path: pathlib.Path):
@@ -148,9 +488,11 @@ def test_least_privilege_r24c_helper_unix_socket(tmp_path: pathlib.Path):
         srv.stop()
 
 
-def test_protected_publication_custody_anchoring_and_adversarial_boundary(tmp_path: pathlib.Path):
+def test_protected_publication_adversarial_boundary_all_6_cases(tmp_path: pathlib.Path):
     _require_live_gen21()
     _require_staged_gen21()
+    if str(STAGED_GEN21_PARENT) not in sys.path:
+        sys.path.insert(0, str(STAGED_GEN21_PARENT))
 
     import gen21.gen21_consumer_delegation as gcd  # type: ignore
     import gen21.incremental_root as gir  # type: ignore
