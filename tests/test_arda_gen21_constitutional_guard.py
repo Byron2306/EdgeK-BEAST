@@ -452,9 +452,13 @@ def test_gap_b_real_voter_quorum_and_acer_custody_crypto(tmp_path: pathlib.Path)
 
     # 4. If Byron has already run export_live_arda_evidence_ro.sh, verify real live Acer + HF Space votes!
     if (LIVE_EVIDENCE_DIR / "latest-request.json").is_file() and (LIVE_EVIDENCE_DIR / "latest-votes.json").is_file():
+        live_votes_doc = json.loads((LIVE_EVIDENCE_DIR / "latest-votes.json").read_text(encoding="utf-8"))
+        v_exp_ts = int(datetime.fromisoformat(live_votes_doc["votes"][0]["expires_at"].replace("Z", "+00:00")).timestamp())
         g_live_q = ArdaGen21StateGuard(quorum_evidence_dir=LIVE_EVIDENCE_DIR, require_real_quorum_evidence=True)
-        app_live_q = g_live_q.verify_host_attestation_and_boot()
+        app_live_q = g_live_q.verify_host_attestation_and_boot(now_epoch_s=v_exp_ts - 60)
         assert app_live_q.ok is True, app_live_q.reason
+        app_live_exp = g_live_q.verify_host_attestation_and_boot(now_epoch_s=v_exp_ts + 60)
+        assert app_live_exp.ok is False
 
 
 def test_least_privilege_r24c_helper_unix_socket(tmp_path: pathlib.Path):
@@ -719,5 +723,298 @@ def test_protected_publication_adversarial_boundary_all_6_cases(tmp_path: pathli
         store.advance_min_key_epoch(branch, 2, reason="key-rotation-epoch-2")
         assert store.get_head(branch)["min_valid_key_epoch"] == 2
         assert len(store.refusals(branch)) >= 6
+    finally:
+        delegate.close()
+
+
+def test_real_voter_bound_publication_commit_and_13_adversarial_cases(tmp_path: pathlib.Path):
+    _require_live_gen21()
+    _require_staged_gen21()
+    if not (LIVE_EVIDENCE_DIR / "latest-request.json").is_file() or not (LIVE_EVIDENCE_DIR / "latest-votes.json").is_file():
+        pytest.skip("Exported live-evidence not present (run export_live_arda_evidence_ro.sh)")
+
+    if str(STAGED_GEN21_PARENT) not in sys.path:
+        sys.path.insert(0, str(STAGED_GEN21_PARENT))
+
+    import copy
+    import gen21.gen21_consumer_delegation as gcd  # type: ignore
+    import gen21.incremental_root as gir  # type: ignore
+    import gen21.publication_boundary as gpb  # type: ignore
+    from app.kernel.crystallis.arda_gen21_guard import (
+        PINNED_QUORUM_POLICY_ID,
+        PINNED_QUORUM_POLICY_SHA256,
+    )
+
+    req_doc = json.loads((LIVE_EVIDENCE_DIR / "latest-request.json").read_text(encoding="utf-8"))
+    votes_doc = json.loads((LIVE_EVIDENCE_DIR / "latest-votes.json").read_text(encoding="utf-8"))
+    live_boot = pathlib.Path("/proc/sys/kernel/random/boot_id").read_text(encoding="utf-8").strip()
+    vote_exp = int(datetime.fromisoformat(votes_doc["votes"][0]["expires_at"].replace("Z", "+00:00")).timestamp())
+    eval_epoch = vote_exp - 60
+
+    guard = ArdaGen21StateGuard(
+        gen21_pkg_parent=STAGED_GEN21_PARENT,
+        quorum_evidence_dir=LIVE_EVIDENCE_DIR,
+        require_real_quorum_evidence=True,
+    )
+    consumer_receipt = gcd.verify_gen21_consumer_admission(EXPECTED_CONSUMER_ID, generation=21)
+    assert consumer_receipt["admitted"] is True
+
+    delegate = gcd.HybridPQQuorumDelegate(tmp_path / "nonces", key_epoch=1)
+    try:
+        store = gpb.PublicationHeadStore(tmp_path / "real_voter_custody.sqlite3")
+        branch = "beast-authoritative-material-head"
+        auth_policy_digest = gcd.canonical_digest({
+            "policy": "concordia-vivens-real-voter-bound-v1",
+            "gen": 21,
+            "real_quorum_policy_id": PINNED_QUORUM_POLICY_ID,
+            "real_quorum_policy_sha256": PINNED_QUORUM_POLICY_SHA256,
+        })
+        extents_0 = [hashlib.sha256(f"rv-genesis-{i}".encode()).hexdigest() for i in range(64)]
+        tree = gir.IncrementalMaterialTree.from_extents(extents_0)
+        store.initialize_genesis(
+            branch=branch,
+            head_revision="rev-0000",
+            head_root=tree.root,
+            commons_pin="pin-0000",
+            epoch=21,
+            authority_policy_digest=auth_policy_digest,
+            min_valid_key_epoch=1,
+        )
+
+        def _make_bound(seq: int, fence: int, rev_p: str, rev_s: str, idx: int, tag: str, worker: str):
+            new_d = hashlib.sha256(f"{tag}-{seq}".encode()).hexdigest()
+            upd = tree.apply_sparse_changes({idx: new_d}, binding=[rev_p, rev_s])
+            pub_id = f"pub-rv-{seq}-{uuid.uuid4().hex[:12]}"
+            base_claim = gcd.build_transition_claim(
+                predecessor_root=upd.predecessor_root,
+                successor_root=upd.successor_root,
+                changed_extents=upd.proof["changes"],
+                parent_revision=rev_p,
+                successor_revision=rev_s,
+                branch=branch,
+                epoch=21,
+                sequence=seq,
+                computational_frontier=f"frontier-{seq}",
+                implementation_identity="edgek-beast-concordia-vivens-real-voter-bound",
+                authority_policy_digest=auth_policy_digest,
+                quorum_policy_digest=PINNED_QUORUM_POLICY_SHA256,
+                witness_key_epoch=1,
+                fence_token=fence,
+                one_use_publication_id=pub_id,
+                not_before=eval_epoch - 5,
+                expires_at=max(eval_epoch, int(time.time())) + 300,
+                consumer_receipt=consumer_receipt,
+            )
+            base_claim["worker_instance_id"] = worker
+            bound_claim, _ = guard.bind_claim_to_real_quorum(
+                claim=base_claim,
+                consumer_receipt=consumer_receipt,
+                real_quorum_request=req_doc,
+                real_quorum_votes=votes_doc,
+                live_boot_id=live_boot,
+                now_epoch_s=eval_epoch,
+            )
+            ev = delegate.issue_quorum_evidence(bound_claim, domains=("acer", "cloud"))
+            return upd, bound_claim, ev
+
+        upd1, claim1, ev1 = _make_bound(1, 1, "rev-0000", "rev-0001", 7, "rv-mat-1", "worker-alpha")
+        spent_nonces: set = set()
+        v1 = guard.make_real_voter_commit_verifier(
+            delegate=delegate, consumer_receipt=consumer_receipt,
+            real_quorum_request=req_doc, real_quorum_votes=votes_doc,
+            live_boot_id=live_boot, now_epoch_s=eval_epoch, consume_nonce=True,
+            spent_real_vote_nonces=spent_nonces, enforce_one_use_real_nonce=True,
+        )
+        commit1 = store.commit(
+            branch=branch, claim=claim1, delta_proof=upd1.proof, commons_pin="pin-0001",
+            consumer_receipt=consumer_receipt, quorum_evidence=ev1,
+            verify_quorum_at_commit=v1, presenting_worker_id="worker-alpha", now_epoch_s=eval_epoch,
+        )
+        assert commit1["state"] == "COMMITTED"
+        assert claim1["real_quorum_binding"]["real_quorum_policy_sha256"] == PINNED_QUORUM_POLICY_SHA256
+        assert claim1["real_quorum_binding"]["per_claim_signature_provenance"] == "local_HybridPQQuorumDelegate_not_real_voters"
+        tree = upd1.next_tree
+
+        with pytest.raises(gpb.PublicationRefusedError) as e1a:
+            store.commit(
+                branch=branch, claim=claim1, delta_proof=upd1.proof, commons_pin="pin-0001",
+                consumer_receipt=consumer_receipt, quorum_evidence=ev1,
+                verify_quorum_at_commit=v1, presenting_worker_id="worker-alpha", now_epoch_s=eval_epoch,
+            )
+        assert e1a.value.reason_code == "REFUSE_REPLAY_SPENT_ID"
+
+        upd2, claim2, ev2 = _make_bound(2, 2, "rev-0001", "rev-0002", 8, "rv-mat-2", "worker-alpha")
+
+        v_nr = guard.make_real_voter_commit_verifier(
+            delegate=delegate, consumer_receipt=consumer_receipt,
+            real_quorum_request=req_doc, real_quorum_votes=votes_doc,
+            live_boot_id=live_boot, now_epoch_s=eval_epoch, consume_nonce=False,
+            spent_real_vote_nonces=spent_nonces, enforce_one_use_real_nonce=True,
+        )
+        with pytest.raises(gpb.PublicationRefusedError) as e1b:
+            store.commit(
+                branch=branch, claim=claim2, delta_proof=upd2.proof, commons_pin="pin-0002",
+                consumer_receipt=consumer_receipt, quorum_evidence=ev2,
+                verify_quorum_at_commit=v_nr, presenting_worker_id="worker-alpha", now_epoch_s=eval_epoch,
+            )
+        assert "REAL_VOTE_NONCE_REPLAY" in e1b.value.detail
+
+        exp_t = vote_exp + 600
+        claim_exp = copy.deepcopy(claim2)
+        claim_exp["expires_at"] = exp_t + 600
+        ev_exp = delegate.issue_quorum_evidence(claim_exp, domains=("acer", "cloud"))
+        v_exp = guard.make_real_voter_commit_verifier(
+            delegate=delegate, consumer_receipt=consumer_receipt,
+            real_quorum_request=req_doc, real_quorum_votes=votes_doc,
+            live_boot_id=live_boot, now_epoch_s=exp_t, consume_nonce=False,
+            enforce_one_use_real_nonce=False,
+        )
+        with pytest.raises(gpb.PublicationRefusedError) as e2:
+            store.commit(
+                branch=branch, claim=claim_exp, delta_proof=upd2.proof, commons_pin="pin-0002",
+                consumer_receipt=consumer_receipt, quorum_evidence=ev_exp,
+                verify_quorum_at_commit=v_exp, presenting_worker_id="worker-alpha", now_epoch_s=exp_t,
+            )
+        assert e2.value.reason_code == "REFUSE_QUORUM_FAILED"
+
+        v_boot = guard.make_real_voter_commit_verifier(
+            delegate=delegate, consumer_receipt=consumer_receipt,
+            real_quorum_request=req_doc, real_quorum_votes=votes_doc,
+            live_boot_id="00000000-0000-0000-0000-00000000bad0", now_epoch_s=eval_epoch,
+            consume_nonce=False, enforce_one_use_real_nonce=False,
+        )
+        with pytest.raises(gpb.PublicationRefusedError) as e3:
+            store.commit(
+                branch=branch, claim=claim2, delta_proof=upd2.proof, commons_pin="pin-0002",
+                consumer_receipt=consumer_receipt, quorum_evidence=ev2,
+                verify_quorum_at_commit=v_boot, presenting_worker_id="worker-alpha", now_epoch_s=eval_epoch,
+            )
+        assert "BOOT_ID_MISMATCH" in e3.value.detail
+
+        bad_gen_rcpt = gcd.verify_gen21_consumer_admission(EXPECTED_CONSUMER_ID, generation=17)
+        with pytest.raises(gpb.PublicationRefusedError) as e4a:
+            store.commit(
+                branch=branch, claim=claim2, delta_proof=upd2.proof, commons_pin="pin-0002",
+                consumer_receipt=bad_gen_rcpt, quorum_evidence=ev2,
+                verify_quorum_at_commit=v_nr, presenting_worker_id="worker-alpha", now_epoch_s=eval_epoch,
+            )
+        assert e4a.value.reason_code == "REFUSE_MISSING_GEN21_POLICY_PERMIT"
+
+        req_g20 = copy.deepcopy(req_doc)
+        req_g20["generation"] = 20
+        v_g20 = guard.make_real_voter_commit_verifier(
+            delegate=delegate, consumer_receipt=consumer_receipt,
+            real_quorum_request=req_g20, real_quorum_votes=votes_doc,
+            live_boot_id=live_boot, now_epoch_s=eval_epoch,
+            consume_nonce=False, enforce_one_use_real_nonce=False,
+        )
+        with pytest.raises(gpb.PublicationRefusedError) as e4b:
+            store.commit(
+                branch=branch, claim=claim2, delta_proof=upd2.proof, commons_pin="pin-0002",
+                consumer_receipt=consumer_receipt, quorum_evidence=ev2,
+                verify_quorum_at_commit=v_g20, presenting_worker_id="worker-alpha", now_epoch_s=eval_epoch,
+            )
+        assert "GENERATION_MISMATCH" in e4b.value.detail
+
+        v_ok = guard.make_real_voter_commit_verifier(
+            delegate=delegate, consumer_receipt=consumer_receipt,
+            real_quorum_request=req_doc, real_quorum_votes=votes_doc,
+            live_boot_id=live_boot, now_epoch_s=eval_epoch,
+            consume_nonce=False, enforce_one_use_real_nonce=False,
+        )
+        with pytest.raises(gpb.PublicationRefusedError) as e5:
+            store.commit(
+                branch=branch, claim=claim2, delta_proof=upd2.proof, commons_pin="pin-0002",
+                consumer_receipt=consumer_receipt, quorum_evidence=ev2,
+                verify_quorum_at_commit=v_ok, presenting_worker_id="worker-beta-replacement", now_epoch_s=eval_epoch,
+            )
+        assert e5.value.reason_code == "REFUSE_INHERITED_DEAD_WORKER_CAPABILITY"
+
+        for idx_v in (0, 1):
+            v_bad = copy.deepcopy(votes_doc)
+            raw = bytearray(base64.b64decode(v_bad["votes"][idx_v]["signature"]))
+            raw[0] ^= 0x01
+            v_bad["votes"][idx_v]["signature"] = base64.b64encode(bytes(raw)).decode("ascii")
+            vf = guard.make_real_voter_commit_verifier(
+                delegate=delegate, consumer_receipt=consumer_receipt,
+                real_quorum_request=req_doc, real_quorum_votes=v_bad,
+                live_boot_id=live_boot, now_epoch_s=eval_epoch,
+                consume_nonce=False, enforce_one_use_real_nonce=False,
+            )
+            with pytest.raises(gpb.PublicationRefusedError) as e_bf:
+                store.commit(
+                    branch=branch, claim=claim2, delta_proof=upd2.proof, commons_pin="pin-0002",
+                    consumer_receipt=consumer_receipt, quorum_evidence=ev2,
+                    verify_quorum_at_commit=vf, presenting_worker_id="worker-alpha", now_epoch_s=eval_epoch,
+                )
+            assert e_bf.value.reason_code == "REFUSE_QUORUM_FAILED"
+
+        claim_bad_cd = copy.deepcopy(claim2)
+        cd0 = claim_bad_cd["real_quorum_binding"]["real_quorum_certificate_digest"]
+        claim_bad_cd["real_quorum_binding"]["real_quorum_certificate_digest"] = ("0" if cd0[0] != "0" else "1") + cd0[1:]
+        ev_bad_cd = delegate.issue_quorum_evidence(claim_bad_cd, domains=("acer", "cloud"))
+        with pytest.raises(gpb.PublicationRefusedError) as e8:
+            store.commit(
+                branch=branch, claim=claim_bad_cd, delta_proof=upd2.proof, commons_pin="pin-0002",
+                consumer_receipt=consumer_receipt, quorum_evidence=ev_bad_cd,
+                verify_quorum_at_commit=v_ok, presenting_worker_id="worker-alpha", now_epoch_s=eval_epoch,
+            )
+        assert "CERT_DIGEST_MISMATCH" in e8.value.detail
+
+        v_unp = copy.deepcopy(votes_doc)
+        rogue_sk = Ed25519PrivateKey.generate()
+        v0 = v_unp["votes"][0]
+        v0["key_id"] = hashlib.sha256(rogue_sk.public_key().public_bytes_raw()).hexdigest()
+        v0_body = {k: v for k, v in v0.items() if k != "signature"}
+        v0["signature"] = base64.b64encode(
+            rogue_sk.sign(json.dumps(v0_body, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+        ).decode("ascii")
+        vf_unp = guard.make_real_voter_commit_verifier(
+            delegate=delegate, consumer_receipt=consumer_receipt,
+            real_quorum_request=req_doc, real_quorum_votes=v_unp,
+            live_boot_id=live_boot, now_epoch_s=eval_epoch,
+            consume_nonce=False, enforce_one_use_real_nonce=False,
+        )
+        with pytest.raises(gpb.PublicationRefusedError) as e9:
+            store.commit(
+                branch=branch, claim=claim2, delta_proof=upd2.proof, commons_pin="pin-0002",
+                consumer_receipt=consumer_receipt, quorum_evidence=ev2,
+                verify_quorum_at_commit=vf_unp, presenting_worker_id="worker-alpha", now_epoch_s=eval_epoch,
+            )
+        assert e9.value.reason_code == "REFUSE_QUORUM_FAILED"
+
+        v_drop = copy.deepcopy(votes_doc)
+        v_drop["votes"] = v_drop["votes"][:1]
+        vf_drop = guard.make_real_voter_commit_verifier(
+            delegate=delegate, consumer_receipt=consumer_receipt,
+            real_quorum_request=req_doc, real_quorum_votes=v_drop,
+            live_boot_id=live_boot, now_epoch_s=eval_epoch,
+            consume_nonce=False, enforce_one_use_real_nonce=False,
+        )
+        with pytest.raises(gpb.PublicationRefusedError) as e10:
+            store.commit(
+                branch=branch, claim=claim2, delta_proof=upd2.proof, commons_pin="pin-0002",
+                consumer_receipt=consumer_receipt, quorum_evidence=ev2,
+                verify_quorum_at_commit=vf_drop, presenting_worker_id="worker-alpha", now_epoch_s=eval_epoch,
+            )
+        assert e10.value.reason_code == "REFUSE_QUORUM_FAILED"
+
+        store.revoke_authority(branch, auth_policy_digest, reason="adversarial-revocation-real-voter")
+        with pytest.raises(gpb.PublicationRefusedError) as e11:
+            store.commit(
+                branch=branch, claim=claim2, delta_proof=upd2.proof, commons_pin="pin-0002",
+                consumer_receipt=consumer_receipt, quorum_evidence=ev2,
+                verify_quorum_at_commit=v_ok, presenting_worker_id="worker-alpha", now_epoch_s=eval_epoch,
+            )
+        assert e11.value.reason_code == "REFUSE_REVOKED_AUTHORITY"
+        assert len(store.refusals(branch)) >= 13
+
+        rcpt_path = pathlib.Path("/data/byron/CONCORDIA-VIVENS-ACTUATIO-CONSTITUTIONALIS-20261229/receipts/real_voter_bound_publication_receipt.json")
+        if rcpt_path.is_file():
+            rcpt = json.loads(rcpt_path.read_text(encoding="utf-8"))
+            ok_pf, reason_pf, _ = guard.verify_real_voter_bound_publication_receipt(
+                rcpt, real_quorum_request=req_doc, real_quorum_votes=votes_doc, live_boot_id=live_boot
+            )
+            assert ok_pf is True, reason_pf
     finally:
         delegate.close()

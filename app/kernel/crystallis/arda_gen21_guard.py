@@ -519,17 +519,35 @@ class ArdaGen21StateGuard:
                 "actual_policy_sha256": actual_pol_sha,
             }
 
+        req_gen = int(request_doc.get("generation") or 0)
+        if req_gen != self.required_generation:
+            return False, "QUORUM_GENERATION_MISMATCH", {"generation": req_gen, "required": self.required_generation}
+
         boot_expected = live_boot_id or self._read_live_boot_id()
         if not boot_expected:
             return False, "MISSING_LIVE_BOOT_ID", {}
         if str(request_doc.get("boot_id") or "") != boot_expected or str(votes_doc.get("boot_id") or "") != boot_expected:
             return False, "QUORUM_BOOT_ID_MISMATCH", {}
 
+        computed_req_digest = vq.request_digest(dict(request_doc))
+        declared_req_digest = str(votes_doc.get("request_digest") or "")
+        if declared_req_digest and declared_req_digest != computed_req_digest:
+            return False, "QUORUM_REQUEST_DIGEST_MISMATCH", {
+                "computed": computed_req_digest,
+                "declared": declared_req_digest,
+            }
+
         votes = votes_doc.get("votes")
         if not isinstance(votes, list) or not votes:
             return False, "QUORUM_NO_VOTES", {}
 
         now = int(time.time()) if now_epoch_s is None else int(now_epoch_s)
+        req_round = request_doc.get("round") or {}
+        req_exp_str = str(req_round.get("expires_at") or "")
+        req_exp_epoch = _parse_iso_epoch(req_exp_str)
+        if req_exp_epoch is not None and now > req_exp_epoch:
+            return False, "QUORUM_REQUEST_EXPIRED", {"now": now, "request_expires_at": req_exp_str}
+
         verifiers = qe.default_live_verifiers()
         cert = vq.grade_quorum(dict(request_doc), votes, policy, now=datetime.fromtimestamp(now, tz=timezone.utc), verifiers=verifiers)
 
@@ -546,19 +564,50 @@ class ArdaGen21StateGuard:
                 "distinct_domains": distinct_domains,
             }
 
+        earliest_vote_exp: Optional[int] = None
+        earliest_vote_exp_str: str = ""
         for v in votes:
             if isinstance(v, dict) and v.get("witness_id") in approvals:
                 issued = _parse_iso_epoch(v.get("issued_at"))
                 if issued is None or (now - issued) > max_vote_age_s or (issued - now) > 120:
                     return False, "QUORUM_VOTE_STALE_OR_FUTURE", {"witness_id": v.get("witness_id")}
+                v_exp_str = str(v.get("expires_at") or "")
+                v_exp = _parse_iso_epoch(v_exp_str)
+                if v_exp is None or now > v_exp:
+                    return False, "QUORUM_VOTE_EXPIRED", {
+                        "witness_id": v.get("witness_id"),
+                        "now": now,
+                        "expires_at": v_exp_str,
+                    }
+                if earliest_vote_exp is None or v_exp < earliest_vote_exp:
+                    earliest_vote_exp = v_exp
+                    earliest_vote_exp_str = v_exp_str
+
+        core_payload = {k: cert[k] for k in cert if k not in ("graded_at", "certificate_digest")}
+        core_digest = hashlib.sha256(canonical_json_bytes(core_payload)).hexdigest()
+        manifest_obj = request_doc.get("manifest") or {}
+        sw_obj = request_doc.get("software_binding") or {}
 
         return True, "REAL_QUORUM_CERTIFICATE_VERIFIED", {
             "policy_id": policy["policy_id"],
             "policy_sha256": actual_pol_sha,
-            "certificate_digest": cert.get("certificate_digest"),
+            "certificate_digest": str(cert.get("certificate_digest") or ""),
+            "certificate_core_digest": core_digest,
+            "graded_at": str(cert.get("graded_at") or ""),
+            "request_digest": computed_req_digest,
+            "round_id": str(cert.get("round_id") or req_round.get("round_id") or ""),
+            "nonce": str(cert.get("nonce") or req_round.get("nonce") or ""),
             "approvals": approvals,
             "distinct_domains": distinct_domains,
+            "counted_votes": list(cert.get("counted_votes") or []),
             "boot_id": boot_expected,
+            "generation": req_gen,
+            "manifest_id": str(manifest_obj.get("manifest_id") or ""),
+            "manifest_digest": str(manifest_obj.get("manifest_digest") or ""),
+            "deployment_fields_sha256": str(sw_obj.get("boot_deployment_fields_sha256") or ""),
+            "earliest_vote_expires_at": earliest_vote_exp_str,
+            "earliest_vote_expires_epoch": earliest_vote_exp,
+            "request_expires_at": req_exp_str,
         }
 
     def verify_acer_custody_witness_receipt(
@@ -949,6 +998,309 @@ class ArdaGen21StateGuard:
             return False, f"QUORUM_VERIFICATION_FAILED:{verdict.get('reason', 'unknown')}", {"verdict": verdict}
 
         return True, "GEN21_CONSUMER_PERMIT_VERIFIED", {"verdict": verdict, "real_quorum_cert": real_cert_meta}
+
+    def bind_claim_to_real_quorum(
+        self,
+        *,
+        claim: Mapping[str, Any],
+        consumer_receipt: Mapping[str, Any],
+        real_quorum_request: Mapping[str, Any],
+        real_quorum_votes: Mapping[str, Any],
+        live_boot_id: Optional[str] = None,
+        now_epoch_s: Optional[int] = None,
+        expected_consumer_id: str = EXPECTED_CONSUMER_ID,
+        expected_resource_scope: str = EXPECTED_RESOURCE_SCOPE,
+    ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+        """Bind a BEAST GEN21 publication claim to a cryptographically verified REAL voter quorum certificate.
+
+        The host-attestation authority chain comes from the REAL voters (Acer Ed25519 +
+        HF Space SLH-DSA-SHA2-192s under pinned policy 524ee884...) plus the pinned quorum AK
+        (0x81010002) quote. Per-claim transition signatures remain explicitly labeled as local
+        HybridPQQuorumDelegate because Acer 8766 and HF Space /v1/quorum-vote accept only
+        arda.verdict_request.v16/v21 host-attestation rounds and expose no BEAST claim endpoint.
+        """
+        boot_expected = live_boot_id or self._read_live_boot_id()
+        if not boot_expected:
+            raise ValueError("MISSING_LIVE_BOOT_ID")
+        now = int(time.time()) if now_epoch_s is None else int(now_epoch_s)
+
+        ak_ok, ak_reason, ak_meta = self.verify_pinned_quorum_ak_quote(
+            request_doc=real_quorum_request, live_boot_id=boot_expected, now_epoch_s=now
+        )
+        if not ak_ok:
+            raise ValueError(f"PINNED_QUORUM_AK_QUOTE_FAILED:{ak_reason}")
+
+        q_ok, q_reason, q_meta = self.verify_real_quorum_certificate(
+            request_doc=real_quorum_request,
+            votes_doc=real_quorum_votes,
+            live_boot_id=boot_expected,
+            now_epoch_s=now,
+        )
+        if not q_ok:
+            raise ValueError(f"REAL_QUORUM_CERTIFICATE_FAILED:{q_reason}")
+
+        if consumer_receipt.get("admitted") is not True:
+            raise ValueError("CONSUMER_RECEIPT_NOT_ADMITTED")
+        if str(consumer_receipt.get("consumer_id") or "") != expected_consumer_id:
+            raise ValueError("CONSUMER_ID_MISMATCH")
+        if str(consumer_receipt.get("resource_scope") or "") != expected_resource_scope:
+            raise ValueError("RESOURCE_SCOPE_MISMATCH")
+        if int(consumer_receipt.get("generation") or 0) != self.required_generation:
+            raise ValueError("CONSUMER_GENERATION_MISMATCH")
+        if str(consumer_receipt.get("boot_id") or "") != boot_expected:
+            raise ValueError("CONSUMER_BOOT_ID_MISMATCH")
+
+        binding = {
+            "schema": "beast.gen21.real_voter_quorum_binding.v1",
+            "authority_source": "real_arda_gen21_voters",
+            "per_claim_signature_provenance": "local_HybridPQQuorumDelegate_not_real_voters",
+            "per_claim_local_reason": (
+                "Acer 100.100.171.61:8766/v1/quorum-vote and HF Space /v1/quorum-vote "
+                "accept only arda.verdict_request.v16/v21 host-attestation rounds and "
+                "expose no BEAST publication-claim voting endpoint"
+            ),
+            "real_quorum_certificate_digest": q_meta["certificate_digest"],
+            "real_quorum_core_digest": q_meta["certificate_core_digest"],
+            "real_quorum_graded_at": q_meta["graded_at"],
+            "real_quorum_graded_epoch_s": now,
+            "real_quorum_request_digest": q_meta["request_digest"],
+            "real_quorum_round_id": q_meta["round_id"],
+            "real_quorum_nonce": q_meta["nonce"],
+            "real_quorum_policy_id": q_meta["policy_id"],
+            "real_quorum_policy_sha256": q_meta["policy_sha256"],
+            "real_voter_approvals": list(q_meta["approvals"]),
+            "real_voter_distinct_domains": list(q_meta["distinct_domains"]),
+            "real_counted_votes": list(q_meta["counted_votes"]),
+            "pinned_quorum_ak_spki_sha256": ak_meta["ak_spki_sha256"],
+            "boot_id": q_meta["boot_id"],
+            "generation": q_meta["generation"],
+            "manifest_id": q_meta["manifest_id"],
+            "deployment_fields_sha256": q_meta["deployment_fields_sha256"],
+            "earliest_vote_expires_at": q_meta["earliest_vote_expires_at"],
+            "request_expires_at": q_meta["request_expires_at"],
+        }
+        bound_claim = json.loads(json.dumps(dict(claim)))
+        bound_claim["real_quorum_binding"] = binding
+        return bound_claim, {"ak": ak_meta, "quorum": q_meta, "binding": binding}
+
+    def make_real_voter_commit_verifier(
+        self,
+        *,
+        delegate: Any,
+        consumer_receipt: Mapping[str, Any],
+        real_quorum_request: Mapping[str, Any],
+        real_quorum_votes: Mapping[str, Any],
+        live_boot_id: Optional[str] = None,
+        now_epoch_s: Optional[int] = None,
+        expected_consumer_id: str = EXPECTED_CONSUMER_ID,
+        expected_resource_scope: str = EXPECTED_RESOURCE_SCOPE,
+        consume_nonce: bool = True,
+        spent_real_vote_nonces: Optional[set] = None,
+        enforce_one_use_real_nonce: bool = True,
+        require_pinned_ak_quote: bool = True,
+    ):
+        """Return a PublicationHeadStore.commit verify_quorum_at_commit callback backed by REAL voter crypto."""
+        gcd, gpb = self._import_gen21_modules()
+
+        def _verify(quorum_evidence: Dict[str, Any], claim: Dict[str, Any]) -> Dict[str, Any]:
+            now = int(time.time()) if now_epoch_s is None else int(now_epoch_s)
+            boot_expected = live_boot_id or self._read_live_boot_id()
+            if not boot_expected:
+                return {"quorum_ok": False, "errors": ["MISSING_LIVE_BOOT_ID"]}
+
+            binding = claim.get("real_quorum_binding")
+            if not isinstance(binding, Mapping):
+                return {"quorum_ok": False, "errors": ["MISSING_REAL_QUORUM_BINDING"]}
+
+            # Scope & consumer receipt binding checks
+            if consumer_receipt.get("admitted") is not True:
+                return {"quorum_ok": False, "errors": ["CONSUMER_RECEIPT_NOT_ADMITTED"]}
+            if str(consumer_receipt.get("consumer_id") or "") != expected_consumer_id:
+                return {"quorum_ok": False, "errors": ["CONSUMER_ID_MISMATCH"]}
+            if str(consumer_receipt.get("resource_scope") or "") != expected_resource_scope:
+                return {"quorum_ok": False, "errors": ["RESOURCE_SCOPE_MISMATCH"]}
+            if int(consumer_receipt.get("generation") or 0) != self.required_generation:
+                return {"quorum_ok": False, "errors": ["CONSUMER_GENERATION_MISMATCH"]}
+            if str(consumer_receipt.get("boot_id") or "") != boot_expected:
+                return {"quorum_ok": False, "errors": ["CONSUMER_BOOT_ID_MISMATCH"]}
+            check_rcpt = {k: v for k, v in consumer_receipt.items() if k != "receipt_digest"}
+            if gcd.canonical_digest(check_rcpt) != consumer_receipt.get("receipt_digest"):
+                return {"quorum_ok": False, "errors": ["CONSUMER_RECEIPT_DIGEST_MISMATCH"]}
+
+            if str(claim.get("consumer_id") or "") != expected_consumer_id:
+                return {"quorum_ok": False, "errors": ["CLAIM_CONSUMER_ID_MISMATCH"]}
+            if str(claim.get("consumer_receipt_digest") or "") != str(consumer_receipt.get("receipt_digest") or ""):
+                return {"quorum_ok": False, "errors": ["CLAIM_RECEIPT_DIGEST_MISMATCH"]}
+            if int(claim.get("fence_token") or 0) < 1:
+                return {"quorum_ok": False, "errors": ["INVALID_FENCE_TOKEN"]}
+            if not str(claim.get("one_use_publication_id") or "").strip():
+                return {"quorum_ok": False, "errors": ["MISSING_ONE_USE_PUBLICATION_ID"]}
+
+            # 1. Cryptographically verify pinned persistent quorum AK (0x81010002) quote
+            if require_pinned_ak_quote:
+                ak_ok, ak_reason, ak_meta = self.verify_pinned_quorum_ak_quote(
+                    request_doc=real_quorum_request, live_boot_id=boot_expected, now_epoch_s=now
+                )
+                if not ak_ok:
+                    return {"quorum_ok": False, "errors": [f"PINNED_AK_QUOTE_FAILED:{ak_reason}"]}
+                if str(binding.get("pinned_quorum_ak_spki_sha256") or "") != ak_meta["ak_spki_sha256"]:
+                    return {"quorum_ok": False, "errors": ["BINDING_AK_SPKI_MISMATCH"]}
+
+            # 2. Cryptographically verify REAL Acer Ed25519 + HF SLH-DSA-SHA2-192s votes at commit time
+            q_ok, q_reason, q_meta = self.verify_real_quorum_certificate(
+                request_doc=real_quorum_request,
+                votes_doc=real_quorum_votes,
+                live_boot_id=boot_expected,
+                now_epoch_s=now,
+            )
+            if not q_ok:
+                return {"quorum_ok": False, "errors": [f"REAL_QUORUM_FAILED:{q_reason}"], "detail": q_meta}
+
+            # 3. Verify claim's real_quorum_binding matches the verified real certificate & request
+            if str(binding.get("real_quorum_core_digest") or "") != q_meta["certificate_core_digest"]:
+                return {"quorum_ok": False, "errors": ["CLAIM_REAL_QUORUM_CORE_DIGEST_MISMATCH"]}
+            cert_hex = str(binding.get("real_quorum_certificate_digest") or "")
+            if len(cert_hex) != 64:
+                return {"quorum_ok": False, "errors": ["CLAIM_REAL_QUORUM_CERT_DIGEST_INVALID"]}
+            if str(binding.get("real_quorum_graded_at") or "") == q_meta["graded_at"]:
+                if cert_hex != q_meta["certificate_digest"]:
+                    return {"quorum_ok": False, "errors": ["CLAIM_REAL_QUORUM_CERT_DIGEST_MISMATCH"]}
+            if str(binding.get("real_quorum_request_digest") or "") != q_meta["request_digest"]:
+                return {"quorum_ok": False, "errors": ["CLAIM_REAL_QUORUM_REQUEST_DIGEST_MISMATCH"]}
+            if str(binding.get("real_quorum_round_id") or "") != q_meta["round_id"]:
+                return {"quorum_ok": False, "errors": ["CLAIM_REAL_QUORUM_ROUND_ID_MISMATCH"]}
+            if str(binding.get("real_quorum_nonce") or "") != q_meta["nonce"]:
+                return {"quorum_ok": False, "errors": ["CLAIM_REAL_QUORUM_NONCE_MISMATCH"]}
+            if str(binding.get("real_quorum_policy_sha256") or "") != q_meta["policy_sha256"]:
+                return {"quorum_ok": False, "errors": ["CLAIM_REAL_QUORUM_POLICY_MISMATCH"]}
+            if str(binding.get("boot_id") or "") != boot_expected:
+                return {"quorum_ok": False, "errors": ["CLAIM_REAL_QUORUM_BOOT_ID_MISMATCH"]}
+            if int(binding.get("generation") or 0) != self.required_generation:
+                return {"quorum_ok": False, "errors": ["CLAIM_REAL_QUORUM_GENERATION_MISMATCH"]}
+            if str(binding.get("manifest_id") or "") != q_meta["manifest_id"]:
+                return {"quorum_ok": False, "errors": ["CLAIM_REAL_QUORUM_MANIFEST_MISMATCH"]}
+            if str(binding.get("deployment_fields_sha256") or "") != q_meta["deployment_fields_sha256"]:
+                return {"quorum_ok": False, "errors": ["CLAIM_REAL_QUORUM_DEPLOYMENT_MISMATCH"]}
+
+            # 4. Real vote nonce one-use enforcement
+            real_nonce = q_meta["nonce"]
+            if enforce_one_use_real_nonce and spent_real_vote_nonces is not None:
+                if real_nonce in spent_real_vote_nonces:
+                    return {"quorum_ok": False, "errors": ["REAL_VOTE_NONCE_REPLAY"]}
+
+            # 5. Verify local per-claim HybridPQQuorumDelegate transition witness signatures
+            ctx = quorum_evidence.get("context") or {}
+            if str(ctx.get("boot_id") or "") != boot_expected:
+                return {"quorum_ok": False, "errors": ["LOCAL_DELEGATE_BOOT_ID_MISMATCH"]}
+            attr_err = gpb.check_independent_signer_attribution(dict(quorum_evidence), required_threshold=2)
+            if attr_err is not None:
+                return {"quorum_ok": False, "errors": [f"SIGNER_ATTRIBUTION_FAILED:{attr_err}"]}
+            local_now = max(now, int(time.time()))
+            local_verdict = delegate.verify_quorum_evidence(
+                dict(quorum_evidence), dict(claim), consume_nonce=consume_nonce, now_epoch_s=local_now
+            )
+            if not (local_verdict.get("quorum_ok") or local_verdict.get("quorum_satisfied")):
+                return {
+                    "quorum_ok": False,
+                    "errors": [f"LOCAL_DELEGATE_FAILED:{local_verdict.get('reason', 'unknown')}"],
+                    "local_verdict": local_verdict,
+                }
+
+            if enforce_one_use_real_nonce and spent_real_vote_nonces is not None:
+                spent_real_vote_nonces.add(real_nonce)
+
+            return {
+                "quorum_ok": True,
+                "real_voter_quorum_verified": True,
+                "real_quorum_certificate_digest": q_meta["certificate_digest"],
+                "real_quorum_core_digest": q_meta["certificate_core_digest"],
+                "real_quorum_request_digest": q_meta["request_digest"],
+                "real_voter_approvals": q_meta["approvals"],
+                "per_claim_delegate_local_keys": True,
+                "local_verdict": local_verdict,
+            }
+
+        return _verify
+
+    def verify_real_voter_bound_publication_receipt(
+        self,
+        receipt: Mapping[str, Any],
+        *,
+        real_quorum_request: Mapping[str, Any],
+        real_quorum_votes: Mapping[str, Any],
+        live_boot_id: Optional[str] = None,
+    ) -> Tuple[bool, str, Dict[str, Any]]:
+        """Offline cryptographic pre-flight verification of a real-voter-bound BEAST publication receipt."""
+        if receipt.get("schema") != "beast.gen21.real_voter_bound_publication_receipt.v1":
+            return False, "UNSUPPORTED_RECEIPT_SCHEMA", {}
+        claim = receipt.get("claim")
+        if not isinstance(claim, Mapping):
+            return False, "RECEIPT_MISSING_CLAIM", {}
+        binding = claim.get("real_quorum_binding")
+        if not isinstance(binding, Mapping):
+            return False, "RECEIPT_MISSING_REAL_QUORUM_BINDING", {}
+
+        boot_expected = live_boot_id or self._read_live_boot_id()
+        if not boot_expected:
+            return False, "MISSING_LIVE_BOOT_ID", {}
+
+        eval_epoch = int(binding.get("real_quorum_graded_epoch_s") or 0)
+        if eval_epoch <= 0:
+            return False, "RECEIPT_MISSING_GRADED_EPOCH", {}
+
+        ak_ok, ak_reason, ak_meta = self.verify_pinned_quorum_ak_quote(
+            request_doc=real_quorum_request, live_boot_id=boot_expected, now_epoch_s=eval_epoch
+        )
+        if not ak_ok:
+            return False, f"PINNED_AK_QUOTE_FAILED:{ak_reason}", {}
+
+        q_ok, q_reason, q_meta = self.verify_real_quorum_certificate(
+            request_doc=real_quorum_request,
+            votes_doc=real_quorum_votes,
+            live_boot_id=boot_expected,
+            now_epoch_s=eval_epoch,
+        )
+        if not q_ok:
+            return False, f"REAL_QUORUM_FAILED:{q_reason}", q_meta
+
+        checks = [
+            ("real_quorum_certificate_digest", q_meta["certificate_digest"]),
+            ("real_quorum_core_digest", q_meta["certificate_core_digest"]),
+            ("real_quorum_request_digest", q_meta["request_digest"]),
+            ("real_quorum_round_id", q_meta["round_id"]),
+            ("real_quorum_nonce", q_meta["nonce"]),
+            ("real_quorum_policy_sha256", q_meta["policy_sha256"]),
+            ("boot_id", boot_expected),
+            ("manifest_id", q_meta["manifest_id"]),
+            ("deployment_fields_sha256", q_meta["deployment_fields_sha256"]),
+            ("pinned_quorum_ak_spki_sha256", ak_meta["ak_spki_sha256"]),
+        ]
+        for field, expected_val in checks:
+            if str(binding.get(field) or "") != str(expected_val):
+                return False, f"RECEIPT_BINDING_MISMATCH:{field}", {
+                    "field": field,
+                    "actual": binding.get(field),
+                    "expected": expected_val,
+                }
+        if int(binding.get("generation") or 0) != self.required_generation:
+            return False, "RECEIPT_GENERATION_MISMATCH", {}
+        if str(claim.get("consumer_id") or "") != EXPECTED_CONSUMER_ID:
+            return False, "RECEIPT_CONSUMER_ID_MISMATCH", {}
+        if str(claim.get("branch") or "") != "beast-authoritative-material-head":
+            return False, "RECEIPT_BRANCH_MISMATCH", {}
+
+        commit_obj = receipt.get("commit") or {}
+        if commit_obj.get("state") != "COMMITTED" or not commit_obj.get("custody_digest"):
+            return False, "RECEIPT_NOT_COMMITTED", {}
+
+        return True, "REAL_VOTER_BOUND_PUBLICATION_RECEIPT_VERIFIED", {
+            "certificate_digest": q_meta["certificate_digest"],
+            "certificate_core_digest": q_meta["certificate_core_digest"],
+            "request_digest": q_meta["request_digest"],
+            "approvals": q_meta["approvals"],
+            "boot_id": boot_expected,
+            "custody_digest": commit_obj["custody_digest"],
+        }
 
     def check_admission(
         self,
