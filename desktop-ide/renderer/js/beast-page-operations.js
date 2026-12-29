@@ -13,7 +13,7 @@
   const restore = review('Restore a geometric face', 'geometry/restore',
     {geometry:'FULL', index:0, mode:'restore', lineage:'ROOT'});
   const projection = review('Activate a BRACHIUM arm','projection',
-    {"size": "64", "arm": "schedule", "dimension": 4, "coordinate": {"C": {"contract": "schedule:nonpreemptive,completed-deps,priority-desc,id-asc,lowest-worker"}, "F": {"predicate": "positive_faculty"}, "N": {"capability": "schedule", "domain": "positive"}, "T": {"generation": 1, "source": "5a47447e473bef870b3157bda466a8b9f8606bd3eae8df9437a605a224583d3c"}}});
+    {"size": "64", "arm": "schedule", "dimension": 2, "coordinate": {"C": {"contract": "schedule:nonpreemptive,completed-deps,priority-desc,id-asc,lowest-worker"}, "F": {"predicate": "positive_faculty"}, "N": {"capability": "schedule", "domain": "positive"}, "T": {"generation": 1, "source": "5a47447e473bef870b3157bda466a8b9f8606bd3eae8df9437a605a224583d3c"}}});
   const material = review('Project a Commons bitplane arm', 'revisions/material/query',
     {revision:'origin', arm:'north', operation:'predicate'});
   const interfaces = review('Inspect retained code interfaces', 'science/interfaces', {module:'algebra'});

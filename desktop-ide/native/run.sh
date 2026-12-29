@@ -25,6 +25,8 @@ if [[ -n "${BEAST_PROJECTION_ARCHIVE:-}" ]]; then
 fi
 name=beast-native-ide-${state##*.}
 docker run -d --name "$name" --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --health-cmd="python -c \"import httpx; httpx.Client(transport=httpx.HTTPTransport(uds='/socket/gateway.sock')).get('http://localhost/edgek/root-info').raise_for_status()\"" \
+  --health-interval=15s --health-timeout=5s --health-start-period=15s --health-retries=3 \
   --pids-limit 160 --memory 1152m --cpus 2 --user "$(id -u):$(id -g)" "${tmpfs[@]}" "${mounts[@]}" \
   -v "$state/socket:/socket" -v "$state/capabilities.json:/run/beast-capabilities.json:ro" \
   -e BEAST_IDE_CAPABILITY_RECEIPT=/run/beast-capabilities.json -e BEAST_EVIDENCE_READER_TOKEN \
