@@ -437,6 +437,7 @@
             <div class="cortex-ai-prompt-shell"><textarea data-ai-prompt rows="4" aria-label="Message BEAST Agent" placeholder="Describe what you want to build or change…"></textarea><span><kbd>Enter</kbd> send · <kbd>Shift Enter</kbd> newline</span></div>
             <div class="cortex-ai-compose-actions"><span data-ai-status role="status" aria-live="polite">Ready</span><div><button type="button" class="beast-button secondary" data-ai-action="clear">New chat</button><button type="button" class="beast-button secondary hidden" data-ai-action="cancel">Stop</button><button type="button" class="beast-button secondary" data-ai-action="worktree-agent" title="Create an isolated Git worktree, then run the coding agent there">Isolate</button><button type="button" class="beast-button hot" data-ai-action="send"><span data-ai-send-label>Run agent</span> <span aria-hidden="true">↗</span></button></div></div>
           </div>
+          <button type="button" class="beast-button secondary hidden" data-ai-action="review-permission">Review permission request</button>
           <button type="button" class="beast-button hot cortex-ai-sourceplan hidden" data-ai-action="sourceplan"><img src="${BeastAssets.icon('trust-core')}" alt=""><span><b>Review proposed changes</b><small>Open the governed SourcePlan</small></span><i>→</i></button>
         </aside>
         <div class="cortex-pane-resizer explorer" data-pane-resizer="explorer" role="separator" aria-orientation="vertical" aria-label="Resize Explorer" tabindex="0"></div>
@@ -545,7 +546,6 @@
     let lastTabsKey = '';
     let lastAiMessagesKey = '';
     let lastAiContextKey = '';
-    let lastAiModelsKey = '';
     let lastNotebookKey = '';
     let gitState={status:'idle',branch:'',branchName:'',branches:[],changes:[],counts:{staged:0,unstaged:0,conflicts:0},diffStat:'',stagedDiffStat:'',error:'',message:'',updatedAt:0};
     let selectedGitRootId='';
@@ -763,12 +763,9 @@
       root.querySelector('[data-ai-console-worktree]').textContent=ai.mode==='agent'?'isolate available · no direct workspace write':'no worktree needed';
       root.querySelector('[data-ai-console-verify]').textContent=verifyState;
       root.querySelector('[data-ai-console-budget]').textContent=ai.streaming?'active budget':'120k tokens · governed';
-      const modelKey = JSON.stringify([state.models.registry.map(row => [row.id,row.provider,row.status]), ai.model]);
-      if (modelKey !== lastAiModelsKey) {
-        lastAiModelsKey = modelKey;
-        const select = root.querySelector('[data-ai-model]');
-        select.innerHTML = '<option value="">Select a model…</option>' + state.models.registry.map(row => `<option value="${escapeHtml(row.id)}" ${row.id === ai.model ? 'selected' : ''}>${escapeHtml(row.id)} · ${escapeHtml(row.provider || '')}${row.status&&row.status!=='ready'?` · ${escapeHtml(row.status)}`:''}</option>`).join('');
-      }
+      const modelSelect = root.querySelector('[data-ai-model]');
+      window.BeastModelAgentBridge.fillModelSelect(modelSelect, state);
+      modelSelect.disabled = Boolean(ai.streaming || state.models.loading);
       const contextKey = JSON.stringify([ai.contextFiles, ai.selection]);
       if (contextKey !== lastAiContextKey) {
         lastAiContextKey = contextKey;
@@ -815,11 +812,12 @@
       root.querySelector('[data-ai-trace]').innerHTML = ai.trace.slice().reverse().map(item => `<div><b>${escapeHtml(item.kind)}</b><span>${escapeHtml(item.text)}</span></div>`).join('') || '<span>No run events yet.</span>';
       root.querySelector('[data-ai-trace-count]').textContent = ai.trace.length;
       const status = root.querySelector('[data-ai-status]');
-      const statusCopy={'gathering-context':'Finding relevant files…',creating:'Starting the coding session…',streaming:'Inspecting and planning…',finishing:'Finishing response…','building-changes':'Building a reviewable patch…','validating-changes':'Validating proposed files…','ready-to-review':'Validated changes ready to review',complete:'Response complete','review-needed':'Needs your input',interrupted:'Previous run interrupted',cancelled:'Stopped',error:'Something went wrong'};
+      const statusCopy={'waiting-for-approval':'Waiting for your permission','gathering-context':'Finding relevant files…',creating:'Starting the coding session…',streaming:'Inspecting and planning…',finishing:'Finishing response…','building-changes':'Building a reviewable patch…','validating-changes':'Validating proposed files…','ready-to-review':'Validated changes ready to review',complete:'Response complete','review-needed':'Needs your input',interrupted:'Previous run interrupted',cancelled:'Stopped',error:'Something went wrong'};
       status.textContent = ai.error || statusCopy[ai.status] || (ai.sessionId ? 'Ready for your next message' : 'Ready');
       status.classList.toggle('error', Boolean(ai.error));
       root.querySelector('[data-ai-action="send"]').disabled = ai.streaming;
       root.querySelector('[data-ai-action="cancel"]').classList.toggle('hidden', !ai.streaming);
+      root.querySelector('[data-ai-action="review-permission"]').classList.toggle('hidden', ai.status !== 'waiting-for-approval');
       root.querySelector('.cortex-ai-sourceplan').classList.toggle('hidden', !ai.sourcePlanReady);
       const crystal = root.querySelector('[data-ai-crystal]');
       crystal.textContent = ai.crystal.reused ? `Reused · ${ai.crystal.avoidedTokens || 0} tokens saved` : ai.crystal.recorded ? 'Verified reuse saved' : ai.crystal.candidate ? 'Candidate captured' : ai.crystal.action ? ai.crystal.action.replaceAll('_',' ') : 'Reuse ready';
@@ -1453,7 +1451,7 @@
       }
     });
     root.addEventListener('change', event => {
-      if (event.target.matches('[data-ai-model]')) BeastAICoding.syncModel(event.target.value);
+      if (event.target.matches('[data-ai-model]')) BeastModelAgentBridge.selectModel(event.target.value);
       if (event.target.matches('[data-git-branch-select]')&&event.target.value&&event.target.value!==gitState.branchName) changeGitBranch('checkout',event.target.value);
       if(event.target.matches('[data-git-rebase-base]'))gitDetails={...gitDetails,rebaseBase:event.target.value};
       if(event.target.matches('[data-git-cherry-pick]'))gitDetails={...gitDetails,cherryPick:event.target.value};
@@ -1542,6 +1540,7 @@
           if(command && window.BeastTerminalToolingDoctorBridge?.setCommand) BeastTerminalToolingDoctorBridge.setCommand(command);
           await BeastRouter.navigate('terminal');
         }
+        if (action === 'review-permission') await BeastAICoding.reviewPendingApproval();
         if (action === 'send') await sendWithWorkspaceTrust(root.querySelector('[data-ai-prompt]').value, root.querySelector('[data-ai-model]')?.value);
         if (action === 'agent-repair-packet') await BeastAICoding.recoverInvalidPacket({ model:root.querySelector('[data-ai-model]')?.value });
         if (action === 'retry') await BeastAICoding.retryLastRequest({ model:root.querySelector('[data-ai-model]')?.value });
