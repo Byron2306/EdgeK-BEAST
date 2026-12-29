@@ -10,6 +10,13 @@
         <div><h2>Model Router</h2><div class="sub">AUTO (BEAST GOVERNED) // LIVE LANES // SCORECARD BY FAMILY // EXPLICIT PIN</div></div>
         <div class="beast-page-actions"><button class="beast-button secondary" data-model-action="policy"><img src="${BeastAssets.icon('policies')}" alt="">Route Policy</button><button class="beast-button hot" data-model-action="refresh"><img src="${BeastAssets.icon('diagnostics')}" alt="">Refresh Router</button></div>
       </header>
+      <section class="beast-card wide" data-hosted-catalog>
+        <header class="beast-panel-head"><div><h3>Hosted model catalogs</h3><span data-hosted-source>Loading provider listings…</span></div></header>
+        <div class="model-filter-row"><label>Provider <select data-hosted-provider></select></label>
+        <input class="beast-filter" type="search" aria-label="Search provider models" placeholder="Search model IDs" data-hosted-search></div>
+        <div class="model-registry-list" data-hosted-ids></div>
+        <p class="tiny">Model Router below shows the routes this gateway can execute.</p>
+      </section>
       <section class="model-summary-grid">
         <article class="beast-card model-summary-card"><img src="${BeastAssets.icon('target-lock')}" alt=""><div><h3>Active Route</h3><strong data-model-active>checking</strong><span data-model-provider>provider</span></div></article>
         <article class="beast-card model-summary-card"><img src="${BeastAssets.icon('models')}" alt=""><div><h3>Route Confidence</h3><strong data-model-confidence>0%</strong><span data-model-reason>capability fit</span></div></article>
@@ -53,6 +60,28 @@
 
   function renderer({ signal }) {
     const root = template();
+    const provider = root.querySelector('[data-hosted-provider]');
+    const search = root.querySelector('[data-hosted-search]');
+    const source = root.querySelector('[data-hosted-source]');
+    BeastRuntime.request('/edgek/ide/hosted-models', {signal, attempts:1})
+      .then(catalog => {
+        const names = ['NVIDIA NIM', ...Object.keys(catalog.providers).filter(name => name !== 'NVIDIA NIM')];
+        provider.replaceChildren(...names.map(name => new Option(name)));
+        function showCatalog() {
+          const group = catalog.providers[provider.value];
+          const official = new Set(group.provider_listing);
+          const account = new Set(group.account_listing?.ids || []);
+          const ids = [...new Set([...account, ...official, ...group.reference])];
+          const filtered = ids.filter(id => id.toLowerCase().includes(search.value.toLowerCase()));
+          source.textContent = filtered.length + ' of ' + ids.length + ' models · captured ' + catalog.captured_at.slice(0,10) + (group.account_listing ? ' · account ' + group.account_listing.status : '');
+          root.querySelector('[data-hosted-ids]').innerHTML = filtered.map(id =>
+            '<div class="commons-live-status"><b>' + esc(id) + '</b><small>' +
+            (account.has(id) ? 'NVIDIA account listing' : official.has(id) ? 'Public provider listing' : 'LiteLLM reference catalog') + '</small></div>').join('') || 'No matching model IDs.';
+        }
+        provider.addEventListener('change',showCatalog);
+        search.addEventListener('input',showCatalog);
+        showCatalog();
+      }).catch(error => { source.textContent = 'Hosted model catalog unavailable · ' + error.message; });
     let disposed = false;
     let filterText = '';
     let runtimeFilter = 'all';

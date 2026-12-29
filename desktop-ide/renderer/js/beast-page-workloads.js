@@ -86,7 +86,13 @@
     const disposeReadings = BeastSurfaceReadings.mount(section,page,routeSignal);
     section.append(form,status,output);
     const header = root.querySelector('.beast-page-head');
-    if (header) header.after(section); else root.append(section);
+    if (page === 'models') {
+      const details = document.createElement('details');
+      const title = document.createElement('summary');
+      title.textContent = 'Laboratory workloads and evidence';
+      details.append(title, section);
+      root.append(details);
+    } else if (header) header.after(section); else root.append(section);
     let readers = {}, parameter, controller, revision = 0;
     const gateway = () => new URL(BeastRuntime.gatewayUrl).origin;
     let boundOrigin = gateway();

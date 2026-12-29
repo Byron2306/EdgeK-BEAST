@@ -14,6 +14,10 @@ for dir in /review/data /review/.beast /review/app/data /review/app/.beast /revi
   tmpfs+=(--tmpfs "$dir:size=48m,mode=1777")
 done
 mounts=()
+python3 "$here/nvidia-inventory.py" > "$state/nvidia.json"
+mounts+=(--mount "type=bind,src=$state/nvidia.json,dst=/run/beast-nvidia-listing.json,readonly")
+python3 "$here/host-observation.py" > "$state/host.json"
+mounts+=(--mount "type=bind,src=$state/host.json,dst=/run/beast-host-observation.json,readonly")
 gen21=${BEAST_GEN21_RECORD_DIR:-/var/lib/arda/gen21-baremetal-state}
 if [[ -r "$gen21/state.json" && -r /proc/sys/kernel/random/boot_id ]]; then
   mounts+=(--mount "type=bind,src=$gen21,dst=/host-gen21,readonly"
@@ -23,15 +27,33 @@ fi
 if [[ -n "${BEAST_PROJECTION_ARCHIVE:-}" ]]; then
   mounts+=(--mount "type=bind,src=$BEAST_PROJECTION_ARCHIVE,dst=/projection,readonly" -e BEAST_PROJECTION_ARCHIVE=/projection)
 fi
+trust=${BEAST_COMMONS_PUBLIC_TRUST_DIR:-$HOME/GitHub/EdgeK-BEAST/.beast/remote-commons-lab/trust-commons}
+if [[ -r "$trust/lattice-trust.yaml" && -r "$trust/lattice-authority.pub.pem" ]]; then
+  mkdir "$state/public-trust"
+  for file in lattice-trust.yaml lattice-authority.pub.pem arda-appraisal-public.pem commons-trust.yaml commons-artifact-public.pem commons-witness-public.pem; do
+    if [[ -r "$trust/$file" ]]; then cp "$trust/$file" "$state/public-trust/"; fi
+  done
+  mounts+=(--mount "type=bind,src=$state/public-trust,dst=/public-trust,readonly"
+    -e BEAST_COMMONS_LATTICE_TRUST_STORE=/public-trust/lattice-trust.yaml
+    -e BEAST_COMMONS_REMOTE_ALLOWED_HOSTS=127.0.0.1 -e BEAST_IDE_COMMONS_DISCOVERY=1)
+  if [[ -f "$state/public-trust/arda-appraisal-public.pem" ]]; then
+    mounts+=(-e BEAST_ARDA_APPRAISAL_PUBLIC_KEY=/public-trust/arda-appraisal-public.pem)
+  fi
+  if [[ -f "$state/public-trust/commons-trust.yaml" && -f "$state/public-trust/commons-artifact-public.pem" && -f "$state/public-trust/commons-witness-public.pem" ]]; then
+    mounts+=(-e BEAST_COMMONS_TRUST_STORE=/public-trust/commons-trust.yaml)
+  fi
+fi
 name=beast-native-ide-${state##*.}
 nohup node "$here/local-models.cjs" "$state/socket/local-models.sock" </dev/null > "$state/models.log" 2>&1 &
 models_pid=$!
-trap 'kill "$models_pid" 2>/dev/null || true' EXIT
+nohup node "$here/commons-bridge.cjs" "$state/socket" </dev/null > "$state/commons.log" 2>&1 &
+commons_pid=$!
+trap 'kill "$commons_pid" "$models_pid" 2>/dev/null || true' EXIT
 for _ in {1..50}; do
-  [[ -S "$state/socket/local-models.sock" ]] && break
+  [[ -S "$state/socket/local-models.sock" && -S "$state/socket/commons-8113.sock" ]] && break
   sleep .1
 done
-[[ -S "$state/socket/local-models.sock" ]]
+[[ -S "$state/socket/local-models.sock" && -S "$state/socket/commons-8113.sock" ]]
 docker run -d --name "$name" --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
   --health-cmd="python -c \"import httpx; httpx.Client(transport=httpx.HTTPTransport(uds='/socket/gateway.sock')).get('http://localhost/edgek/root-info').raise_for_status()\"" \
   --health-interval=15s --health-timeout=5s --health-start-period=15s --health-retries=3 \
@@ -54,7 +76,7 @@ sleep 0.2
 kill -0 "$relay"
 echo "$relay" > "$state/relay.pid"
 # Stop both host-side listeners when this particular gateway exits.
-( docker wait "$name" >/dev/null && kill "$models_pid" "$relay" 2>/dev/null ) </dev/null >/dev/null 2>&1 &
+( docker wait "$name" >/dev/null && kill "$commons_pid" "$models_pid" "$relay" 2>/dev/null ) </dev/null >/dev/null 2>&1 &
 trap - EXIT
 echo "Open http://127.0.0.1:$port/ide/"
 echo "Evidence reader token file: $state/reader"

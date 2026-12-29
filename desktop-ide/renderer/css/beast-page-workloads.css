@@ -14,3 +14,6 @@
 .surface-readings dd { margin: 0; overflow-wrap: anywhere; }
 .beast-page-workloads section > small { margin-inline-end: .75rem; overflow-wrap: anywhere; }
 .beast-page-workloads form { margin-block-start: 1rem; }
+
+.live-proof.historical, .xdp-node.historical {border-color:#ba944b;color:#e8bd6e}
+.component-observation {grid-column:1/-1;overflow-wrap:anywhere;color:#e8bd6e}

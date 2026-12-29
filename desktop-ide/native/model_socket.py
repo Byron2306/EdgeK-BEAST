@@ -1,5 +1,7 @@
 """Adapt existing loopback Ollama clients to the launcher's private Unix socket."""
 import asyncio
+from functools import partial
+from pathlib import Path
 
 SOCKET = "/socket/local-models.sock"
 
@@ -11,10 +13,10 @@ async def copy(reader, writer):
     writer.write_eof()
 
 
-async def forward(client, client_writer):
+async def forward(socket, client, client_writer):
     remote_writer = None
     try:
-        remote, remote_writer = await asyncio.open_unix_connection(SOCKET)
+        remote, remote_writer = await asyncio.open_unix_connection(socket)
         async with asyncio.TaskGroup() as group:
             group.create_task(copy(client, remote_writer))
             group.create_task(copy(remote, client_writer))
@@ -27,8 +29,15 @@ async def forward(client, client_writer):
 
 
 async def main():
-    async with await asyncio.start_server(forward, "127.0.0.1", 11434) as server:
-        await server.serve_forever()
+    endpoints = {11434: SOCKET}
+    for port in (8111, 8112, 8113):
+        socket = f"/socket/commons-{port}.sock"
+        if Path(socket).is_socket():
+            endpoints[port] = socket
+    async with asyncio.TaskGroup() as group:
+        for port, socket in endpoints.items():
+            server = await asyncio.start_server(partial(forward, socket), "127.0.0.1", port)
+            group.create_task(server.serve_forever())
 
 
 if __name__ == "__main__":

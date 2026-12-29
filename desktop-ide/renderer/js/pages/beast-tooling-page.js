@@ -89,7 +89,7 @@
       const syntaxStatus=tooling.syntax?.status || (tooling.loading?'scanning':'unknown');
       const lintReady=Boolean(tooling.linting?.has_root_lint || tooling.linting?.has_desktop_smoke ||
         tooling.linting?.has_pytest || tooling.linting?.has_ruff || tooling.linting?.has_eslint);
-      const mcpStatus=tooling.mcp?.status || tooling.mcp?.health || (tooling.loading?'checking':'unknown');
+      const mcpStatus=tooling.mcp?.facade || tooling.mcp?.status || tooling.mcp?.health || (tooling.loading?'checking':'unknown');
       const pendingApprovals=tooling.approvals.filter(item=>!/^(approved|denied|resolved|expired|cancelled)$/i.test(String(item.status||'')));
       const reportedPending=Number(tooling.mcp?.stats?.pending_approvals ?? tooling.mcp?.pending_approvals ?? 0);
       const approvalCount=tooling.approvalQueueChecked ? pendingApprovals.length : reportedPending;
@@ -110,9 +110,9 @@
       status.className=`beast-pill ${tooling.error?'bad':tooling.loading?'warn':'live'}`;
       root.querySelector('[data-module-syntax]').textContent=String(syntaxStatus).toUpperCase();
       root.querySelector('[data-module-lint]').textContent=lintReady?'READY':'MISSING';
-      root.querySelector('[data-module-mcp]').textContent=`${tooling.servers.length || 0} ONLINE`;
+      root.querySelector('[data-module-mcp]').textContent=`${tooling.mcp?.builtin_listed ? builtinMcp + ' TOOLS' : 'TOOLS UNOBSERVED'} · ${tooling.mcp?.server_listed ? registeredMcp + ' REGISTERED' : 'BROKER UNOBSERVED'}`;
       root.querySelector('[data-module-plugins]').textContent=`${tooling.plugins?.count || tooling.plugins?.items?.length || 0} ACTIVE`;
-      root.querySelector('[data-module-env]').textContent=`${tooling.environments.filter(item=>item.ok!==false).length}/${tooling.environments.length || 0}`;
+      root.querySelector('[data-module-env]').textContent=`${tooling.environments.filter(item=>item.ok===true).length}/${tooling.environments.length || 0}`;
       root.querySelector('[data-module-catalog]').textContent=`${tooling.actions.length || tooling.catalog?.summary?.tools || 0} ACTIONS`;
       root.querySelector('[data-module-skills]').textContent=`${tooling.skills?.count || 0} / ${tooling.skills?.candidateCount || 0}`;
       root.querySelectorAll('[data-tooling-module]').forEach(button=>button.classList.toggle('selected',button.dataset.toolingModule===tooling.selectedModule));

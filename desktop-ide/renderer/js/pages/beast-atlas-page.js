@@ -3,7 +3,7 @@
 
   const esc=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
   const domains={coder:'Agent Coder',context:'Context Economy',memory:'Memory + Retrieval',crystals:'Crystals + Lattices',orchestration:'Orchestration',infrastructure:'Infrastructure',providers:'Providers + Routing',security:'Security + Kernel'};
-  const status=(item,label)=>`<span class="atlas-status ${item?'yes':'no'}"><i></i>${label}</span>`;
+  const status=(item,label)=>`<span class="atlas-status ${item?'yes':'no'}"><i></i>${item ? label : (label === 'LIVE' ? 'LIVE UNCONFIRMED' : label === 'ENABLED' ? 'ENABLEMENT UNCONFIRMED' : label + ' UNCONFIRMED')}</span>`;
   const metric=(label,value,detail)=>`<article class="beast-card compact terminal-metric"><div><h3>${esc(label)}</h3><strong>${esc(value)}</strong><span>${esc(detail)}</span></div></article>`;
 
   function template(){
@@ -79,7 +79,7 @@
       root.querySelector('[data-atlas-statuses]').innerHTML=[status(selected.implemented,'IMPLEMENTED'),status(selected.enabled,'ENABLED'),status(selected.evidence.present,'EVIDENCE'),status(selected.live,'LIVE')].join('');
       root.querySelector('[data-atlas-claim]').textContent=[selected.claim,selected.evidence.historical?.scope,selected.evidence.historical?.source,selected.evidence.historical?.sha256].filter(Boolean).join(' · ');
       root.querySelector('[data-atlas-facts]').innerHTML=`<div><span>Mode</span><b>${esc(selected.mode||'unspecified')}</b></div><div><span>Primary surface</span><b>${esc(selected.primarySurface||'not mapped')}</b></div><div><span>Evidence files</span><b>${selected.evidence.count||0}</b></div><div><span>Required flags</span><b>${esc(selected.flags?.join(', ')||'none')}</b></div>`;
-      root.querySelector('[data-atlas-components]').innerHTML=`<header><b>Audited Components</b><span>${selected.components.length} entries</span></header>${selected.components.length?selected.components.map(component=>`<article><div><b>${esc(component.title)}</b><small>${esc(component.id)}</small></div><span>${esc(component.backendState||'unknown')}</span><span>${esc(component.ideWiring||'unmapped')}</span><em>${esc(component.baselineRunState||'unknown')}</em></article>`).join(''):'<div class="cortex-empty-list">No component rows supplied.</div>'}`;
+      root.querySelector('[data-atlas-components]').innerHTML=`<header><b>Audited Components</b><span>${selected.components.length} entries</span></header>${selected.components.length?selected.components.map(component=>`<article><div><b>${esc(component.title)}</b><small>${esc(component.id)}</small></div><span>Baseline · ${esc(component.backendState||'unknown')}</span><span>${esc(component.ideWiring||'unmapped')}</span><em>Baseline run · ${esc(component.baselineRunState||'unknown')}</em>${component.observation ? '<div class="component-observation"><b>Recorded evidence · ' + esc(component.observation.scope) + '</b><small>' + esc(component.observation.check) + ' · ' + esc(component.observation.source) + ' · SHA-256 ' + esc(component.observation.sha256) + '</small></div>' : ''}</article>`).join(''):'<div class="cortex-empty-list">No component rows supplied.</div>'}`;
       open.disabled=!selected.primarySurface;
       open.dataset.atlasOpen=selected.primarySurface||'';
     }

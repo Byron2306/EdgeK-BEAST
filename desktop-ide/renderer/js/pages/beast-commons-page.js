@@ -29,7 +29,7 @@
     try {
       const result=await request(`/edgek/control-plane/commons/remote/nodes/${encodeURIComponent(nodeId)}/buckets`);
       const rows=result.buckets||[];
-      target.innerHTML=rows.length ? `<div class="commons-bucket-grid">${rows.map(bucket=>`<article class="beast-card compact commons-bucket-card"><header class="beast-panel-head"><div><h3>${esc(bucket.bucket_id)}</h3><span>${esc(bucket.description||'No description')}</span></div><span class="beast-pill ${bucket.visibility==='public'?'live':''}">${esc(bucket.visibility)}</span></header><div class="commons-live-status"><b>${Number(bucket.revision_count||0)} revisions</b><small>Owner ${esc(bucket.owner)} · immutable content-addressed files</small></div><div class="commons-card-footer"><span>CONTENT ADDRESSED</span><button class="beast-button secondary" data-bucket-revisions="${esc(bucket.bucket_id)}">View Revisions</button></div></article>`).join('')}</div>` : '<span class="cortex-empty-list">This node has no visible buckets yet.</span>';
+      target.innerHTML=rows.length ? `<div class="commons-bucket-grid">${rows.map(bucket=>`<article class="beast-card compact commons-bucket-card"><header class="beast-panel-head"><div><h3>${esc(bucket.bucket_id)}</h3><span>${esc(bucket.description||'No description')}</span></div><span class="beast-pill ${bucket.visibility==='public'?'live':''}">${esc(bucket.visibility)}</span></header><div class="commons-live-status"><b>${Number(bucket.revision_count||0)} revisions</b><small>Owner ${esc(bucket.owner)} · immutable content-addressed files</small></div><div class="commons-card-footer"><span>CONTENT ADDRESSED</span><button class="beast-button secondary" data-bucket-revisions="${esc(bucket.bucket_id)}">View Revisions</button></div></article>`).join('')}</div>` : '<span class="cortex-empty-list">This request has no visible buckets. Private buckets require signed client access.</span>';
       target.querySelectorAll('[data-bucket-revisions]').forEach(button=>button.addEventListener('click',()=>loadRevisions(root,nodeId,button.dataset.bucketRevisions)));
     } catch(error) {
       target.innerHTML=`<span class="cortex-empty-list">${esc(error.message||error)}</span>`;
@@ -68,8 +68,8 @@
     root.querySelector('[data-remote-nodes]').innerHTML=nodes.length ? `<div class="commons-node-grid">${nodes.map(node=>{
       const probe=node.last_probe||{};
       const admitted=['lattice_attested','lattice_hardware_attested','hardware_attested','authenticated_unattested'].includes(node.state);
-      return `<article class="beast-card compact commons-node-card"><header class="beast-panel-head"><div><h3>${esc(node.node_id)}</h3><span>${esc(node.endpoint)}</span></div><span class="beast-pill ${admitted?'live':''}">${esc(node.state)}</span></header><div class="commons-live-status"><b>${esc(String(node.trust_policy||'pinned').toUpperCase())}</b><small>${esc(probe.workload_digest||node.expected_workload_digest||'workload pending probe')}</small></div><div class="commons-card-footer"><button class="beast-button secondary" data-probe-node="${esc(node.node_id)}">Probe Identity</button><button class="beast-button secondary" data-browse-node="${esc(node.node_id)}" ${admitted?'':'disabled'}>Browse Buckets</button></div></article>`;
-    }).join('')}</div>` : '<span class="cortex-empty-list">No remote Commons nodes are registered. Pin a node identity below; BEAST never performs trust-on-first-use.</span>';
+      return `<article class="beast-card compact commons-node-card"><header class="beast-panel-head"><div><h3>${esc(node.node_id)}</h3><span>${esc(node.endpoint)}</span></div><span class="beast-pill ${admitted?'live':''}">${esc(node.state)}</span></header><div class="commons-live-status"><b>${esc(String(node.trust_policy||'pinned').toUpperCase())}</b><small>${esc(probe.workload_digest||node.expected_workload_digest||'workload pending probe')}</small>${probe.storage ? '<small>Signed inventory · ' + esc(probe.storage.buckets) + ' buckets · ' + esc(probe.storage.revisions) + ' revisions · ' + esc(probe.storage.blobs) + ' blobs</small>' : ''}</div><div class="commons-card-footer"><button class="beast-button secondary" data-probe-node="${esc(node.node_id)}">Probe Identity</button><button class="beast-button secondary" data-browse-node="${esc(node.node_id)}" ${admitted?'':'disabled'}>Browse Buckets</button></div></article>`;
+    }).join('')}</div>` : '<span class="cortex-empty-list">No nodes admitted in this gateway. See the discovery results below for observed candidates.</span>';
     root.querySelectorAll('[data-probe-node]').forEach(button=>button.addEventListener('click',async()=>{
       setNotice(root,`Probing ${button.dataset.probeNode}…`);
       try {
@@ -134,10 +134,10 @@
   }
 
   async function load(root) {
-    const paths=['/edgek/control-plane/services','/edgek/control-plane/tool-buckets?phase=Observe','/edgek/control-plane/workspace-identity','/edgek/control-plane/commons','/edgek/control-plane/enterprise','/edgek/control-plane/commons/remote'];
+    const paths=['/edgek/control-plane/services','/edgek/control-plane/tool-buckets?phase=Observe','/edgek/control-plane/workspace-identity','/edgek/control-plane/commons','/edgek/control-plane/enterprise','/edgek/control-plane/commons/remote','/edgek/ide/host-observation','/edgek/ide/commons-observations'];
     const results=await Promise.all(paths.map(async path=>{try{return await request(path,{timeoutMs:6000});}catch(error){return {error:String(error.message||error),path};}}));
-    const [services,tools,workspace,commons,enterprise,remote]=results;
-    const metrics=[['Services',Object.keys(services.services||{}).length,services.registry_digest||'unavailable'],['Tool Schemas',(tools.visible_tools||[]).length,`${(tools.buckets||[]).length} governed buckets`],['Workspace',workspace.digest?'BOUND':'ERROR',workspace.digest||workspace.error||'unavailable'],['Commons',commons.status||'ERROR',commons.mode||commons.error||'unavailable'],['Remote Nodes',remote.node_count??'ERROR',remote.mode||remote.error||'unavailable'],['Identity Guard',enterprise.workspace_identity?.guard_mode||'ERROR',enterprise.workspace_identity?.digest||enterprise.error||'unavailable']];
+    const [services,tools,workspace,commons,enterprise,remote,host,observer]=results;
+    const metrics=[['Services',services.error?'Unavailable':Object.keys(services.services||{}).length,services.registry_digest||'unavailable'],['Tool Schemas',tools.error?'Unavailable':(tools.visible_tools||[]).length,`${(tools.buckets||[]).length} governed buckets`],['Workspace',workspace.digest?'BOUND':'ERROR',workspace.digest||workspace.error||'unavailable'],['Commons',commons.status||'ERROR',commons.mode||commons.error||'unavailable'],['Remote Nodes',remote.node_count??'ERROR',remote.mode||remote.error||'unavailable'],['Identity Guard',enterprise.workspace_identity?.guard_mode||'ERROR',enterprise.workspace_identity?.digest||enterprise.error||'unavailable']];
     root.querySelector('[data-commons-metrics]').innerHTML=metrics.map(([label,value,detail])=>`<article class="beast-card compact terminal-metric"><div><h3>${esc(label)}</h3><strong>${esc(value)}</strong><span>${esc(String(detail).slice(0,64))}</span></div></article>`).join('');
     const routeRows=Object.values(commons.route_damping?.routes||{}); const suppressed=routeRows.filter(row=>row.suppressed).length;
     const jobChoirReady=Boolean(
@@ -150,22 +150,54 @@
       [`${commons.chunk_store?.chunks||0} chunks`,`${commons.chunk_store?.bytes||0} bytes deduplicated`],
       [`${(commons.dataset_river?.privacy_labels||[]).length} privacy classes`,commons.dataset_river?.lineage_required?'Lineage required':'Lineage unavailable'],
       [
-        jobChoirReady ? 'READY' : 'LOCKED',
+        jobChoirReady ? 'APPRAISAL ACTIVE' : commons.job_choir?.attestation_verifier_configured ? 'VERIFIER READY' : 'VERIFIER UNAVAILABLE',
         jobChoirReady
           ? 'Attested node verification and TPM appraisal submission are active'
           : commons.job_choir?.attestation_verifier_configured
-            ? 'TPM appraisal submission is not live yet'
+            ? 'Signed node appraisals can be checked. This gateway has no TPM appraisal issuer.'
             : 'Self-reported node state is not accepted'
       ],
-      [`${routeRows.length} routes`,`${suppressed} suppressed · half-life ${commons.route_damping?.half_life_seconds||0}s`],
-      [commons.admission?.ready?'READY':'LOCKED',commons.admission?.ready?'Signed authority gates active; remote lattice evidence remains verify-only':'Configure Commons authority trust roots']
+      [`${routeRows.length} Commons routes`,`${suppressed} suppressed · threshold ${commons.route_damping?.suppress_at ?? 'unknown'} · half-life ${commons.route_damping?.half_life_seconds ?? 'unknown'}s`],
+      [commons.space_forge?.signature_verifier_configured && commons.space_forge?.appraisal_verifier_configured ? 'VERIFIERS READY' : 'VERIFIERS INCOMPLETE',
+       `Signature verifier ${commons.space_forge?.signature_verifier_configured ? 'configured' : 'absent'} · appraisal verifier ${commons.space_forge?.appraisal_verifier_configured ? 'configured' : 'absent'} · port broker ${commons.space_forge?.port_broker || 'unreported'}`]
+
     ];
-    root.querySelector('[data-commons-grid]').querySelectorAll('.beast-card').forEach((card,i)=>{const [value,detail]=details[i];card.querySelector('.commons-surface-reading').innerHTML=`<b>${esc(value)}</b><small>${esc(detail)}</small><i aria-hidden="true"></i>`;});
+    root.querySelector('[data-commons-grid]').querySelectorAll('.beast-card').forEach((card,i)=>{const [value,detail]=commons.error ? ['Unavailable',commons.error] : details[i];card.querySelector('.commons-surface-reading').innerHTML=`<b>${esc(value)}</b><small>${esc(detail)}</small><i aria-hidden="true"></i>`;});
+    const damping = host.provider_damping || {};
+    const history = root.querySelector('[data-provider-damping]');
+    history.innerHTML = Object.entries(damping).map(([provider, rows]) =>
+      '<p><b>' + esc(provider.toUpperCase()) + '</b> · ' + (Array.isArray(rows) ? rows.length + ' recorded routes' : 'inventory unavailable') + '</p>' +
+      (rows || []).map(row => '<small>' + esc(row.route) + ' · recorded penalty ' + esc(row.penalty) + ' · ' + esc(stamp(row.at)) + '</small><br>').join('')
+    ).join('') || 'Workstation provider history unavailable';
+    const bucketSubmit = root.querySelector('[data-bucket-form] button');
+    bucketSubmit.disabled = remote.client_signing_ready !== true;
+    bucketSubmit.title = bucketSubmit.disabled ? 'Remote writes require the operator signing service' : '';
     renderRemote(root,remote.error?{nodes:[],...remote}:remote);
     let health;
     try { health=await request('/edgek/control-plane/commons/remote/health',{timeoutMs:6000}); } catch(error) { health={error:String(error.message||error)}; }
     renderHealth(root,health,remote.nodes||[]);
     renderDiscovery(root,remote.discovery||{});
+    if (observer.managed) {
+      const summary = root.querySelector('[data-discovery-summary]');
+      const issues = (observer.observations || []).filter(row => row.error);
+      summary.textContent += ' · Workstation discovery every 120 s · checked ' + stamp(observer.checked_at);
+      for (const row of issues) summary.textContent += ' · ' + row.origin + ' ' + row.error;
+      for (const form of root.querySelectorAll('[data-node-form],[data-discovery-form]')) {
+        for (const input of form.elements) input.disabled = true;
+        form.querySelector('button').textContent = 'Managed by workstation launcher';
+      }
+      root.querySelectorAll('[data-probe-node]').forEach(button => {
+        button.disabled = true;
+        button.textContent = 'Automatically probed';
+      });
+      const refresh = root.querySelector('[data-health-refresh]');
+      if (refresh) {
+        const read = refresh.cloneNode(true);
+        read.textContent = 'Read latest observation';
+        read.addEventListener('click', () => load(root));
+        refresh.replaceWith(read);
+      }
+    }
     if(remote.error){
       const detail=/not found/i.test(String(remote.error))
         ? 'Remote Commons is absent from this running gateway. Restart BEAST Desktop to load the current remote-node control-plane route.'
@@ -214,7 +246,7 @@
     root.innerHTML=`<header class="beast-page-head"><div><h2>Commons Forge</h2><div class="sub">ARTIFACTS // REMOTE BUCKETS // DATA RIVERS // JOB CHOIR // ATTESTED NODES // SPACE RUNTIME</div></div><div class="beast-page-actions"><button class="beast-button secondary" data-commons-refresh>Refresh Surfaces</button></div></header><section class="p8-metric-grid" data-commons-metrics></section><div class="p8-economy-grid" data-commons-grid></div><section class="beast-card wide is-active"><header class="beast-panel-head"><div><h3>Remote Commons Space Nodes</h3><span>Pinned service identity · scoped writes · replay resistance · signed revision receipts</span></div><span class="beast-pill live">GATE OF NIGHT</span></header><section class="p8-metric-grid" data-remote-readiness></section><div class="p8-economy-grid commons-subgrid"><section class="commons-subpanel"><h3>Registered nodes</h3><div data-remote-health></div><div data-remote-nodes></div></section><section class="commons-subpanel"><h3>Visible buckets</h3><div data-remote-buckets><span class="cortex-empty-list">Browse an admitted node to load its buckets.</span></div></section></div><div class="cortex-empty-list" data-commons-notice aria-live="polite"></div></section><div class="p8-economy-grid"><section class="beast-card"><header class="beast-panel-head"><div><h3>Pin Remote Node</h3><span>No trust-on-first-use. Copy the node's out-of-band Ed25519 pin.</span></div></header><form data-node-form class="p8-setting-stack"><label class="p8-setting"><span>Node ID</span><input name="node_id" required placeholder="commons-node-a"></label><label class="p8-setting"><span>HTTPS origin</span><input name="endpoint" required placeholder="https://commons.example.org"></label><label class="p8-setting"><span>Ed25519 public pin (base64)</span><input name="node_public_key" required placeholder="32-byte raw public key"></label><label class="p8-setting"><span>Expected workload digest</span><input name="expected_workload_digest" placeholder="sha256:…"></label><label class="p8-setting"><span>ARDA policy generation</span><input name="expected_policy_generation" placeholder="policy-…"></label><label class="p8-setting"><span>Require ARDA hardware appraisal</span><input name="require_arda" type="checkbox" checked></label><button class="beast-button hot" type="submit">Register Pinned Node</button></form></section><section class="beast-card"><header class="beast-panel-head"><div><h3>Create Remote Bucket</h3><span>Writes go through BEAST; private signing material never enters the renderer.</span></div></header><form data-bucket-form class="p8-setting-stack"><label class="p8-setting"><span>Owner</span><input name="owner" required placeholder="team"></label><label class="p8-setting"><span>Bucket</span><input name="name" required placeholder="verified-crystals"></label><label class="p8-setting"><span>Visibility</span><select name="visibility"><option value="private">Private</option><option value="public">Public</option></select></label><label class="p8-setting"><span>Description</span><input name="description" placeholder="Proof-carrying reusable artifacts"></label><button class="beast-button hot" type="submit">Create on Selected Node</button></form></section></div><section class="beast-card wide"><header class="beast-panel-head"><div><h3>Commons operating model</h3><span>Remote contributions remain hypotheses until locally reproduced and attested.</span></div><span class="beast-pill live">LOCAL-FIRST</span></header><p>Bucket commits are immutable, content addressed and signed by the remote node. They carry <code>verify_only</code> authority; BEAST still requires local reproduction, held-out verification, policy match and a fresh node appraisal before promotion or execution.</p></section>`;
     const disposeRail = BeastIntegrationMap.mountSurface(root,'commons');
     const remotePanel=root.querySelector('[data-remote-readiness]').closest('.beast-card');
-    remotePanel.insertAdjacentHTML('afterend',`<section class="beast-card wide"><header class="beast-panel-head"><div><h3>Agnostic Discovery</h3><span>HTTP well-known, static seeds, DNS-SD, peer exchange, registries and offline bootstrap converge on one signed candidate envelope.</span></div><span class="beast-pill live">DISCOVERY ≠ TRUST</span></header><form data-discovery-form class="p8-setting-stack"><label class="p8-setting"><span>Explicit origins</span><input name="origins" required placeholder="http://127.0.0.1:8111, https://commons.example.org"></label><label class="p8-setting"><span>Discovery adapter</span><select name="source"><option value="well_known">HTTP well-known</option><option value="static_seed">Static seed</option><option value="peer_exchange">Peer exchange</option><option value="registry">Registry</option><option value="qr_bootstrap">QR / offline bootstrap</option><option value="manual">Manual envelope</option></select></label><button class="beast-button hot" type="submit">Discover + Verify Lattice</button></form><p class="cortex-empty-list" data-discovery-summary>Discovery proposes candidates; signed lattice evidence plus live endpoint possession admits.</p><div data-remote-discovery></div></section>`);
+    remotePanel.insertAdjacentHTML('afterend',`<section class="beast-card wide"><header class="beast-panel-head"><div><h3>Agnostic Discovery</h3><span>HTTP well-known, static seeds, DNS-SD, peer exchange, registries and offline bootstrap converge on one signed candidate envelope.</span></div><span class="beast-pill live">DISCOVERY ≠ TRUST</span></header><form data-discovery-form class="p8-setting-stack"><label class="p8-setting"><span>Explicit origins</span><input name="origins" required placeholder="Enter configured Commons origins"></label><label class="p8-setting"><span>Discovery adapter</span><select name="source"><option value="well_known">HTTP well-known</option><option value="static_seed">Static seed</option><option value="peer_exchange">Peer exchange</option><option value="registry">Registry</option><option value="qr_bootstrap">QR / offline bootstrap</option><option value="manual">Manual envelope</option></select></label><button class="beast-button hot" type="submit">Discover + Verify Lattice</button></form><p class="cortex-empty-list" data-discovery-summary>Discovery proposes candidates; signed lattice evidence plus live endpoint possession admits.</p><div data-remote-discovery></div></section>`);
     const pinForm=root.querySelector('[data-node-form]');
     const pinHeader=pinForm.closest('.beast-card').querySelector('.beast-panel-head div');
     pinHeader.innerHTML='<h3>Pinned Fallback</h3><span>Manual pins remain available for explicit operator policy; lattice is the production default.</span>';
@@ -223,6 +255,7 @@
     if(operatingCopy.length) operatingCopy[operatingCopy.length-1].innerHTML='Bucket commits are immutable, content addressed and signed by the remote node. They carry <code>verify_only</code> authority; BEAST still requires local reproduction, held-out verification and policy match. The crystal-compute lattice is the native Commons trust root; ARDA/TPM may add substrate assurance.';
     const grid=root.querySelector('[data-commons-grid]'); grid.classList.add('commons-forge-grid'); grid.innerHTML=items.map(([title,detail,status])=>`<article class="beast-card commons-surface-card"><header class="beast-panel-head"><div><h3>${title}</h3><span>${detail}</span></div><span class="beast-pill">${status}</span></header><div class="commons-surface-reading"><b>SYNCING</b><small>Live inventory loads from the Commons control plane.</small><i aria-hidden="true"></i></div></article>`).join('');
     root.querySelector('[data-commons-refresh]').addEventListener('click',()=>load(root));
+    grid.children[5].insertAdjacentHTML('beforeend','<details><summary>Provider route history</summary><div data-provider-damping></div></details>');
     bindForms(root);
     queueMicrotask(()=>load(root));
     return {node:root, dispose:disposeRail};

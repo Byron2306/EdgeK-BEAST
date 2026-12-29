@@ -258,7 +258,7 @@
     return {
       status:snapshot.status || (snapshot.ok===false?'warning':'ready'),
       source:snapshot.source || (extras.local?'electron':'gateway'), syntax, linting,
-      mcp:{...mcp,builtin_tools:builtinTools,builtin_tool_count:builtinTools.length}, plugins, environments, skills,
+      mcp:{...mcp,facade:extras.mcpHealth?.data?.status,builtin_listed:extras.builtinTools?.ok===true,server_listed:extras.servers?.ok===true,builtin_tools:builtinTools,builtin_tool_count:builtinTools.length}, plugins, environments, skills,
       catalog:snapshot.catalog || extras.catalog?.data || {},
       servers:extras.servers?.data?.servers || [], configuredServers:Array.isArray(snapshot.mcp?.configured_servers) ? snapshot.mcp.configured_servers : [], approvals:extras.approvals?.data?.approvals || [],
       approvalQueueChecked:Boolean(extras.approvals?.ok),
@@ -319,7 +319,7 @@
       }
       const extras={local};
       const endpoints={
-        mcpState:'/edgek/mcp/state',servers:'/edgek/mcp/servers',pins:'/edgek/mcp/schema-pins?limit=50',
+        mcpHealth:'/mcp/health',mcpState:'/edgek/mcp/state',servers:'/edgek/mcp/servers',pins:'/edgek/mcp/schema-pins?limit=50',
         approvals:'/edgek/mcp/approvals?limit=20',audit:'/edgek/mcp/audit?limit=20',executions:'/edgek/mcp/executions?limit=20',
         builtinTools:'/mcp/tools/list', plugins:'/edgek/plugins',actions:'/edgek/ide/actions/manifest',
         skillState:'/edgek/skills/state',skills:'/edgek/skills?limit=100',

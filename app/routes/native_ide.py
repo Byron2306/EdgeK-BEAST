@@ -1,9 +1,12 @@
 """IDE read models and static client served by the same BEAST gateway."""
+import asyncio
+import logging
+import time
 import json
 import os
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -64,7 +67,65 @@ def gen21_observation():
     return {"source": "gen21-baremetal-state", **fields, "same_boot": captured_boot == boot}
 
 
+@router.get("/edgek/ide/hosted-models")
+def hosted_models():
+    catalog = json.loads((ROOT / "desktop-ide/renderer/assets/hosted-models.json").read_bytes())
+    try:
+        nvidia = json.loads(Path("/run/beast-nvidia-listing.json").read_bytes())
+    except (OSError, ValueError):
+        nvidia = {"status": "account listing unavailable"}
+    catalog["providers"]["NVIDIA NIM"]["account_listing"] = nvidia
+    return catalog
+
+
+@router.get("/edgek/ide/host-observation")
+def host_observation():
+    try:
+        capture = json.loads(Path("/run/beast-host-observation.json").read_bytes())
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        if capture["boot"] != boot:
+            raise ValueError("host boot changed")
+    except (KeyError, OSError, ValueError):
+        raise HTTPException(503, "Matching workstation observation unavailable")
+    return capture
+
+
+@router.get("/edgek/ide/commons-observations")
+def commons_observations(request: Request):
+    return getattr(request.app.state, "ide_commons", {"managed": False})
+
+
+async def observe_commons(app):
+    from app.main import remote_commons_gateway
+    origins = tuple(f"http://127.0.0.1:{port}" for port in (8111, 8112, 8113))
+    while True:
+        try:
+            packet = await remote_commons_gateway.discover_origins(origins, source="static_seed", auto_register=True)
+            rows = []
+            for result in packet["results"]:
+                candidate = result.get("candidate") or {}
+                rows.append({"origin":candidate.get("origin") or result.get("origin"),
+                             "node_id":candidate.get("node_id"), "admission":result.get("admission"),
+                             "error":result.get("error") or (candidate.get("trust") or {}).get("error")})
+            app.state.ide_commons = {"managed":True, "checked_at":time.time(), "observations":rows}
+        except Exception:
+            logging.getLogger(__name__).exception("Commons workstation observation failed")
+            app.state.ide_commons = {"managed":True, "checked_at":time.time(), "error":"Discovery unavailable"}
+        await asyncio.sleep(120)
+
+
 def install_native_ide(app):
+    if os.getenv("BEAST_IDE_COMMONS_DISCOVERY") == "1":
+        @app.on_event("startup")
+        async def start_discovery():
+            app.state.ide_commons = {"managed":True, "observations":[]}
+            app.state.ide_commons_task = asyncio.create_task(observe_commons(app))
+
+        @app.on_event("shutdown")
+        async def stop_discovery():
+            app.state.ide_commons_task.cancel()
+            await asyncio.gather(app.state.ide_commons_task, return_exceptions=True)
+
     app.include_router(router)
     desktop = ROOT / "desktop-ide"
     renderer = desktop / "renderer"

@@ -37,4 +37,9 @@ if not hmac.compare_digest(hashlib.new(algorithm, data).digest(), base64.b64deco
 PY
 tar -xzf "$ctx/monaco.tgz" -C "$ctx/desktop-ide/node_modules/monaco-editor" --strip-components=1 package/min/vs package/LICENSE
 rm "$ctx/monaco.tgz"
+mkdir -p "$ctx/tooling"
+cp desktop-ide/native/tools/{package.json,package-lock.json} "$ctx/tooling/"
+npm ci --prefix "$ctx/tooling" --ignore-scripts --no-audit --no-fund
+python3 -m pip download --disable-pip-version-check --only-binary=:all: --no-deps --dest "$ctx" ruff==0.14.10
+(cd "$ctx" && echo "59aabd2e2c4fd614d2862e7939c34a532c04f1084476d6833dddef4afab87e9f  ruff-0.14.10-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl" | sha256sum -c -)
 docker build --network none --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" -t "${BEAST_IDE_IMAGE:-beast-native-ide:gen21}" "$ctx"
