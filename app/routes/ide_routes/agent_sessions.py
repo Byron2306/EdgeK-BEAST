@@ -49,7 +49,7 @@ from app.routes.ide_context import IdeRouteContext
 def register_agent_sessions_routes(router: APIRouter, ctx: IdeRouteContext) -> dict[str, Any] | None:
     _compile_agent_action_ir_sourceplan = ctx._compile_agent_action_ir_sourceplan
     _json_hash = ctx._json_hash
-    _root = ctx._root
+    _root = ctx.agent_root
     _validate_agent_sourceplan = ctx._validate_agent_sourceplan
 
     def _payload_root(payload: dict[str, Any] | None) -> Path:

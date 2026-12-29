@@ -318,6 +318,11 @@
       root.querySelectorAll('[data-explorer-tab]').forEach(button => button.classList.toggle('active', !recoveryView && button.dataset.explorerTab === state.editor.explorerTab));
       root.querySelector('[data-editor-action="split"]').classList.toggle('active', state.editor.split);
       root.querySelector('[data-editor-zoom]').textContent = `${Math.round(BeastEditorCortex.getZoom() / 13 * 100)}%`;
+      const trustControl = root.querySelector('[data-workspace-action="trust"]');
+      if (window.BeastWorkspaceTrust?.authority()?.setWorkspaceTrust && state.workspace.root) {
+        trustControl.disabled = false;
+        trustControl.textContent = BeastWorkspaceTrust.isRestricted() ? 'Trust Workspace' : 'Restrict Workspace';
+      }
       renderCodingPicker(state); renderTabs(state); renderExplorer(state);
     }
 
@@ -326,13 +331,13 @@
       const button = root.querySelector('[data-workspace-action="trust"]');
       if (!button || disposed) return;
       const workspaceRoot = BeastStore.get().workspace.root;
-      if (!workspaceRoot || typeof workspaceRoot !== 'string' || !window.beastDesktop?.workspaceTrust) {
+      if (!workspaceRoot || typeof workspaceRoot !== 'string' || !window.BeastWorkspaceTrust?.authority()?.workspaceTrust) {
         button.disabled = true;
         button.textContent = 'Trust unavailable';
         return;
       }
       try {
-        const current = await window.beastDesktop.workspaceTrust({ workspaceRoot });
+        const current = await window.BeastWorkspaceTrust.authority().workspaceTrust({ workspaceRoot });
         if (disposed || BeastStore.get().workspace.root !== workspaceRoot) return;
         button.disabled = false;
         button.textContent = current?.mode === 'trusted' ? 'Restrict Workspace' : 'Trust Workspace';
@@ -393,26 +398,13 @@
         return;
       }
       if (action === 'trust') {
-        const workspaceRoot = BeastStore.get().workspace.root;
-        const api = window.beastDesktop;
-        if (!workspaceRoot || typeof workspaceRoot !== 'string' || !api?.workspaceTrust || !api?.setWorkspaceTrust) {
-          BeastStore.addLedger('REFUSE: native workspace trust authority unavailable');
-          return;
-        }
         try {
-          const before = await api.workspaceTrust({ workspaceRoot });
-          if (BeastStore.get().workspace.root !== workspaceRoot) throw new Error('Workspace changed while checking trust');
-          const mode = before?.mode === 'trusted' ? 'restricted' : 'trusted';
-          const decision = mode === 'trusted'
-            ? `Trust ONLY this workspace for executable IDE actions?\n\n${workspaceRoot}\n\nNormal SourcePlan approval and policy gates still apply.`
-            : `Return this workspace to restricted mode?\n\n${workspaceRoot}`;
-          if (!window.confirm(decision)) return;
-          if (BeastStore.get().workspace.root !== workspaceRoot) throw new Error('Workspace changed before trust decision');
-          const receipt = await api.setWorkspaceTrust({ workspaceRoot, mode, reason: 'Explicit Workspace header operator decision for Pair Programmer acceptance.' });
-          if (!receipt || receipt.mode !== mode) throw new Error('Native trust host did not confirm the requested state');
-          window.BeastWorkspaceTrust?.apply?.(receipt);
-          await refreshWorkspaceTrustButton();
-          BeastStore.addLedger(`Operator set workspace trust: ${mode} (${workspaceRoot})`);
+          const workspaceRoot = BeastStore.get().workspace.root;
+          const current = await window.BeastWorkspaceTrust.authority()?.workspaceTrust?.({workspaceRoot});
+          if (workspaceRoot !== BeastStore.get().workspace.root) throw new Error('Workspace changed during trust lookup.');
+          if (await window.BeastWorkspaceTrust.decide(current?.mode === 'trusted' ? 'restricted' : 'trusted')) {
+            await refreshWorkspaceTrustButton();
+          }
         } catch (error) {
           BeastStore.patch('workspace', { error: `Workspace trust: ${String(error.message || error)}` });
         }

@@ -1,6 +1,6 @@
 (() => {
   const MUTATION_SELECTORS = [
-    '[data-ai-action="send"]','[data-ai-action="worktree-agent"]','[data-ai-action="sourceplan"]',
+    '[data-ai-action="worktree-agent"]','[data-ai-action="sourceplan"]',
     '[data-terminal-action="execute"]','[data-terminal-action="chat-start"]',
     '[data-notebook-action="run-cell"]','[data-notebook-action="run-all"]',
     '[data-runtime-action^="notebook-"]','[data-runtime-action^="extension-"]',
@@ -9,6 +9,36 @@
 
   let snapshot = { mode: 'restricted', restricted: true, restrictions: [] };
   let disposer = null;
+
+  const endpoint = '/edgek/ide/workspace-trust';
+  function authority() {
+    if (window.beastDesktop) return window.beastDesktop;
+    if (!['127.0.0.1','localhost','[::1]'].includes(location.hostname) ||
+        new URLSearchParams(location.search).get('demo') === '1' ||
+        (BeastRuntime.gatewayUrl && BeastRuntime.gatewayUrl !== location.origin)) return null;
+    return {
+      workspaceTrust:() => BeastRuntime.request(endpoint, {cacheTtl:0, attempts:1}),
+      setWorkspaceTrust:payload => BeastRuntime.request(endpoint, {method:'POST', body:payload,
+        headers:{'X-Beast-Workspace-Decision':'explicit'}})
+    };
+  }
+  function isRestricted() {
+    return snapshot.restricted || snapshot.workspaceRoot !== BeastStore.get().workspace.root;
+  }
+  async function decide(mode) {
+    const workspaceRoot = BeastStore.get().workspace.root;
+    const api = authority();
+    if (!workspaceRoot || !api?.setWorkspaceTrust) throw new Error('Workspace trust host unavailable.');
+    const prompt = mode === 'trusted' ? 'Trust this workspace for executable IDE actions?' : 'Restrict this workspace?';
+    if (!window.confirm(prompt + '\n\n' + workspaceRoot)) return false;
+    if (workspaceRoot !== BeastStore.get().workspace.root) throw new Error('Workspace changed during confirmation.');
+    const value = await api.setWorkspaceTrust({workspaceRoot, mode, reason:'Explicit operator decision in the IDE.'});
+    if (workspaceRoot !== BeastStore.get().workspace.root || value?.workspaceRoot !== workspaceRoot || value.mode !== mode) {
+      throw new Error('Trust host did not confirm the selected workspace.');
+    }
+    apply(value);
+    return true;
+  }
 
   function ensureBanner() {
     let banner = document.getElementById('beastWorkspaceTrustBar');
@@ -24,11 +54,8 @@
     banner.addEventListener('click', async event => {
       const action = event.target.closest('[data-workspace-trust-action]')?.dataset.workspaceTrustAction;
       if (action !== 'toggle') return;
-      const next = snapshot.restricted ? 'trusted' : 'restricted';
-      const reason = next === 'trusted' ? 'Explicit operator trust decision from BEAST workbench.' : 'Operator returned workspace to restricted mode.';
       try {
-        const value = await window.beastDesktop?.setWorkspaceTrust?.({ mode: next, reason });
-        if (value) apply(value);
+        await decide(isRestricted() ? 'trusted' : 'restricted');
       } catch (error) {
         banner.querySelector('[data-workspace-trust-detail]').textContent = String(error.message || error);
       }
@@ -44,9 +71,9 @@
   }
 
   function gateDom() {
-    document.documentElement.dataset.workspaceTrust = snapshot.mode;
+    document.documentElement.dataset.workspaceTrust = isRestricted() ? 'restricted' : 'trusted';
     document.querySelectorAll(MUTATION_SELECTORS).forEach(button => {
-      if (snapshot.restricted) {
+      if (isRestricted()) {
         button.dataset.trustDisabled = 'true';
         button.disabled = true;
         button.title = 'Disabled by BEAST Workspace Trust restricted mode.';
@@ -75,9 +102,9 @@
 
   async function refresh() {
     try {
-      const value = await window.beastDesktop?.workspaceTrust?.({});
+      const value = await authority()?.workspaceTrust?.({workspaceRoot:BeastStore.get().workspace.root});
       if (value) apply(value);
-    } catch (_) { apply(snapshot); }
+    } catch (_) { apply({mode:'restricted',workspaceRoot:''}); }
   }
 
   const observer = new MutationObserver(() => gateDom());
@@ -89,6 +116,6 @@
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true }); else start();
 
-  window.BeastWorkspaceTrust = Object.freeze({ refresh, apply, get: () => ({ ...snapshot }), isRestricted: () => snapshot.restricted });
+  window.BeastWorkspaceTrust = Object.freeze({ refresh, apply, decide, authority, get: () => ({ ...snapshot }), isRestricted });
   window.addEventListener('beforeunload', () => { observer.disconnect(); if (typeof disposer === 'function') disposer(); }, { once: true });
 })();

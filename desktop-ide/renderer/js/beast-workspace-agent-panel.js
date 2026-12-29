@@ -273,16 +273,16 @@
     expand.setAttribute('aria-pressed', String(Boolean(ai.expanded)));
     const sendButton = panel.querySelector('[data-ai-action="send"]');
     const sendLabels = { ask: 'Ask', edit: 'Prepare edit', agent: 'Run agent', review: 'Review' };
-    sendButton.dataset.aiSendLabel = sendLabels[composerMode];
+    sendButton.dataset.aiSendLabel = restricted ? 'Trust & ' + sendLabels[composerMode].toLowerCase() : sendLabels[composerMode];
     sendButton.textContent = sendButton.dataset.aiSendLabel;
-    sendButton.disabled = Boolean(restricted || ai.streaming || !String(ai.prompt || '').trim());
+    sendButton.disabled = Boolean(!state.workspace.root || ai.streaming || !String(ai.prompt || '').trim());
     panel.querySelector('[data-ai-action="worktree-agent"]').disabled = Boolean(restricted || ai.streaming);
     panel.querySelector('[data-ai-action="cancel"]').classList.toggle('hidden', !ai.streaming);
     panel.querySelector('[data-ai-action="retry"]').disabled = ai.streaming || !(ai.messages || []).some(message => message.role === 'user');
     panel.querySelector('[data-ai-action="attach"]').disabled = !state.editor.activePath;
     const aiProgress = ai.status || (ai.streaming ? 'Working…' : 'Ready');
     panel.querySelector('[data-ai-status]').textContent = ai.error
-      || (window.BeastWorkspaceTrust?.isRestricted() ? 'Restricted workspace: trust this workspace to enable agent actions.' : String(aiProgress));
+      || (window.BeastWorkspaceTrust?.isRestricted() ? 'Confirm workspace trust to send your request.' : String(aiProgress));
     const latestTurn = [...(ai.messages || [])].reverse().find(message => message.role === 'assistant')?.turns?.at(-1) || {};
     panel.querySelector('[data-ai-execution-target]').textContent = latestTurn.execution_target || latestTurn.target_execution || state.workspace.executionTarget?.label || state.workspace.executionTarget?.id || 'Local';
     panel.querySelector('[data-ai-verifier-strategy]').textContent = latestTurn.validation_strategy?.strategy || latestTurn.validation_strategy?.name || 'BEAST isolated verifier';
@@ -371,12 +371,12 @@
 
     let disposed = false;
     let renderQueued = false;
-    const scheduleRender = state => {
+    const scheduleRender = () => {
       if (disposed || renderQueued) return;
       renderQueued = true;
       requestAnimationFrame(() => {
         renderQueued = false;
-        if (!disposed) renderPanel(panel, state || BeastStore.get());
+        if (!disposed) renderPanel(panel, BeastStore.get());
       });
     };
     const unsubscribe = BeastStore.subscribe(scheduleRender);
@@ -428,6 +428,7 @@
     void syncRunApproval();
 
 
+    let submitting = false;
     async function run(action, target) {
       try {
         if (action === 'close') api.setOpen(false);
@@ -436,7 +437,17 @@
         else if (action === 'retry') await api.retryLastRequest();
         else if (action === 'clear') api.clear();
         else if (action === 'cancel') api.cancel();
-        else if (action === 'send') await api.send(BeastStore.get().aiCoding.prompt);
+        else if (action === 'send') {
+          if (submitting || BeastStore.get().aiCoding.streaming) return;
+          submitting = true;
+          try {
+            const trust = window.BeastWorkspaceTrust;
+            if (!trust) throw new Error('Workspace trust host unavailable.');
+            if (trust.isRestricted() && !await trust.decide('trusted')) return;
+            if (trust.isRestricted()) throw new Error('Confirm trust for the selected workspace.');
+            await api.send(BeastStore.get().aiCoding.prompt);
+          } finally { submitting = false; }
+        }
         else if (action === 'worktree-agent') await api.runInWorktree(BeastStore.get().aiCoding.prompt);
         else if (action === 'sourceplan') await api.openSourcePlan(target.dataset.planId);
         else if (action === 'r320-approval') {
