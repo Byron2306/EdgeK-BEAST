@@ -32,6 +32,30 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_RUNNER = REPO_ROOT / "desktop-ide" / "scripts" / "effect-rpc.mjs"
 
 
+def _resolve_worktree_node_path(desktop_ide_dir: Path) -> Optional[str]:
+    """Resolve desktop-ide/node_modules from the git common worktree when running in a linked worktree."""
+    local_nm = desktop_ide_dir / "node_modules"
+    if local_nm.is_dir():
+        return str(local_nm)
+    git_marker = desktop_ide_dir.parent / ".git"
+    if git_marker.is_file():
+        try:
+            text = git_marker.read_text(encoding="utf-8").strip()
+            if text.startswith("gitdir:"):
+                gitdir = Path(text.split(":", 1)[1].strip())
+                if not gitdir.is_absolute():
+                    gitdir = (desktop_ide_dir.parent / gitdir).resolve()
+                if gitdir.parent.name == "worktrees" and gitdir.parent.parent.name == ".git":
+                    main_root = gitdir.parent.parent.parent
+                    cand = main_root / "desktop-ide" / "node_modules"
+                    if cand.is_dir():
+                        return str(cand)
+        except OSError:
+            pass
+    return None
+
+
+
 # =============================================================================
 # Errors
 # =============================================================================
@@ -227,7 +251,16 @@ class EffectTSBridge:
             text=True,
             bufsize=1,
             cwd=str(self._runner.parent.parent),
-            env={**os.environ, "NODE_NO_WARNINGS": "1"},
+            env={
+                **os.environ,
+                "NODE_NO_WARNINGS": "1",
+                **(
+                    {"NODE_PATH": _nm}
+                    if (_nm := _resolve_worktree_node_path(self._runner.parent.parent))
+                    and not os.environ.get("NODE_PATH")
+                    else {}
+                ),
+            },
         )
         self._reader = threading.Thread(target=self._read_stdout, name="effect-reader", daemon=True)
         self._reader.start()

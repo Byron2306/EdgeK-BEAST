@@ -7,6 +7,7 @@
     { id:'nemotron-super', provider:'nvidia_nim', role:'Escalation', confidence:97.4, latency:'cloud', speed:'managed', size:'remote', context:'128K', quantization:'NIM', status:'Standby', runtime:'NVIDIA NIM' }
   ];
   const localCodingFallbackModels = [
+    { id:'qwen2.5:3b', model_id:'qwen2.5:3b', provider:'ollama', role:'Local coding · reliable CPU-safe coder', confidence:80, latency:'CPU/GPU local', speed:'3B', size:'1.9 GB', context:'32K', quantization:'Ollama', status:'Local Ollama · probe on use', selectable:true, runtime:'Ollama' },
     { id:'qwen2.5-coder:1.5b', provider:'ollama', role:'Local coding · recommended', confidence:86, latency:'CPU/GPU local', speed:'1.5B coder', size:'986 MB', context:'32K', quantization:'Qwen Coder · Ollama', status:'Local Ollama · probe on use', selectable:true, runtime:'Ollama' },
     { id:'qwen2.5:0.5b', provider:'ollama', role:'Emergency low-memory fallback', confidence:68, latency:'local', speed:'CPU local', size:'397 MB', context:'32K', quantization:'Ollama', status:'Fallback · probe on use', selectable:true, runtime:'Ollama' }
   ];

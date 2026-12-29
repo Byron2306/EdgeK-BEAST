@@ -25,12 +25,14 @@
   function isRestricted() {
     return snapshot.restricted || snapshot.workspaceRoot !== BeastStore.get().workspace.root;
   }
-  async function decide(mode) {
+  async function decide(mode, confirmDecision) {
     const workspaceRoot = BeastStore.get().workspace.root;
     const api = authority();
     if (!workspaceRoot || !api?.setWorkspaceTrust) throw new Error('Workspace trust host unavailable.');
     const prompt = mode === 'trusted' ? 'Trust this workspace for executable IDE actions?' : 'Restrict this workspace?';
-    if (!window.confirm(prompt + '\n\n' + workspaceRoot)) return false;
+    const message = prompt + '\n\n' + workspaceRoot;
+    const confirmed = typeof confirmDecision === 'function' ? await confirmDecision(message) : window.confirm(message);
+    if (!confirmed) return false;
     if (workspaceRoot !== BeastStore.get().workspace.root) throw new Error('Workspace changed during confirmation.');
     const value = await api.setWorkspaceTrust({workspaceRoot, mode, reason:'Explicit operator decision in the IDE.'});
     if (workspaceRoot !== BeastStore.get().workspace.root || value?.workspaceRoot !== workspaceRoot || value.mode !== mode) {

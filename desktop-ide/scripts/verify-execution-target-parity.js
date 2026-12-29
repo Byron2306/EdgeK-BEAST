@@ -403,7 +403,10 @@ async function verifyRemoteAgenticApplyContract() {
     return target === base || target.startsWith(`${base}${path.sep}`) ? target : '';
   };
   const gitReceipt = (_rootPath, action, relative) => ({ id: `RECEIPT-${action}-${String(relative).replace(/[^A-Za-z0-9]/g, '').slice(0, 12)}` });
-  const remapRemoteCommand = command => command.split(remoteRoot).join(contractRoot);
+  // Remote targets are POSIX. On Windows the local stand-in root uses backslashes,
+  // which a POSIX shell would treat as escapes, so remap to forward slashes.
+  const localContractRoot = contractRoot.replace(/\\/g, '/');
+  const remapRemoteCommand = command => command.split(remoteRoot).join(localContractRoot);
   const boundedProcess = async (command, args, options = {}) => {
     if (command === 'ssh') {
       const remoteCommand = Array.isArray(args) ? args[args.length - 1] : '';
