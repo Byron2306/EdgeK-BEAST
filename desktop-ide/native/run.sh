@@ -23,6 +23,9 @@ fi
 if [[ -n "${BEAST_PROJECTION_ARCHIVE:-}" ]]; then
   mounts+=(--mount "type=bind,src=$BEAST_PROJECTION_ARCHIVE,dst=/projection,readonly" -e BEAST_PROJECTION_ARCHIVE=/projection)
 fi
+if [[ -n "${BEAST_R24C_SOCKET_DIR:-}" && -d "${BEAST_R24C_SOCKET_DIR}" ]]; then
+  mounts+=(--mount "type=bind,src=$BEAST_R24C_SOCKET_DIR,dst=/r24c-sock" -e BEAST_R24C_HELPER_SOCKET=/r24c-sock/r24c.sock)
+fi
 name=beast-native-ide-${state##*.}
 docker run -d --name "$name" --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
   --health-cmd="python -c \"import httpx; httpx.Client(transport=httpx.HTTPTransport(uds='/socket/gateway.sock')).get('http://localhost/edgek/root-info').raise_for_status()\"" \
