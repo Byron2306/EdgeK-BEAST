@@ -27,6 +27,9 @@ fi
 if [[ -n "${BEAST_PROJECTION_ARCHIVE:-}" ]]; then
   mounts+=(--mount "type=bind,src=$BEAST_PROJECTION_ARCHIVE,dst=/projection,readonly" -e BEAST_PROJECTION_ARCHIVE=/projection)
 fi
+if [[ -n "${BEAST_R24C_SOCKET_DIR:-}" && -d "${BEAST_R24C_SOCKET_DIR}" ]]; then
+  mounts+=(--mount "type=bind,src=$BEAST_R24C_SOCKET_DIR,dst=/r24c-sock" -e BEAST_R24C_HELPER_SOCKET=/r24c-sock/r24c.sock)
+fi
 trust=${BEAST_COMMONS_PUBLIC_TRUST_DIR:-$HOME/GitHub/EdgeK-BEAST/.beast/remote-commons-lab/trust-commons}
 if [[ -r "$trust/lattice-trust.yaml" && -r "$trust/lattice-authority.pub.pem" ]]; then
   mkdir "$state/public-trust"

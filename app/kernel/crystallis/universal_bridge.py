@@ -42,6 +42,7 @@ from app.kernel.crystallis.communio_perpetua import (
     MemoriaImmortalisStore,
     TemporalIdentityKey,
 )
+from app.kernel.crystallis.arda_gen21_guard import ArdaGen21StateGuard, is_arda_gen21_guard_enabled
 from app.kernel.crystallis.host_obligations import (
     DOMAIN_EXACT_INT_OR_BYTES,
     EmpiricalProvenanceLedger,
@@ -253,6 +254,7 @@ class UniversalCrystallisBridge:
         policy_epoch: int = 1,
         generation: int = 1,
         adapter: Optional[CrystallisNativeAdapter] = None,
+        arda_guard: Optional[ArdaGen21StateGuard] = None,
     ) -> None:
         if db_path is None:
             default_root = Path(tempfile.gettempdir()) / f"beast_crystallis_universal_{os.getuid()}"
@@ -279,6 +281,7 @@ class UniversalCrystallisBridge:
         self._disk_sha_cache: Optional[Tuple[int, int, str]] = None
         self._adapter: Optional[CrystallisNativeAdapter] = adapter
         self._lib_sha256 = ""
+        self.arda_guard: ArdaGen21StateGuard = arda_guard if arda_guard is not None else ArdaGen21StateGuard()
         self._init_native()
         self._init_receipt_table()
 
@@ -952,8 +955,9 @@ class UniversalCrystallisBridge:
                 precomputed_ok = False
                 admit_reason = "PRECOMPUTED_DIGEST_MISMATCH"
         seal_admit, seal_admit_ok, seal_admit_reason = self.capture_host_state_seal(env=env, verify_disk_binary=True)
+        arda_ok, arda_reason, _arda_meta = self.arda_guard.check_admission(env=env)
         wit_sha = transfer_witness.digest() if transfer_witness is not None else ""
-        if still_fresh and precomputed_ok and seal_admit_ok and is_universal_crystallis_enabled(env=env, plane=plane):
+        if still_fresh and precomputed_ok and seal_admit_ok and arda_ok and is_universal_crystallis_enabled(env=env, plane=plane):
             self.store.admit_verified(
                 key=tkey_obj,
                 task_id=f"{plane}:{operation}",
@@ -979,6 +983,8 @@ class UniversalCrystallisBridge:
             admitted = True
         elif not seal_admit_ok:
             admit_reason = seal_admit_reason
+        elif not arda_ok:
+            admit_reason = arda_reason
         elif precomputed_ok:
             admit_reason = "CAS_STALE_OR_REVOKED_NOT_PUBLISHED"
 
