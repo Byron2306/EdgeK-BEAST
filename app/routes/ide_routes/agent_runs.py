@@ -1603,13 +1603,17 @@ def register_agent_runs_routes(router: APIRouter, ctx: IdeRouteContext) -> dict[
         payload = payload or {}
         root = _root(payload.get("root_path"))
         engine = AgentRunEngine(root)
+        if not isinstance(payload.get("approved"), bool):
+            raise HTTPException(status_code=422, detail="An explicit approval decision is required")
         try:
-            approval = engine.store.resolve_approval(run_id, approval_id, payload)
+            approval = engine.store.resolve_approval(run_id, approval_id, payload, pending_only=True)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         run = engine.store.get_run(run_id) or {}
         request_payload = approval.get("request") if isinstance(approval.get("request"), dict) else {}
-        if bool(payload.get("approved")) and run.get("session_id"):
+        if bool(payload.get("approved")) and run.get("session_id") and not request_payload.get("turn_scoped"):
             capabilities = request_payload.get("capabilities") if isinstance(request_payload.get("capabilities"), list) else []
             ids = [str(item.get("id") or "") for item in capabilities if isinstance(item, dict)]
             paths = [

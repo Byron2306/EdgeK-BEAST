@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import ast
 import difflib
-import hashlib
+import uuid
 import inspect
 import json
 import os
@@ -551,10 +551,11 @@ def register_agent_run_stream_routes(router: APIRouter, ctx: IdeRouteContext) ->
                         "scope": "temporary isolated workspace only; never the working tree",
                     })
                 if requested_capabilities:
-                    request_id = f"cap_{hashlib.sha256((session_id + run_prompt).encode()).hexdigest()[:12]}"
+                    request_id = f"cap_{uuid.uuid4().hex}"
                     yield _event("agent_run_permission_request", {
                         "session_id": session_id,
                         "request_id": request_id,
+                        "turn_scoped": True,
                         "execution_target": execution_target,
                         "execution_target_payload": execution_target_payload,
                         "message": "The agent can expand its investigation before provider dispatch. Source writes still require SourcePlan approval; any verifier command is allowlisted and isolated.",
@@ -584,31 +585,18 @@ def register_agent_run_stream_routes(router: APIRouter, ctx: IdeRouteContext) ->
                                         "text": "optional capability request declined; continuing within original scope",
                                     })
                                     break
-                        refreshed_detail = store.get(session_id)
-                        refreshed_session = (
-                            refreshed_detail.get("session")
-                            if isinstance(refreshed_detail.get("session"), dict)
-                            else {}
-                        )
-                        refreshed_tools = {
-                            str(item)
-                            for item in (refreshed_session.get("tools") or [])
-                        }
-                        refreshed_grants = {
-                            item.removeprefix("granted:")
-                            for item in refreshed_tools
-                            if item.startswith("granted:")
-                        }
-                        if approval_status == "approved" or requested_ids & refreshed_grants:
-                            session = refreshed_session
-                            session_tools = refreshed_tools
-                            session_files = [str(item) for item in (session.get("files") or [])]
-                            granted_capabilities |= refreshed_grants
-                            yield _event("agent_run_stage", {
-                                "session_id": session_id,
-                                "text": "operator-approved tools ready",
-                            })
-                            break
+                            # A decision belongs to this request. Keep its extra
+                            # capabilities and file scope out of the reusable session.
+                            if approval_status == "approved":
+                                granted_capabilities.update(requested_ids)
+                                session_tools.update(f"granted:{item}" for item in requested_ids)
+                                if "read_related_files" in requested_ids:
+                                    session_files = list(related)
+                                yield _event("agent_run_stage", {
+                                    "session_id": session_id,
+                                    "text": "operator-approved tools ready",
+                                })
+                                break
                         elapsed = time.monotonic()
                         if elapsed - last_notice >= 15.0:
                             last_notice = elapsed

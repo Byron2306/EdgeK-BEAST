@@ -522,16 +522,19 @@ class AgentRunStore:
         """
         return self.approvals(run_id)
 
-    def resolve_approval(self, run_id: str, approval_id: str, resolution: dict[str, Any]) -> dict[str, Any]:
+    def resolve_approval(self, run_id: str, approval_id: str, resolution: dict[str, Any], *, pending_only: bool = False) -> dict[str, Any]:
         current = self.get_approval(run_id, approval_id)
         if not current or current["run_id"] != run_id:
             raise KeyError(f"unknown approval for run: {approval_id}")
         status = "approved" if bool(resolution.get("approved")) else "rejected"
         with self._connect() as connection:
-            connection.execute(
-                "UPDATE agent_run_approvals SET status=?,resolution_json=?,resolved_at=? WHERE approval_id=? AND run_id=?",
-                (status, json.dumps(resolution, sort_keys=True, default=str), _now(), approval_id, run_id),
+            updated = connection.execute(
+                """UPDATE agent_run_approvals SET status=?,resolution_json=?,resolved_at=?
+                   WHERE approval_id=? AND run_id=? AND (?=0 OR status='pending')""",
+                (status, json.dumps(resolution, sort_keys=True, default=str), _now(), approval_id, run_id, pending_only),
             )
+            if pending_only and updated.rowcount != 1:
+                raise ValueError("This approval already has a decision.")
         return self.get_approval(run_id, approval_id) or {}
 
     def recover_interrupted_runs(self) -> int:
