@@ -59,6 +59,19 @@
   flex-wrap: wrap;
   gap: 4px;
 }
+#beastPageOutlet .cortex-toolbar .cortex-intel-node {
+  display: grid;
+  grid-template-columns: 24px auto;
+  align-items: center;
+  gap: 0 6px;
+  text-align: left;
+}
+#beastPageOutlet .cortex-toolbar .cortex-intel-node > img {
+  grid-row: span 2;
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+}
 #beastPageOutlet .beast-workspace-page .cortex-view-controls { grid-area: zoom; justify-self: end; }
 #beastPageOutlet .beast-workspace-page .cortex-model-picker { grid-area: picker; min-width: 0; }
 #beastPageOutlet .beast-workspace-page .beast-workspace-state {
@@ -369,5 +382,16 @@
   }
   #beastPageOutlet .cortex-agent-panel .cortex-agent-model {
     grid-column: 1 / -1;
+  }
+}
+
+@media (min-width: 800px) and (max-width: 1100px) {
+  #beastPageOutlet .beast-workspace-page .cortex-toolbar {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-areas:
+      "root picker"
+      "status state"
+      "tools tools"
+      "zoom zoom";
   }
 }
